@@ -1646,6 +1646,11 @@ function renderLive() {
   const C = jvCtx();
   jvSwap(C.key);
   renderNews(C);
+  // cTrader trades that aren't logged yet (live forex only); refreshes quietly at most every 30 minutes
+  if (C.key === "live") {
+    acDetectRender();
+    acCtAuto();
+  } else $("#liveDetect").innerHTML = "";
   const all = C.key === "live" ? C.list.filter(t => acShows(t, "journal")) : C.list;
   $("#liveHead").className = "desk " + C.cls;
   if (market !== "stocks" && !calTouched && all.length && !all.some(t => (t.date || "").startsWith(calMonth))) {

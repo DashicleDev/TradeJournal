@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.81 — 2026-11-29
+
+- **cTrader trades that aren't in your journal** (Journal tab): a quiet one-line notice ("1 trade from cTrader isn't in your journal") that opens to the list and remembers whether you left it open. Each row has **Add** (a new live trade filled in with pair, direction, dates, accounts and the broker's R; you add the analysis) and **Ignore** (never shown again). A trade copied to several accounts is one row. Only shows when something is missing; refreshes quietly at most every 30 minutes.
+- **A trade you logged never shows there**: a cTrader position counts as logged when a trade was matched to it, or when a live trade has the same pair and direction and the position opened between its date (a day earlier for time zones) and its close date.
+- **Better matching for real costs**: a position goes to the logged trade with the closest date (on the same day, the one whose R is closest), and every position opened while a trade ran counts towards it, so scale-ins add up.
+
 ## 1.3.80 — 2026-11-29
 
 - **Real costs from cTrader.** A linked forex account card can load its closed cTrader trades and match them to your live trades (pair, direction, open date). The card then shows a small table: commission, swap and **fills vs logged R** (what the broker booked before costs minus the R you logged), in money and R per trade, with the total **live costs you** per trade. It replaces the "Costs ≈" estimate.

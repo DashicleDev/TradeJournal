@@ -292,45 +292,94 @@ const acCtMoney = v => Math.round(v).toLocaleString("en-US");
    R uses 1% of the initial size, like the logged R. */
 const acPair = s => String(s || "").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 6);
 const acLive = a => docs.filter(t => !t.kind && t.mode === "live" && t.status === "taken" && t.date && inAc(t, a.name));
+// does cTrader position p belong to logged trade t: same pair and direction, opened from the day before t's date
+// (time zones) up to its close date (or its date when it has none), so scale-ins during the trade count too
+const acIn = (t, p) => {
+  if (acPair(t.pair) !== acPair(p.symbol) || (t.dir && t.dir !== (p.side === "sell" ? "short" : "long"))) return false;
+  const d = isoD(new Date(p.openTime)),
+    from = isoD(new Date(new Date(t.date + "T12:00:00").getTime() - 864e5));
+  return d >= from && d <= (t.closeDate && t.closeDate > t.date ? t.closeDate : t.date);
+};
 let acCostBusy = false;
-async function acCtCosts() {
-  const accs = accounts("fx").filter(acCtOn);
-  if (!SB || acCostBusy || !accs.length) return;
-  const dates = accs.flatMap(a => acLive(a).map(t => t.date)).sort();
-  if (!dates.length) return toast("No live trades on the linked accounts yet");
-  acCostBusy = true;
-  acRender();
+// closed cTrader positions per linked account, kept in this browser so the Journal tab needn't wait: { at, by: { tdId: positions } }
+let acPos = (() => {
   try {
-    const from = new Date(dates[0] + "T00:00:00").getTime() - 3 * 864e5;
+    return JSON.parse(localStorage.getItem("tj-ctpos") || "null");
+  } catch {
+    return null;
+  }
+})();
+// fetch closed positions; without force at most every 30 minutes. Returns true when new data came in.
+async function acCtFetch(force, quiet) {
+  const accs = accounts("fx").filter(acCtOn);
+  if (!SB || acCostBusy || !accs.length) return false;
+  if (!force && acPos && Date.now() - acPos.at < 30 * 60e3 && accs.every(a => acPos.by[a.ctid])) return false;
+  const dates = accs.flatMap(a => acLive(a).map(t => t.date)).sort(),
+    from = dates.length ? new Date(dates[0] + "T00:00:00").getTime() - 3 * 864e5 : Date.now() - 30 * 864e5;
+  acCostBusy = true;
+  if (tab === "accounts") acRender();
+  try {
     const { data, error } = await SB.functions.invoke("ctrader", { body: { action: "deals", account_ids: accs.map(a => a.ctid), from } });
     if (error || (data && data.error)) throw new Error((data && data.error) || error.message);
-    const by = new Map((data.accounts || []).map(x => [x.id, x]));
-    let hit = 0,
-      all = 0;
-    const bad = [],
-      next = new Map(); // trade id → its new ct, so a trade on several accounts is saved once with all of them
-    const ctOf = t => next.get(t.id) || { ...(t.ct || {}) };
+    const by = {},
+      bad = [];
+    for (const x of data.accounts || []) {
+      if (x.error) bad.push((accs.find(a => a.ctid === x.id) || {}).name + ": " + x.error);
+      else by[x.id] = x.positions || [];
+    }
+    acPos = { at: Date.now(), by };
+    try {
+      localStorage.setItem("tj-ctpos", JSON.stringify(acPos));
+    } catch {}
+    if (bad.length && !quiet) toast("cTrader trades: " + bad.join("; "));
+    return true;
+  } catch (e) {
+    if (!quiet) toast("Could not load cTrader trades: " + e.message);
+    return false;
+  } finally {
+    acCostBusy = false;
+    if (tab === "accounts") acRender();
+  }
+}
+// card button: fetch now, match, say how many matched
+async function acCtCosts() {
+  if (!(await acCtFetch(true))) return;
+  const m = acCtMatch();
+  toast(`Matched ${m.hit} of ${m.all} live trades with cTrader`);
+  if (tab === "accounts") acRender();
+}
+// Journal tab: quietly refresh (30 min) and match; the detected list follows
+async function acCtAuto() {
+  if (market !== "fx" || !feat("ctrader") || !(await acCtFetch(false, true))) return;
+  acCtMatch();
+  if (tab === "live") acDetectRender();
+}
+function acCtMatch() {
+  const accs = accounts("fx").filter(acCtOn);
+  let hit = 0,
+    all = 0;
+  const next = new Map(); // trade id → its new ct, so a trade on several accounts is saved once with all of them
+  const ctOf = t => next.get(t.id) || { ...(t.ct || {}) };
+  {
     for (const a of accs) {
-      const res = by.get(a.ctid);
-      if (!res || res.error) {
-        bad.push(a.name + ": " + ((res && res.error) || "not found"));
-        continue;
+      const P = acPos && acPos.by[a.ctid];
+      if (!P) continue;
+      // each position goes to the logged trade it fits (acIn) whose date is closest to its open; on a tie (two trades
+      // on one day) to the one whose logged R is closest to the broker's. A trade keeps all its positions (scale-ins add up).
+      const T = acLive(a),
+        risk = acInit(a) ? acInit(a) / 100 : null,
+        asg = new Map();
+      for (const p of P) {
+        const fit = T.filter(t => acIn(t, p));
+        if (!fit.length) continue;
+        const dist = t => Math.abs(new Date(t.date + "T12:00:00").getTime() - p.openTime),
+          rgap = t => (risk && typeof t.r === "number" ? Math.abs(p.gross / risk - t.r) : 0),
+          best = fit.sort((x, y) => Math.round((dist(x) - dist(y)) / 36e5) || rgap(x) - rgap(y))[0];
+        asg.set(best.id, [...(asg.get(best.id) || []), p]);
       }
-      const used = new Set(),
-        P = res.positions || [];
-      for (const t of acLive(a).sort((x, y) => x.date.localeCompare(y.date))) {
+      for (const t of T) {
         all++;
-        const side = t.dir === "short" ? "sell" : "buy",
-          day = new Date(t.date + "T12:00:00").getTime(),
-          cand = P.filter(p => !used.has(p.positionId) && acPair(p.symbol) === acPair(t.pair) && p.side === side),
-          exact = cand.filter(p => isoD(new Date(p.openTime)) === t.date),
-          // same day: every position counts (scale-ins); otherwise the closest one within 2 days (an order filled later)
-          pick = exact.length
-            ? exact
-            : cand
-                .filter(p => Math.abs(p.openTime - day) < 2 * 864e5)
-                .sort((x, y) => Math.abs(x.openTime - day) - Math.abs(y.openTime - day))
-                .slice(0, 1);
+        const pick = asg.get(t.id) || [];
         const old = (t.ct || {})[a.id];
         if (!pick.length) {
           if (old) {
@@ -341,12 +390,12 @@ async function acCtCosts() {
           continue;
         }
         hit++;
-        pick.forEach(p => used.add(p.positionId));
         const sum = k => +pick.reduce((s, p) => s + p[k], 0).toFixed(2),
           vol = pick.reduce((s, p) => s + p.volume, 0),
           vw = k => pick.reduce((s, p) => s + p[k] * p.volume, 0) / vol,
           rec = {
             n: pick.length,
+            ids: pick.map(p => p.positionId), // cTrader position ids: these never show as detected
             open: Math.min(...pick.map(p => p.openTime)),
             close: Math.max(...pick.map(p => p.closeTime)),
             entry: +vw("entry").toPrecision(8),
@@ -363,14 +412,92 @@ async function acCtCosts() {
       const t = docs.find(d => d.id === id);
       if (t) saveDoc({ ...t, ct });
     }
-    toast(bad.length ? "cTrader trades: " + bad.join("; ") : `Matched ${hit} of ${all} live trades with cTrader`);
-  } catch (e) {
-    toast("Could not load cTrader trades: " + e.message);
-  } finally {
-    acCostBusy = false;
-    if (tab === "accounts") acRender();
   }
+  return { hit, all };
 }
+
+/* Detected trades: closed cTrader positions on linked accounts that aren't in the journal. Never shows a position that
+   (a) a trade was matched to, (b) looks like a trade you logged (acIn: same pair and direction, opened while it ran; any account or status),
+   or (c) you ignored. Positions opened on several accounts within 10 minutes (copied trades) are one item. */
+function acDetected() {
+  if (!feat("ctrader") || !acPos) return [];
+  const linked = accounts("fx").filter(acCtOn),
+    claimed = new Set(docs.filter(t => !t.kind && t.ct).flatMap(t => Object.values(t.ct).flatMap(c => c.ids || []))),
+    ign = new Set(getSet().ctIgnore || []),
+    logged = docs.filter(t => !t.kind && mktOf(t) === "fx" && t.mode === "live" && t.date && t.pair),
+    items = [];
+  for (const a of linked)
+    for (const p of acPos.by[a.ctid] || []) {
+      if (claimed.has(p.positionId) || ign.has(p.positionId)) continue;
+      const dir = p.side === "sell" ? "short" : "long";
+      if (logged.some(t => acIn(t, p))) continue; // looks like a trade you logged (any account or status)
+      const same = items.find(i => i.pair === acPair(p.symbol) && i.dir === dir && Math.abs(i.open - p.openTime) < 10 * 60e3);
+      if (same) same.rows.push({ a, p });
+      else items.push({ pair: acPair(p.symbol), dir, open: p.openTime, rows: [{ a, p }] });
+    }
+  return items.sort((x, y) => y.open - x.open);
+}
+const acRof = ({ a, p }) => (acInit(a) ? p.gross / (acInit(a) / 100) : null);
+function acDetectRender() {
+  const box = $("#liveDetect");
+  if (!box) return;
+  const L = market === "fx" ? acDetected() : [];
+  let open = false;
+  try {
+    open = localStorage.getItem("tj-detopen") === "1";
+  } catch {}
+  box.innerHTML = L.length
+    ? `<details class="acdet"${open ? " open" : ""}><summary><span class="acdetdot" aria-hidden="true"></span>${L.length === 1 ? "1 trade from cTrader isn't" : `${L.length} trades from cTrader aren't`} in your journal</summary><ul>${L.slice(0, 20)
+        .map((it, i) => {
+          const r = acRof(it.rows[0]),
+            d = new Date(it.open);
+          return `<li><span class="num">${fmtD(isoD(d))}</span><b>${esc(it.pair)}</b><span class="dirar ${it.dir}" aria-label="${it.dir}">${it.dir === "long" ? "↑" : "↓"}</span><span class="acdeta">${esc(it.rows.map(x => x.a.name).join(", "))}</span><span class="num ${r > 0.005 ? "pos" : r < -0.005 ? "neg" : ""}">${r == null ? "" : fmtR(r)}</span><span class="acdetb"><button type="button" class="btn small primary" data-detadd="${i}">Add</button><button type="button" class="btn small ghost" data-detign="${i}">Ignore</button></span></li>`;
+        })
+        .join("")}</ul></details>`
+    : "";
+  const d = box.querySelector("details");
+  if (d)
+    d.addEventListener("toggle", () => {
+      try {
+        localStorage.setItem("tj-detopen", d.open ? "1" : "0");
+      } catch {}
+    });
+  acDetectList = L;
+}
+let acDetectList = [];
+document.addEventListener("click", e => {
+  const add = e.target.closest("[data-detadd]"),
+    ign = e.target.closest("[data-detign]");
+  if (!add && !ign) return;
+  const it = acDetectList[Number((add || ign).dataset.detadd ?? (add || ign).dataset.detign)];
+  if (!it) return;
+  if (ign) {
+    const st = docs.find(d => d.id === "settings") || { id: "settings", kind: "settings" },
+      ids = it.rows.map(x => x.p.positionId);
+    saveDoc({ ...st, ctIgnore: [...new Set([...(st.ctIgnore || []), ...ids])].slice(-500) });
+    acDetectRender();
+    return toast("Ignored. It won't show again.");
+  }
+  // a new live trade, filled in from cTrader; the analysis is yours to add
+  const r = acRof(it.rows[0]),
+    rr = r == null ? null : Math.round(r * 100) / 100;
+  openSheet2(
+    {
+      mode: "live",
+      market: "fx",
+      status: "taken",
+      pair: it.pair,
+      dir: it.dir,
+      date: isoD(new Date(it.open)),
+      closeDate: isoD(new Date(Math.max(...it.rows.map(x => x.p.closeTime)))),
+      account: it.rows.map(x => x.a.name).join(", "),
+      r: rr,
+      outcome: rr == null ? "" : rr > 0.05 ? "win" : rr < -0.05 ? "loss" : "be",
+    },
+    true
+  );
+  $("#f2Title").textContent = "New live trade (from cTrader)";
+});
 // trade form: what cTrader booked for this trade, one row per account (a copied trade sits on several)
 function acCtTrade(t) {
   const box = $("#f2Ct"),
