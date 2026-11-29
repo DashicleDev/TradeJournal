@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.78 — 2026-11-29
+
+- **cTrader accounts show their balance** in the "Not in the journal yet" list and in the cTrader account picker on each card, so accounts with similar names (e.g. two "FTMO Platform" logins) are easy to tell apart.
+- **Hide a cTrader account** with ✕ in the "Not in the journal yet" list. It only hides it in the journal; the cTrader link and Trade Desk keep it. "Show n hidden" brings them back.
+
 ## 1.3.77 — 2026-11-29
 
 - **Link cTrader from the journal.** Forex → Accounts has a **Link cTrader** button next to the heading: sign in at cTrader and your cTrader accounts are added (view-only access). No need to go through Trade Desk.

@@ -3785,6 +3785,20 @@ fieldset.subs-closed .legend-toggle .chev {
   font-size: 12px;
   margin-left: 4px;
 }
+.acctbtns {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.acctbal {
+  font: 13px var(--mono);
+  color: var(--muted);
+  margin-right: 8px;
+}
+.acctshow {
+  margin-top: 6px;
+  font-size: 12px;
+}
 .acctpick {
   grid-column: 1 / -1;
 }

@@ -152,19 +152,24 @@ function acRender() {
     : `<div class="panel"><p class="hint" style="margin:0">No ${mk.toLowerCase()} accounts yet. Add one above.</p></div>`;
   // cTrader accounts not linked to any journal account yet: one click makes a linked journal account
   const ctOn = market === "fx" && SB && feat("ctrader"),
-    free = ctOn ? (acCt || []).filter(c => !accounts("fx").some(a => a.ctid === c.id)) : [];
+    ctHide = getSet().ctHide || [],
+    unused = ctOn ? (acCt || []).filter(c => !accounts("fx").some(a => a.ctid === c.id)) : [],
+    free = unused.filter(c => !ctHide.includes(c.id)),
+    nHid = unused.length - free.length;
   $("#acCtLink").innerHTML = ctOn
     ? `<button type="button" class="btn small ghost" data-actlink title="Sign in at cTrader to bring your cTrader accounts here">Link cTrader</button>`
     : "";
-  $("#acCtNew").hidden = !free.length;
-  $("#acCtNew").innerHTML = free.length
-    ? `<p class="acctnewh">Not in the journal yet</p><ul>${free
-        .map(
-          c =>
-            `<li><span>${esc(c.label || "cTrader")}${c.is_live ? "" : ` <small>demo</small>`}</span><button type="button" class="btn small" data-acctnew="${esc(c.id)}" aria-label="Add ${esc(c.label || "cTrader")} as a journal account">Add</button></li>`
-        )
-        .join("")}</ul>`
-    : "";
+  $("#acCtNew").hidden = !free.length && !nHid;
+  $("#acCtNew").innerHTML =
+    (free.length
+      ? `<p class="acctnewh">Not in the journal yet</p><ul>${free
+          .map(
+            c =>
+              `<li><span>${esc(c.label || "cTrader")}${c.is_live ? "" : ` <small>demo</small>`}</span><span class="acctbtns">${acCtBal.has(c.id) ? `<span class="acctbal" title="Balance at cTrader">${acCtMoney(acCtBal.get(c.id))}</span>` : ""}<button type="button" class="btn small" data-acctnew="${esc(c.id)}" aria-label="Add ${esc(c.label || "cTrader")} as a journal account">Add</button><button type="button" class="acx" data-accthide="${esc(c.id)}" aria-label="Hide ${esc(c.label || "cTrader")}" title="Hide from this list">✕</button></span></li>`
+          )
+          .join("")}</ul>`
+      : "") +
+    (nHid ? `<button type="button" class="linkbtn acctshow" data-acctshow>Show ${nHid} hidden cTrader account${nHid === 1 ? "" : "s"}</button>` : "");
   if (ctOn) acCtLoad().then(() => acCtSync(false));
 }
 // cTrader login: the Edge Function builds the cTrader sign-in URL; cTrader sends the browser back here with ?code=
@@ -206,6 +211,14 @@ $("#acCtLink").addEventListener("click", e => {
   if (e.target.closest("[data-actlink]")) acCtLink();
 });
 $("#acCtNew").addEventListener("click", e => {
+  // hide = journal-only (settings.ctHide); the cTrader link and Trade Desk keep the account
+  const h = e.target.closest("[data-accthide]"),
+    sh = e.target.closest("[data-acctshow]");
+  if (h || sh) {
+    const st = docs.find(d => d.id === "settings") || { id: "settings", kind: "settings" };
+    saveDoc({ ...st, ctHide: h ? [...new Set([...(st.ctHide || []), h.dataset.accthide])] : [] });
+    return acRender();
+  }
   const b = e.target.closest("[data-acctnew]"),
     c = b && (acCt || []).find(x => x.id === b.dataset.acctnew);
   if (!c) return;
@@ -220,6 +233,7 @@ $("#acCtNew").addEventListener("click", e => {
 /* cTrader link: a forex account can point at a cTrader account linked in Trade Desk (td_accounts, same Supabase project).
    Its balance syncs into Current size through Trade Desk's ctrader Edge Function; the journal never sees cTrader tokens. */
 let acCt = null,
+  acCtBal = new Map(), // cTrader account id → balance from the last sync
   acCtAt = 0,
   acCtBusy = false;
 async function acCtLoad() {
@@ -230,7 +244,8 @@ async function acCtLoad() {
 }
 async function acCtSync(force) {
   const linked = accounts("fx").filter(a => a.ctid);
-  if (!SB || acCtBusy || !linked.length || (!force && Date.now() - acCtAt < 3e5)) return;
+  // also runs with nothing linked yet: the balances help tell unlinked cTrader accounts apart
+  if (!SB || acCtBusy || !(acCt && acCt.length) || (!force && Date.now() - acCtAt < 3e5)) return;
   acCtBusy = true;
   acCtAt = Date.now();
   try {
@@ -238,6 +253,7 @@ async function acCtSync(force) {
     if (error || (data && data.error)) throw new Error((data && data.error) || error.message);
     const by = new Map((data.accounts || []).map(x => [x.id, x])),
       bad = [];
+    acCtBal = new Map([...by].filter(([, x]) => x.balance != null).map(([id, x]) => [id, x.balance]));
     linked.forEach(a0 => {
       const a = docs.find(d => d.id === a0.id); // fresh copy: the card may have changed during the call
       if (!a || a.ctid !== a0.ctid) return;
@@ -259,11 +275,13 @@ async function acCtSync(force) {
 function acCtRow(a) {
   if (a.market === "stocks" || !feat("ctrader") || (!(acCt && acCt.length) && !a.ctid)) return "";
   const opts = (acCt || []).map(
-    c => `<option value="${esc(c.id)}" ${a.ctid === c.id ? "selected" : ""}>${esc(c.label || "cTrader")}${c.is_live ? "" : " (demo)"}</option>`
+    c =>
+      `<option value="${esc(c.id)}" ${a.ctid === c.id ? "selected" : ""}>${esc(c.label || "cTrader")}${c.is_live ? "" : " (demo)"}${acCtBal.has(c.id) ? " · " + acCtMoney(acCtBal.get(c.id)) : ""}</option>`
   );
   if (a.ctid && !(acCt || []).some(c => c.id === a.ctid)) opts.push(`<option value="${esc(a.ctid)}" selected>Unlinked in Trade Desk</option>`);
   return `<label class="acctpick">cTrader account<select data-acct="${a.id}"><option value="">Not linked</option>${opts.join("")}</select></label>`;
 }
+const acCtMoney = v => Math.round(v).toLocaleString("en-US");
 const acCtOn = a => !!a.ctid && a.market !== "stocks" && feat("ctrader");
 // under Current size: when it last synced, and a button to sync now
 function acCtSyncLine(a) {
