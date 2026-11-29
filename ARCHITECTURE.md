@@ -69,6 +69,7 @@ The scripts are plain (non-module) scripts loaded in order from `index.html`; th
 | `supabase.js` | supabase-js, vendored so the app has no CDN dependency |
 | `plan.json` | The trading plan as JSON, read by the extension so both stay in sync; rebuild with `scripts/build_plan.py` |
 | `supabase/schema.sql` | The database: tables, RLS policies and functions |
+| `supabase/functions/ctrader/` | Edge Function for cTrader: sign-in, balances, closed trades (see "cTrader") |
 | `scripts/ff_ics.py` | Builds the news calendars from the Forex Factory feed |
 | `scripts/build_plan.py` | Writes `plan.json` from the plan definitions in `js/` |
 | `scripts/release.sh` | Bumps the version, commits and tags a release |
@@ -99,13 +100,27 @@ Each user has one role (`app_members`). A role (`app_roles`) is a name plus a se
 | `cgt` | Belgian capital gains tax on invest accounts |
 | `grade` | A/B/C setup grades everywhere, and the grade rules editor |
 | `share` | Share button on forex trades (read-only links) |
-| `ctrader` | Link cTrader, link/add forex accounts from cTrader and sync their balance (uses Trade Desk's `td_accounts` and `ctrader` Edge Function in the same project) |
+| `ctrader` | Link cTrader, link/add forex accounts from cTrader, sync their balance and load real costs (see "cTrader") |
 
 Admins open **Admin** from the header to create roles, pick their features and assign roles. Usage is recorded as one row per user per day they open the app (`app_activity`); the admin list shows last active day, active days in the last 30 and the number of trades, never the trades themselves.
 
 ## Setup grades
 
 Grades come from rules per weekly phase (`gradeOf` in `js/plan.js`), which the user edits in the Grading tab and which are stored in the `settings` document as `gradeRules`. For the trade's phase: a missing requirement or a red-flag criterion marked against gives **C** (outside your rules; the reason says which), enough extras give **A**, otherwise **B**. The weekly structure (inner/outer), the setup type (Weekly - Daily - 4H / Weekly - 4H) and each 4H entry type can also be set per phase to "at most B" or "not valid (C)". The editor shows live how the user's own trades grade under the current rules.
+
+## cTrader
+
+A forex account can be linked to a cTrader account (`ctid` on the account document). Everything that talks to cTrader goes through the Edge Function `supabase/functions/ctrader`, which holds the cTrader app secret (Supabase secrets `CTRADER_CLIENT_ID`, `CTRADER_CLIENT_SECRET`) and the user's tokens (`td_tokens`, unreadable by the page). The page only sends its Supabase login and an action:
+
+| Action | What it does |
+|---|---|
+| `start` / `exchange` | cTrader sign-in: builds the consent URL, then trades the returned `?code=` for tokens and stores the cTrader accounts in `td_accounts` |
+| `overview` | Balance (and open positions) per cTrader account: fills Current size |
+| `deals` | Read-only closed positions (fills, gross, commission, swap), fetched a week at a time and paced for cTrader's rate limit |
+
+`deals` results are matched to live trades by pair, direction and open date, and stored on the trade as `ct[accountId]`. R uses 1% of the account's initial size, like the logged R. The redirect URI (the journal's URL, and `http://localhost:8080/` for local work) must be registered in the cTrader app.
+
+The function and the `td_` tables come from Trade Desk, an abandoned order-ticket project in the same Supabase project; its order actions (`quote`, `symbols`, `review`, `send`, with `plan.mjs`) are still in the function but unused by the journal. Deploy with `supabase functions deploy ctrader --project-ref hmkikstwphyiwxtjlejt` (JWT verification on).
 
 ## Share links
 

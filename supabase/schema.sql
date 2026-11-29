@@ -201,3 +201,37 @@ revoke all on function public.is_approved() from public;
 grant execute on function public.is_approved() to authenticated;
 -- docs "own rows", shares "own shares" and the three "own shots …" storage policies above now also require (select public.is_approved());
 -- admin_usage() reports an account without a member row as 'pending'.
+
+-- cTrader link (applied 2026-11-18, made for the abandoned Trade Desk; the journal uses it since 1.3.76).
+-- The Edge Function supabase/functions/ctrader inserts accounts and keeps tokens; the page reads, renames and removes accounts.
+create table public.td_accounts (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users on delete cascade,
+  ctid_account_id bigint not null,
+  label text,
+  is_live boolean not null,
+  broker text,
+  login bigint,
+  created_at timestamptz not null default now(),
+  start_balance numeric check (start_balance > 0),  -- Trade Desk only (order sizing)
+  default_template_id uuid,                         -- Trade Desk only (references td_templates)
+  unique (user_id, ctid_account_id)
+);
+alter table public.td_accounts enable row level security;
+create policy td_accounts_select on public.td_accounts for select using (user_id = auth.uid() and (select public.is_approved()));
+create policy td_accounts_update on public.td_accounts for update using (user_id = auth.uid() and (select public.is_approved())) with check (user_id = auth.uid());
+create policy td_accounts_delete on public.td_accounts for delete using (user_id = auth.uid() and (select public.is_approved()));
+revoke all on public.td_accounts from anon;
+grant select, update, delete on public.td_accounts to authenticated;
+
+-- One cTrader login per user. No policies: only the Edge Function (service role) reads or writes it.
+create table public.td_tokens (
+  user_id uuid primary key references auth.users on delete cascade,
+  access_token text not null,
+  refresh_token text not null,
+  expires_at timestamptz not null,
+  scope text
+);
+alter table public.td_tokens enable row level security;
+revoke all on public.td_tokens from anon, authenticated;
+-- Other td_ tables (td_templates, td_orders, td_send_log, td_prefs) belong to Trade Desk and are unused by the journal.
