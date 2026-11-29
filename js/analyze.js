@@ -461,7 +461,7 @@ let FDEF = [
   ],
   [
     "wtrend",
-    "Market trend",
+    "Weekly market trend",
     () => [
       ["", "Any"],
       ["for", "With"],
