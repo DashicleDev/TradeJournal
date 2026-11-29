@@ -23,6 +23,7 @@ body {
   --bad: #c3342b;
   --warn: #a96f12;
   --be: #efd36a;
+  --be-ink: #866400; /* BE as text: the fill yellow reads 1.5:1 on white */
   --s1: #2a78d6;
   --s2: #eb6834;
   --s3: #1baf7a;
@@ -50,6 +51,7 @@ body {
     --good: #43c088;
     --bad: #f06c60;
     --be: #e6cd6e;
+    --be-ink: #e6cd6e;
     --warn: #e2ab4b;
     --s1: #3987e5;
     --s2: #d95926;
@@ -76,6 +78,7 @@ body {
   --good: #43c088;
   --bad: #f06c60;
   --be: #e6cd6e;
+  --be-ink: #e6cd6e;
   --warn: #e2ab4b;
   --s1: #3987e5;
   --s2: #d95926;
@@ -101,6 +104,7 @@ body {
   --good: #43c088;
   --bad: #f06c60;
   --be: #e6cd6e;
+  --be-ink: #e6cd6e;
   --warn: #e2ab4b;
   --s1: #3987e5;
   --s2: #d95926;
@@ -367,7 +371,7 @@ td.acts {
 }
 .restag.be {
   background: color-mix(in srgb, var(--be) 18%, transparent);
-  color: var(--be);
+  color: var(--be-ink);
 }
 .errtag {
   display: inline-flex;
@@ -791,7 +795,7 @@ a.btn {
   font-size: 14px;
 }
 .rvlog td.chg {
-  color: var(--be);
+  color: var(--be-ink);
   font-weight: 600;
 }
 .rvlog {
@@ -1778,7 +1782,7 @@ textarea.prtext {
 }
 .grade.gB {
   background: color-mix(in srgb, var(--be) 22%, transparent);
-  color: var(--be);
+  color: var(--be-ink);
 }
 .grade.gC {
   background: color-mix(in srgb, var(--bad) 18%, transparent);
@@ -2748,6 +2752,9 @@ label.seg input:checked + span {
   border-radius: 14px 14px 0 0;
   padding: 20px 20px 0;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+}
+.sheet-inner:focus {
+  outline: none; /* focus lands here on open; the controls inside carry the ring */
 }
 .closex {
   margin-left: auto;
@@ -4711,7 +4718,7 @@ fieldset.subs-closed .legend-toggle .chev {
   --nwc: var(--warn);
 }
 .nwl.medium {
-  --nwc: var(--be);
+  --nwc: var(--be-ink);
 }
 .nwrow:has(.nwl.heavy) .nwc {
   color: var(--bad);

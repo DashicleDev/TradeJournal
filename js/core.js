@@ -2,7 +2,7 @@
  * core.js — Shared basics: the trading plan (concepts, entries, exits), formatting and small DOM helpers.
  * Loaded first; every other file uses these.
  */
-const APP_VERSION = "1.3.83";
+const APP_VERSION = "1.3.84";
 const PLAN = {
   concepts: {
     Continuation: ["First Structure", "100 level", "Fake Out", "New Action"],
@@ -214,6 +214,29 @@ const num = id => {
   const v = $("#" + id).value;
   return v === "" ? null : Number(v);
 };
+// modal sheets: while one is open everything outside it is inert, focus moves into it, and closing gives focus back
+document.querySelectorAll(".sheet").forEach(s => {
+  const d = s.querySelector('[role="dialog"]');
+  if (d) d.tabIndex = -1;
+  let back = null,
+    off = [];
+  new MutationObserver(() => {
+    if (!s.hidden && !off.length) {
+      back = document.activeElement;
+      s.inert = false; // opened over another sheet, which made it inert
+      for (let n = s; n.parentElement && n !== document.body; n = n.parentElement)
+        for (const x of n.parentElement.children)
+          if (x !== n && !x.inert && x.id !== "toast" && x.tagName !== "DATALIST" && x.tagName !== "SCRIPT")
+            off.push(x), (x.inert = true);
+      setTimeout(() => d && !s.contains(document.activeElement) && d.focus({ preventScroll: true }));
+    } else if (s.hidden && off.length) {
+      off.forEach(x => (x.inert = false));
+      off = [];
+      if (back && back.isConnected) back.focus({ preventScroll: true });
+      back = null;
+    }
+  }).observe(s, { attributes: true, attributeFilter: ["hidden"] });
+});
 function toast(msg) {
   const t = $("#toast");
   t.textContent = msg;

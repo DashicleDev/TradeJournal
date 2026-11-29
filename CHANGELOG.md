@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.84 — 2026-11-29
+
+- **Break-even text is readable in the light theme.** The BE tag, BE values in the review log, grade B and medium news used the yellow fill colour as text (1.5:1 on white); they now use a darker amber. Dark and black themes are unchanged.
+- **Forms and other sheets keep keyboard focus.** While a sheet is open the page behind it can't be tabbed to or clicked, focus moves into it, and closing it puts focus back where you were, also when one sheet opens over another.
+- **Settings labels**: "Which news" and "Replay and Edit layout" are now real labels for their fields.
+
 ## 1.3.83 — 2026-11-29
 
 - **cTrader rows in the trade form fit on a phone.** The table was wider than the screen and pushed the form sideways. On phones each account now shows its prices and times, then Broker, Costs and Net as three labelled values underneath.
