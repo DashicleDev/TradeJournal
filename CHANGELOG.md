@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.86 — 2026-11-29
+
+- **Analyze: the Market trend filter is now called Weekly market trend**, like the other weekly filters.
+
 ## 1.3.85 — 2026-11-29
 
 - **Weekly range in your grade rules.** On the Grading tab, a weekly ranging market can be a requirement, an extra towards A, or a limit ("Weekly range: at most B" or not valid). It's in the Weekly list after Market trend, and under limits in its own Weekly trend group.
