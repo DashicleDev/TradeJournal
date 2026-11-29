@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.83 — 2026-11-29
+
+- **cTrader rows in the trade form fit on a phone.** The table was wider than the screen and pushed the form sideways. On phones each account now shows its prices and times, then Broker, Costs and Net as three labelled values underneath.
+
 ## 1.3.82 — 2026-11-29
 
 - **The cTrader notice moved** from under the Journal header to between the calendar and the trades list, next to the trades it's about.

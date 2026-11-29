@@ -3954,6 +3954,37 @@ fieldset.subs-closed .legend-toggle .chev {
 .f2ct td {
   vertical-align: top;
 }
+/* phones: the account and its prices/times on one line, then Broker / Costs / Net as three labelled values */
+@media (max-width: 560px) {
+  .f2ct thead {
+    display: none;
+  }
+  .f2ct tr {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 2px 12px;
+    padding: 6px 0;
+    border-top: 1px solid var(--line);
+  }
+  .f2ct th,
+  .f2ct td {
+    border: 0;
+  }
+  .f2ct th[scope="row"] {
+    grid-column: 1 / -1;
+    padding: 0;
+  }
+  .f2ct td.num {
+    text-align: left;
+    padding: 0;
+  }
+  .f2ct td.num::before {
+    content: attr(data-l);
+    display: block;
+    font: 11px var(--body);
+    color: var(--muted);
+  }
+}
 .acreal tfoot b {
   font-size: 16px;
 }

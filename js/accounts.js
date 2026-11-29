@@ -523,9 +523,9 @@ function acCtTrade(t) {
           cost = (c.comm + c.swap) / risk,
           net = br + cost;
         return `<tr><th scope="row"><b>${esc(a.name)}</b><small>${px(c.entry)} → ${px(c.exit)}${c.n > 1 ? `, ${c.n} positions` : ""}<br>${tm(c.open)} → ${tm(c.close)}</small></th>
-          <td class="num ${sg(br)}" title="Gross ${fmtMoney(c.gross, a.currency)}">${fmtR(br)}</td>
-          <td class="num ${sg(cost)}" title="Commission ${fmtMoney(c.comm, a.currency)}, swap ${fmtMoney(c.swap, a.currency)}">${fmtR(cost)}</td>
-          <td class="num ${sg(net)}"><b>${fmtR(net)}</b></td></tr>`;
+          <td class="num ${sg(br)}" data-l="Broker" title="Gross ${fmtMoney(c.gross, a.currency)}">${fmtR(br)}</td>
+          <td class="num ${sg(cost)}" data-l="Costs" title="Commission ${fmtMoney(c.comm, a.currency)}, swap ${fmtMoney(c.swap, a.currency)}">${fmtR(cost)}</td>
+          <td class="num ${sg(net)}" data-l="Net"><b>${fmtR(net)}</b></td></tr>`;
       })
       .join("")}</tbody></table>`;
 }
