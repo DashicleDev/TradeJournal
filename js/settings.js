@@ -62,6 +62,11 @@ const FEATS = [
     "Capital gains",
     "The capital gains overview under Invest → Accounts, the exchange rates and taxable gain per sale in the trade form, and the capital gains tax settings.",
   ],
+  [
+    "ctrader",
+    "cTrader accounts",
+    "Link cTrader under Forex → Accounts: link journal accounts to cTrader accounts, add new ones from cTrader, and sync their balance.",
+  ],
 ];
 let MYF = (() => {
     try {

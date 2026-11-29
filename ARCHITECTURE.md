@@ -99,6 +99,7 @@ Each user has one role (`app_members`). A role (`app_roles`) is a name plus a se
 | `cgt` | Belgian capital gains tax on invest accounts |
 | `grade` | A/B/C setup grades everywhere, and the grade rules editor |
 | `share` | Share button on forex trades (read-only links) |
+| `ctrader` | Link cTrader, link/add forex accounts from cTrader and sync their balance (uses Trade Desk's `td_accounts` and `ctrader` Edge Function in the same project) |
 
 Admins open **Admin** from the header to create roles, pick their features and assign roles. Usage is recorded as one row per user per day they open the app (`app_activity`); the admin list shows last active day, active days in the last 30 and the number of trades, never the trades themselves.
 

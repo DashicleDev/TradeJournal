@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.77 — 2026-11-29
+
+- **Link cTrader from the journal.** Forex → Accounts has a **Link cTrader** button next to the heading: sign in at cTrader and your cTrader accounts are added (view-only access). No need to go through Trade Desk.
+- **New account from cTrader.** cTrader accounts not yet in the journal are listed under the add form as **Not in the journal yet**, each with **Add**: it adds a linked forex account and syncs its balance. With no initial size set, the first synced balance becomes the initial size.
+- **Linked cards are clearer.** Current size is read-only once linked (the sync would overwrite it), with "cTrader, 10:50 ↻" under it to sync now. The cTrader account picker sits with Status and Type at full width, so its name is no longer cut off.
+- **cTrader is a role feature** ("cTrader accounts"), off by default: turn it on for a role in Admin.
+
 ## 1.3.76 — 2026-11-29
 
 - **Accounts: link a forex account to cTrader and sync its balance.** Each forex account card has a **cTrader account** picker listing the accounts you linked in Trade Desk (same login). Once linked, the cTrader balance fills **Current size** when you open Accounts (at most every 5 minutes) or press **Sync**, and the card shows when it last synced. Read-only: nothing is sent to cTrader. Only shown when your login has linked cTrader accounts.

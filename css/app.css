@@ -3751,13 +3751,75 @@ fieldset.subs-closed .legend-toggle .chev {
 .acsel select {
   font-family: var(--body);
 }
-.acsync {
-  margin: 0;
+.achead {
   display: flex;
-  gap: 8px;
-  align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+.acctnew {
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.acctnewh {
+  margin: 0 0 4px;
   font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.acctnew ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.acctnew li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 0;
+}
+.acctnew small {
+  color: var(--muted);
+  font-size: 12px;
+  margin-left: 4px;
+}
+.acctpick {
+  grid-column: 1 / -1;
+}
+.acmoney input[readonly] {
+  background: transparent;
+  border-style: dashed;
+}
+.acmoney:has(.acsync) {
+  margin-bottom: 20px;
+}
+.acmoney label:has(.acsync) {
+  position: relative;
+}
+.acsync {
+  position: absolute; /* under the input, so the three fields stay in line */
+  left: 0;
+  top: calc(100% + 2px);
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-weight: 400;
+  font-size: 11px;
+}
+.acsync button {
+  font: 600 14px var(--body);
+  color: var(--accent, currentColor);
+  background: none;
+  border: 0;
+  padding: 0 4px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.acsync button:focus-visible {
+  outline: 2px solid currentColor;
 }
 .accard.dim {
   opacity: 0.7;

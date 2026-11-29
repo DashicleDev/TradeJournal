@@ -104,7 +104,7 @@ function acRender() {
               const ini = acInit(a),
                 cur = a.current ?? ini,
                 chg = ini && cur != null ? ((cur - ini) / ini) * 100 : null;
-              return `<div class="acmoney"><label>Initial size<input type="number" min="0" step="any" inputmode="decimal" value="${ini ?? ""}" data-acnum="initial" data-acid="${a.id}"></label><label>Current size<input type="number" min="0" step="any" inputmode="decimal" value="${cur ?? ""}" data-acnum="current" data-acid="${a.id}"></label><label>Currency<select data-accur="${a.id}">${["USD", "EUR", "GBP", "CHF", "CAD", "AUD", "JPY"].map(c => `<option ${(a.currency || "USD") === c ? "selected" : ""}>${c}</option>`).join("")}</select></label></div>
+              return `<div class="acmoney"><label>Initial size<input type="number" min="0" step="any" inputmode="decimal" value="${ini ?? ""}" data-acnum="initial" data-acid="${a.id}"></label><label>Current size<input type="number" min="0" step="any" inputmode="decimal" value="${cur ?? ""}" data-acnum="current" data-acid="${a.id}" ${acCtOn(a) ? `readonly title="Synced from cTrader"` : ""}>${acCtOn(a) ? acCtSyncLine(a) : ""}</label><label>Currency<select data-accur="${a.id}">${["USD", "EUR", "GBP", "CHF", "CAD", "AUD", "JPY"].map(c => `<option ${(a.currency || "USD") === c ? "selected" : ""}>${c}</option>`).join("")}</select></label></div>
       ${chg != null ? `<span class="acchg ${chg > 0 ? "pos" : chg < 0 ? "neg" : ""}">${chg > 0 ? "+" : ""}${chg.toFixed(2)}% since start · ${fmtMoney(cur - ini, a.currency)}</span>` : ""}${(() => {
         if (market !== "fx" || !ini || cur == null) return "";
         const tt = taken(list.filter(t => t.mode === "live"));
@@ -127,12 +127,12 @@ function acRender() {
               ACTYPE
             )
               .map(([k, l]) => `<option value="${k}" ${a.type === k ? "selected" : ""}>${l}</option>`)
-              .join("")}</select></label></div><div class="acshow"><span>Show in</span>${Object.entries(AC_SHOW)
+              .join("")}</select></label>${acCtRow(a)}</div><div class="acshow"><span>Show in</span>${Object.entries(AC_SHOW)
               .map(
                 ([k, l]) =>
                   `<label><input type="checkbox" data-acshow="${k}" data-acid="${a.id}" ${(a.hideIn || {})[k] ? "" : "checked"}>${l}</label>`
               )
-              .join("")}</div>${acCtRow(a)}`
+              .join("")}</div>`
           : ""
       }${a && a.market === "stocks" && getSet().cgtOn !== false ? `<label class="checkline acwh"><input type="checkbox" data-acwh="${a.id}" ${a.cgtWh !== false ? "checked" : ""}><span>Tax withheld on sales<small>This broker keeps ${+(Number(getSet().cgtRate) || 0)}% of each gain for the tax office. Untick if you chose opt-out.</small></span></label>` : ""}</div>`;
   };
@@ -150,8 +150,73 @@ function acRender() {
   $("#acList").innerHTML = cards.length
     ? cards.join("")
     : `<div class="panel"><p class="hint" style="margin:0">No ${mk.toLowerCase()} accounts yet. Add one above.</p></div>`;
-  if (market === "fx") acCtLoad().then(() => acCtSync(false));
+  // cTrader accounts not linked to any journal account yet: one click makes a linked journal account
+  const ctOn = market === "fx" && SB && feat("ctrader"),
+    free = ctOn ? (acCt || []).filter(c => !accounts("fx").some(a => a.ctid === c.id)) : [];
+  $("#acCtLink").innerHTML = ctOn
+    ? `<button type="button" class="btn small ghost" data-actlink title="Sign in at cTrader to bring your cTrader accounts here">Link cTrader</button>`
+    : "";
+  $("#acCtNew").hidden = !free.length;
+  $("#acCtNew").innerHTML = free.length
+    ? `<p class="acctnewh">Not in the journal yet</p><ul>${free
+        .map(
+          c =>
+            `<li><span>${esc(c.label || "cTrader")}${c.is_live ? "" : ` <small>demo</small>`}</span><button type="button" class="btn small" data-acctnew="${esc(c.id)}" aria-label="Add ${esc(c.label || "cTrader")} as a journal account">Add</button></li>`
+        )
+        .join("")}</ul>`
+    : "";
+  if (ctOn) acCtLoad().then(() => acCtSync(false));
 }
+// cTrader login: the Edge Function builds the cTrader sign-in URL; cTrader sends the browser back here with ?code=
+// must match a redirect URI registered in the cTrader app exactly
+const acCtBack = () => location.origin + location.pathname.replace(/index\.html$/, "");
+async function acCtLink() {
+  try {
+    const { data, error } = await SB.functions.invoke("ctrader", { body: { action: "start", redirect_uri: acCtBack() } });
+    if (error || (data && data.error)) throw new Error((data && data.error) || error.message);
+    try {
+      sessionStorage.setItem("tj-ctlink", "1");
+    } catch {}
+    location.href = data.url;
+  } catch (e) {
+    toast("Could not start cTrader sign-in: " + e.message);
+  }
+}
+(async () => {
+  const code = new URLSearchParams(location.search).get("code");
+  let mine = false;
+  try {
+    mine = sessionStorage.getItem("tj-ctlink") === "1";
+    sessionStorage.removeItem("tj-ctlink");
+  } catch {}
+  if (!code || !mine || !SB) return;
+  history.replaceState(null, "", acCtBack()); // the code works once; keep it out of the address bar
+  try {
+    const { data, error } = await SB.functions.invoke("ctrader", { body: { action: "exchange", code, redirect_uri: acCtBack() } });
+    if (error || (data && data.error)) throw new Error((data && data.error) || error.message);
+    toast(data.linked ? `cTrader linked: ${data.linked} account${data.linked === 1 ? "" : "s"}` : "cTrader linked, but it listed no accounts");
+  } catch (e) {
+    toast("cTrader link failed: " + e.message);
+  }
+  acCt = null;
+  market = "fx";
+  if (typeof show === "function") show("accounts");
+})();
+$("#acCtLink").addEventListener("click", e => {
+  if (e.target.closest("[data-actlink]")) acCtLink();
+});
+$("#acCtNew").addEventListener("click", e => {
+  const b = e.target.closest("[data-acctnew]"),
+    c = b && (acCt || []).find(x => x.id === b.dataset.acctnew);
+  if (!c) return;
+  let name = c.label || "cTrader",
+    n = 2;
+  while (acOf(name)) name = `${c.label || "cTrader"} (${n++})`;
+  saveDoc({ id: uid(), kind: "account", name, market: "fx", type: c.is_live ? "" : "demo", initial: null, current: null, currency: "USD", ctid: c.id, created: Date.now() });
+  acRender();
+  toast(`${name} added, rename it on its card`);
+  acCtSync(true);
+});
 /* cTrader link: a forex account can point at a cTrader account linked in Trade Desk (td_accounts, same Supabase project).
    Its balance syncs into Current size through Trade Desk's ctrader Edge Function; the journal never sees cTrader tokens. */
 let acCt = null,
@@ -173,11 +238,13 @@ async function acCtSync(force) {
     if (error || (data && data.error)) throw new Error((data && data.error) || error.message);
     const by = new Map((data.accounts || []).map(x => [x.id, x])),
       bad = [];
-    linked.forEach(a => {
+    linked.forEach(a0 => {
+      const a = docs.find(d => d.id === a0.id); // fresh copy: the card may have changed during the call
+      if (!a || a.ctid !== a0.ctid) return;
       const x = by.get(a.ctid);
       if (!x || x.balance == null) return bad.push(a.name + (x && x.error ? ": " + x.error : ": not found in cTrader"));
       const nd = { ...a, current: x.balance, ctAt: Date.now() };
-      if (nd.initial == null) nd.initial = acInit(a);
+      if (nd.initial == null) nd.initial = acInit(a) ?? x.balance; // no starting size known: the first synced balance
       saveDoc(nd);
     });
     if (bad.length) toast("cTrader sync: " + bad.join("; "));
@@ -190,17 +257,20 @@ async function acCtSync(force) {
   }
 }
 function acCtRow(a) {
-  if (a.market === "stocks" || (!(acCt && acCt.length) && !a.ctid)) return "";
+  if (a.market === "stocks" || !feat("ctrader") || (!(acCt && acCt.length) && !a.ctid)) return "";
   const opts = (acCt || []).map(
     c => `<option value="${esc(c.id)}" ${a.ctid === c.id ? "selected" : ""}>${esc(c.label || "cTrader")}${c.is_live ? "" : " (demo)"}</option>`
   );
   if (a.ctid && !(acCt || []).some(c => c.id === a.ctid)) opts.push(`<option value="${esc(a.ctid)}" selected>Unlinked in Trade Desk</option>`);
-  const at = a.ctAt ? new Date(a.ctAt) : null;
-  return `<div class="acmoney acsel acct"><label>cTrader account<select data-acct="${a.id}"><option value="">Not linked</option>${opts.join("")}</select></label>${
-    a.ctid
-      ? `<span class="hint acsync">${at ? `Balance synced ${at.toLocaleDateString() === new Date().toLocaleDateString() ? "" : fmtD(isoD(at)) + " "}${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}` : "Not synced yet"} <button type="button" class="btn small" data-acsync>Sync</button></span>`
-      : ""
-  }</div>`;
+  return `<label class="acctpick">cTrader account<select data-acct="${a.id}"><option value="">Not linked</option>${opts.join("")}</select></label>`;
+}
+const acCtOn = a => !!a.ctid && a.market !== "stocks" && feat("ctrader");
+// under Current size: when it last synced, and a button to sync now
+function acCtSyncLine(a) {
+  const at = a.ctAt ? new Date(a.ctAt) : null,
+    hm = at && `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`,
+    when = !at ? "not synced yet" : at.toDateString() === new Date().toDateString() ? hm : `${fmtD(isoD(at))} ${hm}`;
+  return `<span class="acsync">cTrader, ${when}<button type="button" data-acsync aria-label="Sync balance from cTrader" title="Sync now">↻</button></span>`;
 }
 function acAdd() {
   const name = $("#acName").value.trim();
