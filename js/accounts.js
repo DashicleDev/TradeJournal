@@ -497,6 +497,7 @@ document.addEventListener("click", e => {
     true
   );
   $("#f2Title").textContent = "New live trade (from cTrader)";
+  $("#f2Load").hidden = false; // saves the trade, then opens it in the extension for the analysis
 });
 // trade form: what cTrader booked for this trade, one row per account (a copied trade sits on several)
 function acCtTrade(t) {

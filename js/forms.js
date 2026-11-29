@@ -1446,6 +1446,7 @@ function f2Submit(stay) {
   toast(old ? "Changes saved" : "Trade saved");
   if (stay) {
     f2Dirty = false;
+    editingId = t.id; // a new trade saved while the form stays open is now this trade: a later save edits it, no copy
     return saved;
   }
   closeSheet2();

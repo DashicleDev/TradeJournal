@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.82 — 2026-11-29
+
+- **The cTrader notice moved** from under the Journal header to between the calendar and the trades list, next to the trades it's about.
+- **Load in extension on a trade from cTrader**: the form that **Add** opens has the Load in extension button. It saves the trade and opens it on your TradingView chart, so you can do the analysis there.
+- **Saving a new trade while the form stays open** (as Load in extension does) now keeps editing that trade: saving again changes it instead of adding a copy.
+
 ## 1.3.81 — 2026-11-29
 
 - **cTrader trades that aren't in your journal** (Journal tab): a quiet one-line notice ("1 trade from cTrader isn't in your journal") that opens to the list and remembers whether you left it open. Each row has **Add** (a new live trade filled in with pair, direction, dates, accounts and the broker's R; you add the analysis) and **Ignore** (never shown again). A trade copied to several accounts is one row. Only shows when something is missing; refreshes quietly at most every 30 minutes.
