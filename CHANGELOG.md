@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.76 — 2026-11-29
+
+- **Accounts: link a forex account to cTrader and sync its balance.** Each forex account card has a **cTrader account** picker listing the accounts you linked in Trade Desk (same login). Once linked, the cTrader balance fills **Current size** when you open Accounts (at most every 5 minutes) or press **Sync**, and the card shows when it last synced. Read-only: nothing is sent to cTrader. Only shown when your login has linked cTrader accounts.
+
 ## 1.3.75 — 2026-11-21
 
 - **Grading evidence: colour means profit, "Suggested" means the rule is backed.** Average R is green when those trades make money and red when they lose, no longer red for "a bit below the rest" (a profitable +0.30R entry no longer looks like a C). An option is marked **Suggested** only when the list's rule is backed by at least 8 trades: for C, its trades lose money (or, for requirements, the trades without it lose); for A, its trades do 0.2R+ better than the rest; for at most B, 0.2R+ worse. The top of each list says which rule it uses.

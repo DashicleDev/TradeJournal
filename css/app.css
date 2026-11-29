@@ -3751,6 +3751,14 @@ fieldset.subs-closed .legend-toggle .chev {
 .acsel select {
   font-family: var(--body);
 }
+.acsync {
+  margin: 0;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+  font-size: 12px;
+}
 .accard.dim {
   opacity: 0.7;
 }

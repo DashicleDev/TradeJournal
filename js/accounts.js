@@ -132,7 +132,7 @@ function acRender() {
                 ([k, l]) =>
                   `<label><input type="checkbox" data-acshow="${k}" data-acid="${a.id}" ${(a.hideIn || {})[k] ? "" : "checked"}>${l}</label>`
               )
-              .join("")}</div>`
+              .join("")}</div>${acCtRow(a)}`
           : ""
       }${a && a.market === "stocks" && getSet().cgtOn !== false ? `<label class="checkline acwh"><input type="checkbox" data-acwh="${a.id}" ${a.cgtWh !== false ? "checked" : ""}><span>Tax withheld on sales<small>This broker keeps ${+(Number(getSet().cgtRate) || 0)}% of each gain for the tax office. Untick if you chose opt-out.</small></span></label>` : ""}</div>`;
   };
@@ -150,6 +150,57 @@ function acRender() {
   $("#acList").innerHTML = cards.length
     ? cards.join("")
     : `<div class="panel"><p class="hint" style="margin:0">No ${mk.toLowerCase()} accounts yet. Add one above.</p></div>`;
+  if (market === "fx") acCtLoad().then(() => acCtSync(false));
+}
+/* cTrader link: a forex account can point at a cTrader account linked in Trade Desk (td_accounts, same Supabase project).
+   Its balance syncs into Current size through Trade Desk's ctrader Edge Function; the journal never sees cTrader tokens. */
+let acCt = null,
+  acCtAt = 0,
+  acCtBusy = false;
+async function acCtLoad() {
+  if (!SB || acCt) return;
+  const { data, error } = await SB.from("td_accounts").select("id,label,is_live").order("created_at");
+  acCt = error ? [] : data || [];
+  if (acCt.length) acRender();
+}
+async function acCtSync(force) {
+  const linked = accounts("fx").filter(a => a.ctid);
+  if (!SB || acCtBusy || !linked.length || (!force && Date.now() - acCtAt < 3e5)) return;
+  acCtBusy = true;
+  acCtAt = Date.now();
+  try {
+    const { data, error } = await SB.functions.invoke("ctrader", { body: { action: "overview" } });
+    if (error || (data && data.error)) throw new Error((data && data.error) || error.message);
+    const by = new Map((data.accounts || []).map(x => [x.id, x])),
+      bad = [];
+    linked.forEach(a => {
+      const x = by.get(a.ctid);
+      if (!x || x.balance == null) return bad.push(a.name + (x && x.error ? ": " + x.error : ": not found in cTrader"));
+      const nd = { ...a, current: x.balance, ctAt: Date.now() };
+      if (nd.initial == null) nd.initial = acInit(a);
+      saveDoc(nd);
+    });
+    if (bad.length) toast("cTrader sync: " + bad.join("; "));
+    else if (force) toast("Balance synced from cTrader");
+  } catch (e) {
+    toast("cTrader sync failed: " + e.message);
+  } finally {
+    acCtBusy = false;
+    if (tab === "accounts") acRender();
+  }
+}
+function acCtRow(a) {
+  if (a.market === "stocks" || (!(acCt && acCt.length) && !a.ctid)) return "";
+  const opts = (acCt || []).map(
+    c => `<option value="${esc(c.id)}" ${a.ctid === c.id ? "selected" : ""}>${esc(c.label || "cTrader")}${c.is_live ? "" : " (demo)"}</option>`
+  );
+  if (a.ctid && !(acCt || []).some(c => c.id === a.ctid)) opts.push(`<option value="${esc(a.ctid)}" selected>Unlinked in Trade Desk</option>`);
+  const at = a.ctAt ? new Date(a.ctAt) : null;
+  return `<div class="acmoney acsel acct"><label>cTrader account<select data-acct="${a.id}"><option value="">Not linked</option>${opts.join("")}</select></label>${
+    a.ctid
+      ? `<span class="hint acsync">${at ? `Balance synced ${at.toLocaleDateString() === new Date().toLocaleDateString() ? "" : fmtD(isoD(at)) + " "}${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}` : "Not synced yet"} <button type="button" class="btn small" data-acsync>Sync</button></span>`
+      : ""
+  }</div>`;
 }
 function acAdd() {
   const name = $("#acName").value.trim();
@@ -231,8 +282,19 @@ $("#acList").addEventListener("change", e => {
     const a = docs.find(d => d.id === wh.dataset.acwh);
     if (a) saveDoc({ ...a, cgtWh: wh.checked });
   }
+  const ct = e.target.closest("[data-acct]");
+  if (ct) {
+    const a = docs.find(d => d.id === ct.dataset.acct);
+    if (!a) return;
+    const nd = { ...a, ctid: ct.value || null };
+    delete nd.ctAt;
+    saveDoc(nd);
+    acRender();
+    if (ct.value) acCtSync(true);
+  }
 });
 $("#acList").addEventListener("click", e => {
+  if (e.target.closest("[data-acsync]")) return acCtSync(true);
   const so = e.target.closest("[data-acsetstat]");
   if (so) {
     const a = docs.find(d => d.id === so.dataset.acsetstat);
