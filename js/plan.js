@@ -16,6 +16,7 @@ let hSel = {}; // 4H pros: field -> "for"
 const GR_CRIT = [
   ["ms", "Weekly MS"],
   ["trend", "Market trend"],
+  ["range", "Weekly range"],
   ["fibc", "Weekly FC"],
   ["fiba", "Fib active"],
   ["ic", "IC"],
@@ -35,7 +36,7 @@ const GR_CRIT = [
 ];
 // Groups for the pick lists in the grade rules editor
 const GR_GROUPS = [
-  ["Weekly", ["ms", "trend", "fibc", "fiba", "ic", "pattern", "whl", "sd", "pz", "lcc", "ec"]],
+  ["Weekly", ["ms", "trend", "range", "fibc", "fiba", "ic", "pattern", "whl", "sd", "pz", "lcc", "ec"]],
   ["Daily", ["dPat", "dMs", "d:fc", "d:dcc", "d:sd"]],
   ["4H", ["hMs", "chan"]],
 ];
@@ -56,6 +57,7 @@ const GR_SETUP = [
   ["outer", "Outer structure", t => t.wStruct === "outer"],
   ["wd4h", "Weekly - Daily - 4H setup", t => !!t.concept && t.concept !== "Weekly - 4H"],
   ["w4h", "Weekly - 4H setup", t => t.concept === "Weekly - 4H"],
+  ["range", "Weekly range", t => isRanging(t)],
 ];
 const grNorm = r => {
   const out = {};
@@ -88,12 +90,17 @@ const grNorm = r => {
   return out;
 };
 let GR = grNorm(null);
+const isRanging = t => !!(t.wRange || (t.weekly || {}).trend === "range"); // weekly market ranging (older trades: trend "range")
 const dProsOf = t => (Array.isArray(t.dPros) ? t.dPros : t.dailyFib === "ja" ? ["fc"] : []);
 const grLab = k => (GR_CRIT.find(c => c[0] === k) || [k, k])[1];
 // "for" / "against" / "" for one criterion of a trade
 // Daily pattern: every trade concept except "Weekly - 4H" is a pattern on the daily.
 const critV = (t, k) =>
-  k === "dPat"
+  k === "range"
+    ? isRanging(t)
+      ? "for"
+      : ""
+    : k === "dPat"
     ? t.concept
       ? t.concept === "Weekly - 4H"
         ? "against"

@@ -347,10 +347,11 @@ const grCapGroups = list =>
   list.startsWith("str")
     ? [
         ["Weekly structure", ["inner", "s:outer"]],
+        ["Weekly trend", ["s:range"]],
         ["Setup", ["s:wd4h", "s:w4h"]],
       ]
     : [["4H entry", PLAN.entries.map(e => "e:" + e)]];
-const GR_STR_LAB = { inner: "Inner", "s:outer": "Outer", "s:wd4h": "Weekly - Daily - 4H", "s:w4h": "Weekly - 4H" };
+const GR_STR_LAB = { inner: "Inner", "s:outer": "Outer", "s:wd4h": "Weekly - Daily - 4H", "s:w4h": "Weekly - 4H", "s:range": "Weekly range" };
 const grCapLab = k => GR_STR_LAB[k] || k.slice(2);
 const grCapSel = (P, list) => {
   const v = list.endsWith("B") ? "b" : "x";

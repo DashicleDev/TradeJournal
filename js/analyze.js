@@ -159,13 +159,8 @@ let SPLITS = {
   ],
   wtrend: [
     "Market trend",
-    t => ({ for: "With", against: "Against" })[(t.weekly || {}).trend] || null,
-    ["With", "Against"],
-  ],
-  wrange: [
-    "Ranging",
-    t => (t.wRange || (t.weekly || {}).trend === "range" ? "Ranging" : "Not ranging"),
-    ["Ranging", "Not ranging"],
+    t => (isRanging(t) ? "Ranging" : ({ for: "With", against: "Against" })[(t.weekly || {}).trend] || null),
+    ["With", "Against", "Ranging"],
   ],
   wms: [
     "Weekly market structure",
@@ -320,7 +315,6 @@ const blankSet = mode => ({
   wstruct: "",
   wms: "",
   wtrend: "",
-  wrange: "",
   scale: "",
   align: "",
   dms: "",
@@ -345,7 +339,7 @@ const blankSet = mode => ({
   to: "",
 });
 let SPLITGROUPS = [
-  ["Weekly", ["fase", "wpat", "wpatsub", "wstruct", "wms", "wtrend", "wrange", "align", "wpro", "wcon", "wscore"]],
+  ["Weekly", ["fase", "wpat", "wpatsub", "wstruct", "wms", "wtrend", "align", "wpro", "wcon", "wscore"]],
   ["Daily", ["dms", "concept", "sub", "dpro"]],
   ["4H", ["hms", "entry4h", "struct", "hpro", "scale", "ectf", "rr", "sl"]],
   [
@@ -467,23 +461,14 @@ let FDEF = [
   ],
   [
     "wtrend",
-    "Weekly trend",
+    "Market trend",
     () => [
       ["", "Any"],
       ["for", "With"],
       ["against", "Against"],
+      ["range", "Ranging"],
     ],
-    t => (t.weekly || {}).trend || "",
-  ],
-  [
-    "wrange",
-    "Weekly range",
-    () => [
-      ["", "Any"],
-      ["yes", "Ranging"],
-      ["no", "Not ranging"],
-    ],
-    t => (t.wRange || (t.weekly || {}).trend === "range" ? "yes" : "no"),
+    t => (isRanging(t) ? "range" : (t.weekly || {}).trend || ""),
   ],
   [
     "pro",
@@ -729,7 +714,7 @@ function describe(f) {
   return p.join(" · ");
 }
 let FGROUPS = [
-  ["Weekly", ["fase", "wpat", "wstruct", "wms", "wtrend", "wrange", "pro", "con"]],
+  ["Weekly", ["fase", "wpat", "wstruct", "wms", "wtrend", "pro", "con"]],
   ["Daily", ["dms", "concept", "sub", "dpro"]],
   ["4H", ["entry4h", "struct", "ectf", "hms", "hpro", "scale"]],
   ["Context", ["grade", "cwhy", "align", "pair", "dir", "account", "actype", "dates"]],

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.85 — 2026-11-29
+
+- **Weekly range in your grade rules.** On the Grading tab, a weekly ranging market can be a requirement, an extra towards A, or a limit ("Weekly range: at most B" or not valid). It's in the Weekly list after Market trend, and under limits in its own Weekly trend group.
+- **Ranging in Analyze's Market trend.** The Market trend filter (formerly "Weekly trend") and split now have Ranging next to With and Against; the separate Weekly range filter is gone.
+
 ## 1.3.84 — 2026-11-29
 
 - **Break-even text is readable in the light theme.** The BE tag, BE values in the review log, grade B and medium news used the yellow fill colour as text (1.5:1 on white); they now use a darker amber. Dark and black themes are unchanged.
