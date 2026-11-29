@@ -3795,6 +3795,11 @@ fieldset.subs-closed .legend-toggle .chev {
   color: var(--muted);
   margin-right: 8px;
 }
+.acctbal.noacc,
+.acsync.noacc {
+  color: var(--bad);
+  font-family: var(--body);
+}
 .acctshow {
   margin-top: 6px;
   font-size: 12px;

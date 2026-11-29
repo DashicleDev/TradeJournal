@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.79 — 2026-11-29
+
+- **cTrader accounts you revoked show "No access"** (in red) instead of a blank, in the "Not in the journal yet" list, the picker and under Current size on a linked card. Other sync problems show "Unavailable"; hover for cTrader's reason.
+- **Synced balances are whole numbers**, like sizes typed by hand, so they fit the Current size field.
+
 ## 1.3.78 — 2026-11-29
 
 - **cTrader accounts show their balance** in the "Not in the journal yet" list and in the cTrader account picker on each card, so accounts with similar names (e.g. two "FTMO Platform" logins) are easy to tell apart.
