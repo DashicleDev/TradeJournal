@@ -1249,6 +1249,7 @@ function f2Fill(t) {
   setRadio("f2trend", trendAbs(t));
   $("#f2Notes").value = t.notes || "";
   $("#f2Exit").value = t.exitReason || "";
+  acCtTrade(editingId ? t : {});
   setRadio("f2eval", t.evaluation === "plan" ? "plan" : t.evaluation ? "off" : "");
   {
     const rv = editingId ? t.reviews || [] : [],

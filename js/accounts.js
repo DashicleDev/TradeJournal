@@ -107,6 +107,7 @@ function acRender() {
               return `<div class="acmoney"><label>Initial size<input type="number" min="0" step="any" inputmode="decimal" value="${ini ?? ""}" data-acnum="initial" data-acid="${a.id}"></label><label>Current size<input type="number" min="0" step="any" inputmode="decimal" value="${cur ?? ""}" data-acnum="current" data-acid="${a.id}" ${acCtOn(a) ? `readonly title="Synced from cTrader"` : ""}>${acCtOn(a) ? acCtSyncLine(a) : ""}</label><label>Currency<select data-accur="${a.id}">${["USD", "EUR", "GBP", "CHF", "CAD", "AUD", "JPY"].map(c => `<option ${(a.currency || "USD") === c ? "selected" : ""}>${c}</option>`).join("")}</select></label></div>
       ${chg != null ? `<span class="acchg ${chg > 0 ? "pos" : chg < 0 ? "neg" : ""}">${chg > 0 ? "+" : ""}${chg.toFixed(2)}% since start · ${fmtMoney(cur - ini, a.currency)}</span>` : ""}${(() => {
         if (market !== "fx" || !ini || cur == null) return "";
+        if (acCtOn(a)) return acCostHTML(a, list, ini);
         const tt = taken(list.filter(t => t.mode === "live"));
         if (!tt.length) return "";
         const exp = (tt.reduce((x, t) => x + t.r, 0) * ini) / 100,
@@ -285,6 +286,143 @@ function acCtRow(a) {
   return `<label class="acctpick">cTrader account<select data-acct="${a.id}"><option value="">Not linked</option>${opts.join("")}</select></label>`;
 }
 const acCtMoney = v => Math.round(v).toLocaleString("en-US");
+
+/* Real costs: closed cTrader positions matched to the account's live trades by pair, direction and open date.
+   Stored on the trade as t.ct[accountId] = { n, open, close, entry, exit, gross, comm, swap, at } (money in the account currency).
+   R uses 1% of the initial size, like the logged R. */
+const acPair = s => String(s || "").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 6);
+const acLive = a => docs.filter(t => !t.kind && t.mode === "live" && t.status === "taken" && t.date && inAc(t, a.name));
+let acCostBusy = false;
+async function acCtCosts() {
+  const accs = accounts("fx").filter(acCtOn);
+  if (!SB || acCostBusy || !accs.length) return;
+  const dates = accs.flatMap(a => acLive(a).map(t => t.date)).sort();
+  if (!dates.length) return toast("No live trades on the linked accounts yet");
+  acCostBusy = true;
+  acRender();
+  try {
+    const from = new Date(dates[0] + "T00:00:00").getTime() - 3 * 864e5;
+    const { data, error } = await SB.functions.invoke("ctrader", { body: { action: "deals", account_ids: accs.map(a => a.ctid), from } });
+    if (error || (data && data.error)) throw new Error((data && data.error) || error.message);
+    const by = new Map((data.accounts || []).map(x => [x.id, x]));
+    let hit = 0,
+      all = 0;
+    const bad = [],
+      next = new Map(); // trade id → its new ct, so a trade on several accounts is saved once with all of them
+    const ctOf = t => next.get(t.id) || { ...(t.ct || {}) };
+    for (const a of accs) {
+      const res = by.get(a.ctid);
+      if (!res || res.error) {
+        bad.push(a.name + ": " + ((res && res.error) || "not found"));
+        continue;
+      }
+      const used = new Set(),
+        P = res.positions || [];
+      for (const t of acLive(a).sort((x, y) => x.date.localeCompare(y.date))) {
+        all++;
+        const side = t.dir === "short" ? "sell" : "buy",
+          day = new Date(t.date + "T12:00:00").getTime(),
+          cand = P.filter(p => !used.has(p.positionId) && acPair(p.symbol) === acPair(t.pair) && p.side === side),
+          exact = cand.filter(p => isoD(new Date(p.openTime)) === t.date),
+          // same day: every position counts (scale-ins); otherwise the closest one within 2 days (an order filled later)
+          pick = exact.length
+            ? exact
+            : cand
+                .filter(p => Math.abs(p.openTime - day) < 2 * 864e5)
+                .sort((x, y) => Math.abs(x.openTime - day) - Math.abs(y.openTime - day))
+                .slice(0, 1);
+        const old = (t.ct || {})[a.id];
+        if (!pick.length) {
+          if (old) {
+            const ct = ctOf(t);
+            delete ct[a.id];
+            next.set(t.id, ct);
+          }
+          continue;
+        }
+        hit++;
+        pick.forEach(p => used.add(p.positionId));
+        const sum = k => +pick.reduce((s, p) => s + p[k], 0).toFixed(2),
+          vol = pick.reduce((s, p) => s + p.volume, 0),
+          vw = k => pick.reduce((s, p) => s + p[k] * p.volume, 0) / vol,
+          rec = {
+            n: pick.length,
+            open: Math.min(...pick.map(p => p.openTime)),
+            close: Math.max(...pick.map(p => p.closeTime)),
+            entry: +vw("entry").toPrecision(8),
+            exit: +vw("exit").toPrecision(8),
+            gross: sum("gross"),
+            comm: sum("commission"),
+            swap: sum("swap"),
+          };
+        if (!old || JSON.stringify({ ...old, at: 0 }) !== JSON.stringify({ ...rec, at: 0 }))
+          next.set(t.id, { ...ctOf(t), [a.id]: { ...rec, at: Date.now() } });
+      }
+    }
+    for (const [id, ct] of next) {
+      const t = docs.find(d => d.id === id);
+      if (t) saveDoc({ ...t, ct });
+    }
+    toast(bad.length ? "cTrader trades: " + bad.join("; ") : `Matched ${hit} of ${all} live trades with cTrader`);
+  } catch (e) {
+    toast("Could not load cTrader trades: " + e.message);
+  } finally {
+    acCostBusy = false;
+    if (tab === "accounts") acRender();
+  }
+}
+// trade form: what cTrader booked for this trade, one row per account (a copied trade sits on several)
+function acCtTrade(t) {
+  const box = $("#f2Ct"),
+    rows = feat("ctrader")
+      ? Object.entries(t.ct || {})
+          .map(([id, c]) => ({ a: docs.find(d => d.id === id && d.kind === "account"), c }))
+          .filter(x => x.a && acInit(x.a))
+      : [];
+  box.hidden = !rows.length;
+  if (!rows.length) return (box.innerHTML = "");
+  const sg = v => (v > 0.005 ? "pos" : v < -0.005 ? "neg" : ""),
+    px = v => String(+Number(v).toPrecision(6)),
+    tm = ms => {
+      const d = new Date(ms);
+      return `${fmtD(isoD(d))} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    };
+  box.innerHTML = `<span>cTrader <em class="opt">logged ${typeof t.r === "number" ? fmtR(t.r) : "no R"}</em></span><table class="acreal f2ct">
+    <thead><tr><th scope="col"></th><th scope="col" class="num">Broker</th><th scope="col" class="num">Costs</th><th scope="col" class="num">Net</th></tr></thead><tbody>${rows
+      .map(({ a, c }) => {
+        const risk = acInit(a) / 100,
+          br = c.gross / risk,
+          cost = (c.comm + c.swap) / risk,
+          net = br + cost;
+        return `<tr><th scope="row"><b>${esc(a.name)}</b><small>${px(c.entry)} → ${px(c.exit)}${c.n > 1 ? `, ${c.n} positions` : ""}<br>${tm(c.open)} → ${tm(c.close)}</small></th>
+          <td class="num ${sg(br)}" title="Gross ${fmtMoney(c.gross, a.currency)}">${fmtR(br)}</td>
+          <td class="num ${sg(cost)}" title="Commission ${fmtMoney(c.comm, a.currency)}, swap ${fmtMoney(c.swap, a.currency)}">${fmtR(cost)}</td>
+          <td class="num ${sg(net)}"><b>${fmtR(net)}</b></td></tr>`;
+      })
+      .join("")}</tbody></table>`;
+}
+// the card's cost line for a linked account: what the broker booked against the logged R
+function acCostHTML(a, list, ini) {
+  const live = taken(list.filter(t => t.mode === "live")),
+    risk = ini / 100,
+    M = live.filter(t => (t.ct || {})[a.id]),
+    btn = `<button type="button" class="linkbtn" data-accosts ${acCostBusy ? "disabled" : ""}>${acCostBusy ? "Loading…" : M.length ? "Update" : "Load real costs from cTrader"}</button>`;
+  if (!live.length) return "";
+  if (!M.length) return `<span class="accost">${btn}</span>`;
+  const s = k => M.reduce((x, t) => x + t.ct[a.id][k], 0),
+    comm = s("comm"),
+    swap = s("swap"),
+    fills = M.reduce((x, t) => x + t.ct[a.id].gross - t.r * risk, 0), // broker's result before costs minus the logged R, in money
+    sg = v => (v > 0.005 ? "pos" : v < -0.005 ? "neg" : ""),
+    perR = v => v / risk / M.length,
+    row = (lab, v, tip) =>
+      `<tr${tip ? ` title="${tip}"` : ""}><th scope="row">${lab}</th><td class="num">${fmtMoney(v, a.currency)}</td><td class="num ${sg(perR(v))}">${fmtR(perR(v))}</td></tr>`,
+    tot = comm + swap + fills;
+  return `<div class="acrealh"><b>Real costs</b><small title="Matched by pair, direction and open date">${M.length} of ${live.length} live trades</small>${btn}</div><table class="acreal">
+    <thead><tr><th scope="col"></th><th scope="col" class="num">Total</th><th scope="col" class="num">Per trade</th></tr></thead>
+    <tbody>${row("Commission", comm)}${row("Swap", swap)}${row("Fills vs logged R", fills, "What the broker booked before commission and swap, minus the R you logged: slippage, spread and lot rounding")}</tbody>
+    <tfoot><tr><th scope="row">Live costs you</th><td class="num">${fmtMoney(tot, a.currency)}</td><td class="num ${sg(perR(tot))}"><b>${fmtR(perR(tot))}</b></td></tr></tfoot></table>`;
+}
 // access revoked at cTrader (or the token no longer covers the account) shows as "No access"
 const acCtNoAcc = id => /access token|not authori[sz]ed|permission|ACCESS_DENIED/i.test(acCtErr.get(id) || "");
 const acCtState = id =>
@@ -396,6 +534,7 @@ $("#acList").addEventListener("change", e => {
 });
 $("#acList").addEventListener("click", e => {
   if (e.target.closest("[data-acsync]")) return acCtSync(true);
+  if (e.target.closest("[data-accosts]")) return acCtCosts();
   const so = e.target.closest("[data-acsetstat]");
   if (so) {
     const a = docs.find(d => d.id === so.dataset.acsetstat);

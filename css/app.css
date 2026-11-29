@@ -3800,6 +3800,74 @@ fieldset.subs-closed .legend-toggle .chev {
   color: var(--bad);
   font-family: var(--body);
 }
+.acrealh {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 12px;
+  font: 13px var(--body);
+}
+.acrealh small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.acrealh .linkbtn {
+  margin-left: auto;
+  font-size: 12px;
+}
+.acreal {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 2px;
+  font: 13px var(--body);
+}
+.acreal th,
+.acreal td {
+  padding: 3px 0;
+  font-weight: 400;
+}
+.acreal th[scope="row"] {
+  text-align: left;
+  color: var(--muted);
+}
+.acreal thead th {
+  font-size: 11px;
+  color: var(--muted);
+  padding-bottom: 2px;
+}
+.acreal .num {
+  text-align: right;
+  font-family: var(--mono);
+  padding-left: 12px;
+  white-space: nowrap;
+}
+.acreal tbody tr[title] th {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.acreal tfoot th,
+.acreal tfoot td {
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+  font-weight: 600;
+}
+.acreal tfoot th {
+  color: var(--ink);
+}
+.f2ct th[scope="row"] b {
+  display: block;
+  color: var(--ink);
+  font-weight: 600;
+}
+.f2ct th[scope="row"] small {
+  font: 11px var(--mono);
+}
+.f2ct td {
+  vertical-align: top;
+}
+.acreal tfoot b {
+  font-size: 16px;
+}
 .acctshow {
   margin-top: 6px;
   font-size: 12px;
