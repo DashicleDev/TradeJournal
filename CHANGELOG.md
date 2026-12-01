@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.87 — 2026-12-01
+
+- **Chart zoom buttons work from the chart viewer.** The zoom view's ‹ ›, −, +, Fit and Close buttons ignored clicks when a chart was opened from the viewer; they respond again.
+
 ## 1.3.86 — 2026-11-29
 
 - **Analyze: the Market trend filter is now called Weekly market trend**, like the other weekly filters.

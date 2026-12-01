@@ -2,7 +2,7 @@
  * core.js — Shared basics: the trading plan (concepts, entries, exits), formatting and small DOM helpers.
  * Loaded first; every other file uses these.
  */
-const APP_VERSION = "1.3.86";
+const APP_VERSION = "1.3.87";
 const PLAN = {
   concepts: {
     Continuation: ["First Structure", "100 level", "Fake Out", "New Action"],
@@ -226,7 +226,7 @@ document.querySelectorAll(".sheet").forEach(s => {
       s.inert = false; // opened over another sheet, which made it inert
       for (let n = s; n.parentElement && n !== document.body; n = n.parentElement)
         for (const x of n.parentElement.children)
-          if (x !== n && !x.inert && x.id !== "toast" && x.tagName !== "DATALIST" && x.tagName !== "SCRIPT")
+          if (x !== n && !x.inert && x.id !== "toast" && x.id !== "rvZoom" && x.tagName !== "DATALIST" && x.tagName !== "SCRIPT")
             off.push(x), (x.inert = true);
       setTimeout(() => d && !s.contains(document.activeElement) && d.focus({ preventScroll: true }));
     } else if (s.hidden && off.length) {
