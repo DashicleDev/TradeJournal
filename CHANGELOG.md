@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.90 — 2026-12-01
+
+- **Chart buttons line up.** In the trades lists the chart button now sits against the right edge, like in Open positions.
+
 ## 1.3.89 — 2026-12-01
 
 - **Invest trades show P&L in euros and how long you held.** The P&L column is in your account's currency, with the stock's own amount small next to it, so currency moves are part of the result. "Of capital" is replaced by Held (days from buy to close; open trades keep counting, in grey). The Result tag no longer repeats the ROI next to the ROI column (on a phone it still shows it). In the trade form, an "In EUR" line sits next to the dollar P&L.

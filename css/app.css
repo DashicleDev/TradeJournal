@@ -366,6 +366,11 @@ td.acts {
 .trades .c-eval {
   display: none;
 }
+/* the chart button sits against the right edge, as in Open positions */
+.trades td.c-charts {
+  width: 1%;
+  text-align: right;
+}
 /* "Not to plan" as a red dot after the result, the words in its tooltip, so the column keeps its width */
 .trades .errdot {
   display: inline-block;
