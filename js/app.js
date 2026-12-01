@@ -102,7 +102,7 @@ const invRoi = t => {
   if (!xs.length || !(t.sEntry > 0) || !(t.sShares > 0)) return "";
   return +((xs.reduce((a, x) => a + (x.price - t.sEntry) * x.shares, 0) / (t.sEntry * t.sShares)) * 100).toFixed(2);
 };
-// per timeframe: the ticked pros ("FC; IC"), see sProsOf / sKey in forms.js
+// per timeframe: the ticked pros ("Bullish CC; BM"), see sProsOf / sKey in forms.js
 const prosCols = (head, tf) => [
   [
     head + " pros",
@@ -128,6 +128,7 @@ const INVCOLS = amounts => [
   ["3M MS", t => wa(t.s3Ms), (t, v) => (t.s3Ms = aw(v))],
   ...prosCols("3M", "3"),
   ["Monthly MS", t => wa(t.s1Ms), (t, v) => (t.s1Ms = aw(v))],
+  ["Monthly pattern", t => s1PatOf(t), (t, v) => ((t.s1Pat = v), (t.s1bm = v === "BM"))],
   ...prosCols("Monthly", "1"),
   ["Monthly CC required", t => (t.sPhase === "B" ? wa(t.s1ccM || (t.s1cc ? "for" : "")) : ""), (t, v) => (t.s1ccM = aw(v))],
   ["Weekly MS", t => wa(t.swMs), (t, v) => (t.swMs = aw(v))],

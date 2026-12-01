@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.88 — 2026-12-01
+
+- **Fewer, simpler Invest pros.** FC, SD zone and IC are gone on every timeframe. What's left is a toggle button each instead of a dropdown: BM on the 12M and 3M, Bullish CC on the Monthly. The 6M has its BM type and no pros. Older trades keep what they had saved, it just isn't shown.
+- **Monthly pattern.** The Monthly has a Pattern choice like the Weekly: BM, IHS or PinP. Trades that had the Monthly BM pro open with pattern BM. It shows on the share card, in the copied text and in the export, and Analyze's Monthly BM filter and split are now Monthly pattern.
+
 ## 1.3.87 — 2026-12-01
 
 - **Chart zoom buttons work from the chart viewer.** The zoom view's ‹ ›, −, +, Fit and Close buttons ignored clicks when a chart was opened from the viewer; they respond again.

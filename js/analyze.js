@@ -816,14 +816,15 @@ const ST_DEFS = {
     ]),
     ["s1ms", "Monthly market structure", MSO, t => t.s1Ms || ""],
     [
-      "s1bm",
-      "Monthly BM",
+      "s1pat",
+      "Monthly pattern",
       () => [
         ["", "Any"],
-        ["yes", "BM"],
-        ["no", "No BM"],
+        ["BM", "BM"],
+        ["IHS", "IHS"],
+        ["PinP", "PinP"],
       ],
-      t => (t.s1bm ? "yes" : "no"),
+      t => s1PatOf(t),
     ],
     [
       "s1cc",
@@ -906,7 +907,7 @@ const ST_DEFS = {
   ],
   FGROUPS: [
     ["Higher timeframes", ["sphase", "salign", "s12ms", "s6ms", "s6bm", "s3ms", "s3bm", "s3cc"]],
-    ["Monthly & weekly", ["s1ms", "s1bm", "s1cc", "swms", "swpat"]],
+    ["Monthly & weekly", ["s1ms", "s1pat", "s1cc", "swms", "swpat"]],
     ["Context", ["sstate", "pair", "account", "dates"]],
     ["Result", ["outcome", "exit"]],
   ],
@@ -920,7 +921,7 @@ const ST_DEFS = {
     s1ms: ["Monthly market structure", t => msL(t.s1Ms), ["With", "Against"]],
     s3bm: ["3M BM", t => (t.s3bm ? "BM" : "No BM")],
     s3cc: ["3M bullish CC", t => (t.s3cc ? "Bullish CC" : "No bullish CC")],
-    s1bm: ["Monthly BM", t => (t.s1bm ? "BM" : "No BM")],
+    s1pat: ["Monthly pattern", t => s1PatOf(t) || null, ["BM", "IHS", "PinP"]],
     s1cc: ["Monthly bullish CC", t => (t.s1cc ? "Bullish CC" : "No bullish CC")],
     swms: ["Weekly market structure", t => msL(t.swMs), ["With", "Against"]],
     swpat: ["Weekly pattern", t => t.swPat || null, ["BM", "IHS", "PinP"]],
@@ -950,7 +951,7 @@ const ST_DEFS = {
   },
   SPLITGROUPS: [
     ["Higher timeframes", ["sphase", "salign", "s12ms", "s6ms", "s6bm", "s3ms", "s3bm", "s3cc"]],
-    ["Monthly & weekly", ["s1ms", "s1bm", "s1cc", "swms", "swpat"]],
+    ["Monthly & weekly", ["s1ms", "s1pat", "s1cc", "swms", "swpat"]],
     ["Result", ["exit", "hold", "outcome"]],
     ["Context", ["pair", "account", "status", "month", "btmonth"]],
   ],

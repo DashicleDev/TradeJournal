@@ -337,16 +337,23 @@ seg("seg-swpat", "swpat", [
   ["IHS", "IHS"],
   ["PinP", "PinP"],
 ]);
-// Invest pros, the same list on every timeframe: stored as booleans "s" + timeframe + key (s12fc, s6sd, s3bm, ...)
+seg("seg-s1pat", "s1pat", [
+  ["BM", "BM"],
+  ["IHS", "IHS"],
+  ["PinP", "PinP"],
+]);
+// Invest pros: stored as booleans "s" + timeframe + key (s1cc, s3bm, s1ihs, ...)
+// (FC, SD zone and IC were dropped: old trades keep their s..fc / s..sd / s..ic fields, nothing shows or writes them)
 const SPROS = [
-  ["fc", "FC"],
-  ["sd", "SD zone"],
   ["cc", "Bullish CC"],
-  ["ic", "IC"],
   ["bm", "BM"],
 ];
-// no BM pro on 6M: s6bm is the BM type there (FS / 100 / PinP). On 12M the BM pro is s12bmp, as s12bm holds the old 12M pattern.
-const sProsOf = tf => (tf === "w" ? [] : SPROS.filter(([k]) => k !== "bm" || tf !== "6")); // the Weekly has the pattern and no pros
+// which timeframes each pro is on. The 6M has its BM type (s6bm: FS / 100 / PinP) and no pros; on 12M the BM pro is
+// s12bmp, as s12bm holds the old 12M pattern. The Monthly and Weekly have a pattern (s1Pat, swPat) instead of a BM pro.
+const SPRO_TF = { cc: ["1"], bm: ["12", "3"] };
+const sProsOf = tf => SPROS.filter(([k]) => SPRO_TF[k].includes(tf));
+// the Monthly pattern; a trade from before it had the Monthly BM pro (s1bm), which counts as pattern BM
+const s1PatOf = t => t.s1Pat || (t.s1bm ? "BM" : "");
 const sKey = (tf, k) => "s" + tf + k + (tf === "12" && k === "bm" ? "p" : "");
 // a pro is on when its field is set; an old 12M pattern (s12bm: FS / 100 / PinP) counts as the 12M BM
 const sHas = (t, tf, k) => !!(t[sKey(tf, k)] || (tf === "12" && k === "bm" && t.s12bm));
@@ -381,7 +388,7 @@ function sSum() {
   const pl = tf => sProsForm(tf).filter(([k]) => sSel[tf][k]).map(([, l]) => l);
   const lead = {
     6: ph === "B" ? (radio("s6ret") ? "Returned to " + radio("s6ret") : "") : ph === "A" && radio("s6bm") ? "BM " + radio("s6bm") : "",
-    1: ph === "B" && radio("s1ccm") ? "Bullish CC " + (radio("s1ccm") === "for" ? "✓" : "✗") : "",
+    1: j([radio("s1pat"), ph === "B" && radio("s1ccm") ? "Bullish CC " + (radio("s1ccm") === "for" ? "✓" : "✗") : ""]),
     w: radio("swpat"),
   };
   const ids = { 12: "#sSum12", 6: "#sSum6", 3: "#sSum3", 1: "#sSumM", w: "#sSumW" };
@@ -442,6 +449,7 @@ function openStock(t, dup) {
   setRadio("s6bm", A.s6bm || "");
   setRadio("s6ret", A.s6ret || "");
   setRadio("swpat", A.swPat || "");
+  setRadio("s1pat", s1PatOf(A));
   STF.forEach(([tf]) => {
     sSel[tf] = Object.fromEntries(sProsOf(tf).filter(([k]) => sHas(A, tf, k)).map(([k]) => [k, "for"]));
   });
@@ -531,6 +539,8 @@ $("#stockForm").onsubmit = e => {
     s6bm: radio("s6bm"),
     s6ret: radio("s6ret"),
     swPat: radio("swpat"),
+    s1Pat: radio("s1pat"),
+    s1bm: radio("s1pat") === "BM", // the old Monthly BM pro, kept in step with the pattern
     ...Object.fromEntries(STF.flatMap(([tf]) => sProsOf(tf).map(([k]) => [sKey(tf, k), !!sSel[tf][k]]))),
     s1cc: radio("sphase") === "B" ? radio("s1ccm") === "for" : !!sSel["1"].cc,
     s1ccM: radio("sphase") === "B" ? radio("s1ccm") : "",
@@ -780,7 +790,6 @@ function msRender() {
     ["#f2Cons", WCRIT.filter(([k]) => k !== "trend" && (GR_CAN_AGAINST.has(k) || wcSel[k] === "against")), wcSel],
     ["#f2DPros", DCRIT, dSel],
     ["#f2HPros", HPROS, hSel, k => engImplied(k, f2En())],
-    ...STF.map(([tf]) => ["#sPros" + tf, sProsForm(tf), sSel[tf]]),
     ["#f2Acc", acList(), acSel],
   ].forEach(([id, CR, SEL, IMP]) => {
     const box = $(id);
@@ -796,7 +805,29 @@ function msRender() {
     return `<li role="option" aria-selected="${on}" aria-disabled="${!!other}" data-msk="${esc(k)}" class="${other ? "dis" : ""}"><span class="box ${kind}">${on ? "✓" : ""}</span>${l}${imp ? "<em>from the entry</em>" : other ? `<em>in ${kind === "for" ? "cons" : "pros"}</em>` : ""}</li>`;
   }).join("")}</ul>`;
   });
+  // the Invest pros are a toggle button each (only one or two per timeframe)
+  STF.forEach(([tf]) => {
+    const box = $("#sPros" + tf),
+      list = sProsForm(tf);
+    if (!box) return;
+    box.parentElement.hidden = !list.length; // the Monthly in Phase B has none left
+    box.innerHTML = list
+      .map(([k, l]) => `<label class="seg"><input type="checkbox" data-spro="${tf}:${k}" ${sSel[tf][k] ? "checked" : ""} /><span>${l}</span></label>`)
+      .join("");
+  });
 }
+// capture phase, so sSel is up to date before the form's own change handlers run
+document.addEventListener(
+  "change",
+  e => {
+    const i = e.target.closest && e.target.closest("[data-spro]");
+    if (!i) return;
+    const [tf, k] = i.dataset.spro.split(":");
+    if (i.checked) sSel[tf][k] = "for";
+    else delete sSel[tf][k];
+  },
+  true
+);
 document.addEventListener("click", e => {
   const box = e.target.closest(".ms:not(.exms):not(.rvms):not(.grms)");
   document.querySelectorAll(".ms.open:not(.exms):not(.rvms):not(.grms)").forEach(b => {
@@ -807,8 +838,8 @@ document.addEventListener("click", e => {
   });
   if (!box) return;
   const kind = box.dataset.kind,
-    SEL = box.id.startsWith("sPros") ? sSel[box.id.slice(5)] : { f2DPros: dSel, f2HPros: hSel, f2Acc: acSel }[box.id] || wcSel,
-    FORM = $(box.id.startsWith("sPros") ? "#stockForm" : "#tradeForm2");
+    SEL = { f2DPros: dSel, f2HPros: hSel, f2Acc: acSel }[box.id] || wcSel,
+    FORM = $("#tradeForm2");
   const x = e.target.closest("[data-msx]");
   if (x) {
     delete SEL[x.dataset.msx];
@@ -1647,6 +1678,7 @@ function investText(t, link) {
     block("3M", L.m3, [ms(t.s3Ms), ...pros("3")]),
     block("Monthly", L.mo, [
       ms(t.s1Ms),
+      s1PatOf(t),
       ph === "B" && t.s1ccM === "against" ? "✗ Bullish CC" : "",
       ...pros("1"),
     ]),
