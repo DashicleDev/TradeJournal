@@ -123,6 +123,7 @@ async function exFx() {
     el.innerHTML = `${cur === "EUR" ? "" : ro ? `1 ${cur} = ${fmtRate(ro)} EUR · ` : "Rate not available yet · "}${g != null ? `Taxable gain <b class="num ${g > 0 ? "pos" : g < 0 ? "neg" : ""}">${g > 0 ? "+" : ""}${fmtEur(g)}</b>` : ""}`;
   }
 }
+const exFxTried = new Set(); // rates the summary already asked for, so a failed lookup isn't retried on every change
 function exCalc() {
   const sh = Number($("#sShares").value) || 0,
     en = Number($("#sEntry").value) || 0,
@@ -164,7 +165,10 @@ function exCalc() {
       );
       if (sim && !sim.wait)
         $("#sExSum").innerHTML +=
-          `<div><span>Sim: ${sim.shares} shares</span><b class="num ${sim.pnl > 0 ? "pos" : sim.pnl < 0 ? "neg" : ""}">${xs.length ? fmtMoney(sim.pnl, sim.cur) : "—"}</b></div><div><span>Of capital</span><b class="num ${sim.cap > 0 ? "pos" : sim.cap < 0 ? "neg" : ""}">${sim.cap != null ? (sim.cap > 0 ? "+" : "") + sim.cap.toFixed(2) + "%" : "—"}</b></div>`;
+          `<div><span>Sim: ${sim.shares} shares</span><b class="num ${sim.pnl > 0 ? "pos" : sim.pnl < 0 ? "neg" : ""}">${xs.length ? fmtMoney(sim.pnl, sim.cur) : "—"}</b></div>` +
+          (sim.ac !== sim.cur
+            ? `<div><span>In ${sim.ac}</span><b class="num ${sim.pnlAcc > 0 ? "pos" : sim.pnlAcc < 0 ? "neg" : ""}">${xs.length ? fmtMoney(sim.pnlAcc, sim.ac) : "—"}</b></div>`
+            : "");
     }
     return { sold, left, pnl, r, ret };
   }
@@ -176,27 +180,40 @@ function exCalc() {
     $("#sFxL").textContent = `1 ${cur} in ${ac.currency} (optional)`;
     $("#sFx").placeholder = "auto from history";
   }
-  const cc = capOf($("#sAccount").value, cur, $("#sFx").value);
-  let cp = cc && xs.length ? ((pnl * cc.rate) / cc.cap) * 100 : null;
-  if (diff && xs.length && !$("#sFx").value) {
-    const to = ac.currency,
-      pk = d => d && fxCache[d + cur + to],
-      tt = {
-        account: ac.name,
-        sCur: cur,
-        sEntry: en,
-        fxIn: pk($("#sDate").value),
-        fxTo: to,
-        sExits: xs.map(x => ({ ...x, fx: pk(x.date) })),
-      },
-      v = tt.fxIn ? capAcct(tt) : null,
-      cap = acInit(ac) ?? ac.current;
-    if (v != null && cap) cp = (v / cap) * 100;
+  // the P&L in the account's currency, when that differs from the stock's: your own rate, or the day rates of the buy and each sale
+  let av = null;
+  if (diff && xs.length) {
+    if ($("#sFx").value) av = pnl * Number($("#sFx").value);
+    else {
+      const to = ac.currency,
+        old = sEditing ? docs.find(d => d.id === sEditing) : null,
+        // a rate saved on the trade, else one already looked up; a missing one is fetched once and the summary redone
+        pk = (d, saved) => {
+          if (!d) return null;
+          const v = saved || fxCache[d + cur + to];
+          if (!v && !exFxTried.has(d + cur + to)) {
+            exFxTried.add(d + cur + to);
+            fxGet(d, cur, to).then(r => r && exCalc());
+          }
+          return v || null;
+        },
+        same = old && old.sCur === cur && old.fxTo === to,
+        oldFx = d => (same && (old.sExits || []).find(o => o.date === d && o.fx) || {}).fx, // a saved rate only counts for its own date
+        tt = {
+          account: ac.name,
+          sCur: cur,
+          sEntry: en,
+          fxIn: pk($("#sDate").value, same && old.date === $("#sDate").value ? old.fxIn : null),
+          fxTo: to,
+          sExits: xs.map(x => ({ ...x, fx: pk(x.date, oldFx(x.date)) })),
+        };
+      av = tt.fxIn && tt.sExits.every(x => x.fx) ? capAcct(tt) : null;
+    }
   }
   $("#sExSum").innerHTML =
     `<div><span>Sold</span><b class="num">${sold} / ${sh}</b></div><div><span>Still open</span><b class="num ${left < 0 ? "neg" : ""}">${left}${left < 0 ? " (oversold)" : ""}</b></div>
     <div><span>P&amp;L</span><b class="num ${pnl > 0 ? "pos" : pnl < 0 ? "neg" : ""}">${xs.length ? money(pnl) : "—"}</b></div><div><span>ROI</span><b class="num ${pnl > 0 ? "pos" : pnl < 0 ? "neg" : ""}">${xs.length && ret != null ? (ret > 0 ? "+" : "") + ret.toFixed(2) + "%" : "—"}</b></div>
-    <div><span>Of capital</span><b class="num ${cp > 0 ? "pos" : cp < 0 ? "neg" : ""}">${cp != null ? (cp > 0 ? "+" : "") + cp.toFixed(2) + "%" : !ac ? "pick an account" : !(acInit(ac) ?? ac.current) ? "set account size" : "—"}</b></div>`;
+    ${diff ? `<div><span>In ${esc(ac.currency)}</span><b class="num ${av > 0 ? "pos" : av < 0 ? "neg" : ""}">${av != null ? fmtMoney(av, ac.currency) : "—"}</b></div>` : ""}`;
   return { sold, left, pnl, r, ret };
 }
 $("#sAddExit").onclick = () => {

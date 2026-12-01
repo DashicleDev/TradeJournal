@@ -361,6 +361,44 @@ td.acts {
   letter-spacing: 0;
   text-transform: none;
 }
+/* Forex trades table: "Not to plan" is a dot next to the result (a Plan column was empty on most rows) and Missed
+   next to the pair, so rows keep one height. On a phone the card layout shows them in its own places instead. */
+.trades .c-eval {
+  display: none;
+}
+/* "Not to plan" as a red dot after the result, the words in its tooltip, so the column keeps its width */
+.trades .errdot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 8px;
+  border-radius: 50%;
+  background: var(--bad);
+  vertical-align: 1px;
+  cursor: help;
+}
+.trades td.c-pair .misstag {
+  display: inline;
+  margin: 0 0 0 6px;
+}
+/* Invest trades table: the numbers sit together on the right, Setup takes the slack */
+.strades .restag b.rp {
+  display: none; /* the ROI column shows it; back on a phone, where that column is hidden */
+}
+.strades td.c-entry,
+.strades td.c-status,
+.strades th.r {
+  width: 1%;
+  padding-left: 28px;
+}
+.strades .fxsub {
+  color: var(--muted);
+  font-size: 12.5px;
+  margin-right: 10px;
+}
+.strades .heldrun {
+  color: var(--muted);
+}
 .restag.win {
   background: color-mix(in srgb, var(--good) 16%, transparent);
   color: var(--good);
@@ -4353,9 +4391,12 @@ fieldset.subs-closed .legend-toggle .chev {
   display: grid;
   gap: 10px;
 }
+/* an empty slot still takes a grid gap (Invest has no calendar or cTrader notice), so it goes */
 #liveNotes:empty,
 #liveSim:empty,
-#liveNews:empty {
+#liveNews:empty,
+#liveCal:empty,
+#liveDetect:empty {
   display: none;
 }
 .notes textarea {
@@ -5145,6 +5186,9 @@ main > *,
     grid-area: r;
     text-align: right;
   }
+  .strades .restag b.rp {
+    display: inline;
+  }
   .trades .misstag {
     display: inline;
     margin-left: 6px;
@@ -5199,7 +5243,8 @@ main > *,
     flex-wrap: wrap;
     align-items: center;
   }
-  .trades .c-eval:empty {
+  .trades .c-eval:empty,
+  .trades .errdot {
     display: none;
   }
   .trades .acts {

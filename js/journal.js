@@ -926,14 +926,15 @@ function stockTableHTML(list, title) {
         ? `<span class="restag open${hol}">Pending</span>`
         : `<span class="restag open${hol}">Open${sh ? `<b class="num">${sh - sold}/${sh}</b>` : ""}</span>`;
     const oc = t.outcome || (t.pnl > 0 ? "win" : t.pnl < 0 ? "loss" : "be");
-    return `<span class="restag ${oc}${hol}">${{ win: "Win", loss: "Loss", be: "BE", open: "Open" }[oc]}${t.retPct != null ? `<b class="num">${t.retPct > 0 ? "+" : ""}${t.retPct.toFixed(1)}%</b>` : ""}</span>`;
+    // the % in the tag only shows on a phone, where the ROI column is hidden
+    return `<span class="restag ${oc}${hol}">${{ win: "Win", loss: "Loss", be: "BE", open: "Open" }[oc]}${t.retPct != null ? `<b class="num rp">${t.retPct > 0 ? "+" : ""}${t.retPct.toFixed(1)}%</b>` : ""}</span>`;
   };
   return `<div class="panel"><div class="row spread"><div><span class="eyebrow">${list.length} trades</span><h2>${title}</h2></div>
     <div class="row tblacts"></div></div>
     <p class="hint ioMsg"></p>
     ${
       list.length
-        ? `<div class="tbl"><table class="trades"><thead><tr><th>Date</th><th>Ticker</th><th>Setup</th><th>Result</th><th class="r">P&amp;L</th><th class="r">ROI</th><th class="r">Of capital</th><th></th></tr></thead><tbody>
+        ? `<div class="tbl"><table class="trades strades"><thead><tr><th>Date</th><th>Ticker</th><th>Setup</th><th>Result</th><th class="r">P&amp;L</th><th class="r">ROI</th><th class="r">Held</th><th></th></tr></thead><tbody>
     ${list
       .map(t => {
         const cur = stCur(t),
@@ -956,10 +957,24 @@ function stockTableHTML(list, title) {
                       )
                     : null,
           rp = ex.length ? sPct(t).r : null,
-          cp = sim && !sim.wait ? sim.cap : capPct(t, pl);
+          // P&L in the account's currency (what it did to your money), the stock's own currency under it when they differ
+          [ac, av] = inAcct(t, pl),
+          plTxt =
+            pl == null
+              ? "—"
+              : (ac !== cur ? `<span class="fxsub">${esc(fmtMoney(pl, cur))}</span>` : "") + esc(fmtMoney(av, ac)),
+          // how long the position has been (or was) held; nothing for a pending, missed or expired trade
+          sh = Number(t.sShares) || 0,
+          shut = t.closeDate && (!sh || sSold(t) >= sh - 1e-6),
+          held =
+            !t.date || isPend(t) || t.status === "missed" || t.status === "expired"
+              ? "—"
+              : shut
+                ? daysBetween(t.date, t.closeDate) + "d"
+                : `<span class="heldrun" title="Still open, counting">${daysBetween(t.date)}d</span>`;
         return `<tr class="clickrow" data-edit="${t.id}" tabindex="0" title="Open trade"><td class="num c-date">${esc(t.date || "")}</td><td class="c-pair">${esc(t.ticker || t.pair || "")}${t.status === "missed" ? `<span class="misstag">Missed</span>` : ""}</td>
       <td class="c-concept">${esc(setup || "—")}</td><td class="c-res">${res(t)}</td>
-      <td class="r num c-entry ${cls(pl)}">${pl != null ? esc(fmtMoney(pl, cur)) : "—"}</td><td class="r num c-status ${cls(rp)}">${pct(rp)}</td><td class="r num c-status ${cls(cp)}">${pct(cp)}</td><td class="c-charts">${shotCount(t) ? `<button class="camb chico" data-view="${t.id}" title="View charts"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg>${shotCount(t)}</button>` : ""}</td></tr>`;
+      <td class="r num c-entry ${cls(pl)}">${plTxt}</td><td class="r num c-status ${cls(rp)}">${pct(rp)}</td><td class="r num c-status">${held}</td><td class="c-charts">${shotCount(t) ? `<button class="camb chico" data-view="${t.id}" title="View charts"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg>${shotCount(t)}</button>` : ""}</td></tr>`;
       })
       .join("")}
     </tbody></table></div>`
@@ -975,12 +990,12 @@ function tableHTML(list, title, showMode) {
     <p class="hint ioMsg"></p>
     ${
       list.length
-        ? `<div class="tbl"><table class="trades"><thead><tr><th>Date</th><th>Pair</th><th>Phase</th><th>Concept</th><th>4H entry</th><th>Grade</th><th>Result</th><th>Plan</th><th></th></tr></thead><tbody>
+        ? `<div class="tbl"><table class="trades"><thead><tr><th>Date</th><th>Pair</th><th>Phase</th><th>Concept</th><th>4H entry</th><th>Grade</th><th>Result</th><th></th></tr></thead><tbody>
     ${list
       .map(t => {
         const oc = t.outcome || (t.r > 0 ? "win" : t.r < 0 ? "loss" : t.r === 0 ? "be" : ""),
           err = t.evaluation && t.evaluation !== "plan";
-        return `<tr class="clickrow${err ? " errrow" : ""}${t.status === "missed" ? " missrow" : ""}" data-edit="${t.id}" tabindex="0" title="Open trade"><td class="num c-date">${esc(t.date)}</td><td class="c-pair">${esc(t.pair)} ${t.dir ? `<span class="dirar ${t.dir}" title="${t.dir === "long" ? "Long" : "Short"}"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">${t.dir === "long" ? '<path d="M12 19V5M6 11l6-6 6 6"/>' : '<path d="M12 5v14M6 13l6 6 6-6"/>'}</svg></span>` : ""}${t.status === "missed" ? `<span class="misstag">Missed</span>` : unfilled(t) ? `<span class="misstag">${isPend(t) ? "Pending" : "Expired"}</span>` : ""}</td><td class="num c-phase">${t.fase || "—"}</td><td class="c-concept">${esc(t.concept || "—")}${t.sub && t.sub !== "—" ? `<br><span class="hint" style="margin:0">${esc(t.sub)}</span>` : ""}<span class="monly">${t.fase ? " · Phase " + t.fase : ""}${t.entry4h ? " · " + esc(t.entry4h) : ""}${tGrade(t) ? `<span class="grade g${tGrade(t)}">${tGrade(t)}</span>` : ""}</span></td><td class="c-entry">${esc(t.entry4h || "—")}</td><td class="c-score">${(g => (g ? `<span class="grade g${g.g}" title="${esc(g.why)}">${g.g}</span>` : ""))(gradeOf(t))}</td><td class="c-res">${oc ? `<span class="restag ${oc}${t.status === "missed" || t.status === "expired" ? " hollow" : ""}">${{ win: "Win", loss: "Loss", be: "BE", open: "Open" }[oc]}${oc === "open" ? "" : `<b class="num">${fmtR(t.r)}</b>`}</span>` : "—"}</td><td class="c-eval">${err ? `<span class="errtag">Not to plan</span>` : ""}</td><td class="c-charts">${shotCount(t) ? `<button class="camb chico" data-view="${t.id}" title="View charts"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg>${shotCount(t)}</button>` : ""}</td>
+        return `<tr class="clickrow${err ? " errrow" : ""}${t.status === "missed" ? " missrow" : ""}" data-edit="${t.id}" tabindex="0" title="Open trade"><td class="num c-date">${esc(t.date)}</td><td class="c-pair">${esc(t.pair)} ${t.dir ? `<span class="dirar ${t.dir}" title="${t.dir === "long" ? "Long" : "Short"}"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">${t.dir === "long" ? '<path d="M12 19V5M6 11l6-6 6 6"/>' : '<path d="M12 5v14M6 13l6 6 6-6"/>'}</svg></span>` : ""}${t.status === "missed" ? `<span class="misstag">Missed</span>` : unfilled(t) ? `<span class="misstag">${isPend(t) ? "Pending" : "Expired"}</span>` : ""}</td><td class="num c-phase">${t.fase || "—"}</td><td class="c-concept">${esc(t.concept || "—")}${t.sub && t.sub !== "—" ? `<br><span class="hint" style="margin:0">${esc(t.sub)}</span>` : ""}<span class="monly">${t.fase ? " · Phase " + t.fase : ""}${t.entry4h ? " · " + esc(t.entry4h) : ""}${tGrade(t) ? `<span class="grade g${tGrade(t)}">${tGrade(t)}</span>` : ""}</span></td><td class="c-entry">${esc(t.entry4h || "—")}</td><td class="c-score">${(g => (g ? `<span class="grade g${g.g}" title="${esc(g.why)}">${g.g}</span>` : ""))(gradeOf(t))}</td><td class="c-res">${oc ? `<span class="restag ${oc}${t.status === "missed" || t.status === "expired" ? " hollow" : ""}">${{ win: "Win", loss: "Loss", be: "BE", open: "Open" }[oc]}${oc === "open" ? "" : `<b class="num">${fmtR(t.r)}</b>`}</span>` : "—"}${err ? `<span class="errdot" title="Not to plan" role="img" aria-label="Not to plan"></span>` : ""}</td><td class="c-eval">${err ? `<span class="errtag">Not to plan</span>` : ""}</td><td class="c-charts">${shotCount(t) ? `<button class="camb chico" data-view="${t.id}" title="View charts"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg>${shotCount(t)}</button>` : ""}</td>
 </tr>`;
       })
       .join("")}
@@ -1065,7 +1080,7 @@ function renderSim(p) {
     cur = a ? a.currency || "EUR" : "",
     fixed = p.simMode === "fixed";
   box.innerHTML = `<div class="panel simp"><div class="row spread"><div><span class="eyebrow">Project</span><h2>Simulate with an account</h2></div><span class="hint nstat" id="simStat" style="margin:0"></span></div>
-    <p class="hint" style="margin:0 0 10px">${a ? "Each trade buys as many whole shares as the max per position allows, so you see P&amp;L and % of capital as if you'd taken it." : "Pick an account to see each backtest trade's shares, P&amp;L and % of capital as if you'd taken it."}</p>
+    <p class="hint" style="margin:0 0 10px">${a ? "Each trade buys as many whole shares as the max per position allows, so you see its P&amp;L as if you'd taken it." : "Pick an account to see each backtest trade's shares and P&amp;L as if you'd taken it."}</p>
     <div class="fields simf">
       <label class="f"><span>Account</span><select id="simAcc"><option value="">No simulation</option>${A.map(x => `<option value="${esc(x.name)}" ${x.name === p.simAccount ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
       ${

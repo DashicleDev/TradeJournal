@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.89 — 2026-12-01
+
+- **Invest trades show P&L in euros and how long you held.** The P&L column is in your account's currency, with the stock's own amount small next to it, so currency moves are part of the result. "Of capital" is replaced by Held (days from buy to close; open trades keep counting, in grey). The Result tag no longer repeats the ROI next to the ROI column (on a phone it still shows it). In the trade form, an "In EUR" line sits next to the dollar P&L.
+- **Not to plan is a red dot** after the result in the Forex trades table (hover for the words), and the Plan column that was empty on most rows is gone. "Missed" sits next to the pair, so those rows stay one line high.
+- **No extra space above the trades list.** Empty slots for the calendar and the cTrader notice no longer add a gap on the Journal page.
+
 ## 1.3.88 — 2026-12-01
 
 - **Fewer, simpler Invest pros.** FC, SD zone and IC are gone on every timeframe. What's left is a toggle button each instead of a dropdown: BM on the 12M and 3M, Bullish CC on the Monthly. The 6M has its BM type and no pros. Older trades keep what they had saved, it just isn't shown.
