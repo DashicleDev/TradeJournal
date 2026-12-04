@@ -4,7 +4,7 @@
    Bars: {t (ms), o, h, l, c}. Pine's na is NaN here: comparisons with NaN are false, as in Pine.
    Keep this file in step with the Pine file: same names, same order, one block per Pine block. */
 const PhaseEngine = (() => {
-  const RULES = "2026-12-04"; // rules version of the Pine file this port matches
+  const RULES = "2026-12-05"; // rules version of the Pine file this port matches
   const NA = NaN,
     na = x => x !== x,
     nz = (x, y) => (x !== x ? y : x);
@@ -199,20 +199,13 @@ const PhaseEngine = (() => {
         s.softP4 = false;
       }
     }
-    if (s.prov && !provNew && newSwing === 0 && s.refDir !== 0) {
+    // a provisional leg follows the new extreme now; its BOC follows the close only after the phase
+    // logic below (rules 2026-12-05), so a close beyond the BOC can still be phase 4
+    const provRun = s.prov && !provNew && newSwing === 0 && s.refDir !== 0;
+    if (provRun) {
       if (s.refDir === -1) {
         if (low < s.ext) s.ext = low;
-        if (isDown && close < s.boc) {
-          s.boc = close;
-          s.bocT = time;
-        }
-      } else {
-        if (high > s.ext) s.ext = high;
-        if (isUp && close > s.boc) {
-          s.boc = close;
-          s.bocT = time;
-        }
-      }
+      } else if (high > s.ext) s.ext = high;
     }
 
     // ── Phase state machine
@@ -232,7 +225,9 @@ const PhaseEngine = (() => {
           changes.push(2);
         }
       }
-    } else if (s.refDir !== 0 && !na(lvl) && !na(s.boc)) {
+    } else if (!provNew && s.refDir !== 0 && !na(lvl) && !na(s.boc)) {
+      // the candle that flips the cycle sets the new BOC (its own close) and 61.8: it cannot also
+      // reach them itself, phase 2 and 3 count from the next bar (rules 2026-12-05)
       const d = s.refDir;
       const hi = o.trigClose ? close : high,
         lo = o.trigClose ? close : low;
@@ -312,6 +307,13 @@ const PhaseEngine = (() => {
             changes.push(2);
           }
         }
+      }
+    }
+
+    if (provRun) {
+      if (s.refDir === -1 ? isDown && close < s.boc : isUp && close > s.boc) {
+        s.boc = close;
+        s.bocT = time;
       }
     }
 
