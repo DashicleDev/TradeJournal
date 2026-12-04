@@ -114,6 +114,7 @@ function labRun() {
     t = labSel.to ? Date.parse(labSel.to) + 864e5 : Infinity;
   const bars = labRes.bars.filter(b => b.t + 864e5 >= f && b.t < t); // weekly bars open Sunday evening: +1 day = the Monday
   const open = labRes.open && bars.length && bars[bars.length - 1] === labRes.bars[labRes.bars.length - 1];
+  labWin = null;
   labRes.test = { from: labSel.from, to: labSel.to, bars, out: PhaseEngine.run(bars, { lastOpen: open }) };
 }
 const labSave = () => localStorage.setItem("tj-lab", JSON.stringify(labSel));
@@ -139,16 +140,13 @@ function labTransitions(out) {
 const labFmt = (v, d = 5) => (v == null || Number.isNaN(v) ? "—" : (+v).toFixed(d));
 const labDate = t => new Date(t).toISOString().slice(0, 10);
 
-function labChart(bars, out, n) {
-  const i0 = Math.max(0, bars.length - n),
-    B = bars.slice(i0),
-    O = out.slice(i0);
-  const W = 1000,
-    H = 340,
-    L = 8,
-    R = 64,
-    T = 10,
-    Bm = 22,
+// window of the chart (first bar, number of bars), changed by zoom / pan; null = the span preset
+let labWin = null;
+const LAB_CH = { W: 1000, H: 340, L: 8, R: 64, T: 10, Bm: 22 };
+function labChart(bars, out, i0, n) {
+  const B = bars.slice(i0, i0 + n),
+    O = out.slice(i0, i0 + n);
+  const { W, H, L, R, T, Bm } = LAB_CH,
     lv = O.flatMap(o => [o.lvl, o.boc]).filter(v => !Number.isNaN(v));
   const lo = Math.min(...B.map(b => b.l), ...lv),
     hi = Math.max(...B.map(b => b.h), ...lv),
@@ -172,14 +170,25 @@ function labChart(bars, out, n) {
   const candles = B.map((b, i) => {
     const pc = i + i0 > 0 ? bars[i + i0 - 1].c : b.o,
       up = b.c >= pc,
-      c = up ? "var(--ink)" : "var(--muted)",
+      c = up ? "#4a63ff" : "#e5484d",
       top = y(Math.max(b.o, b.c)),
       h = Math.max(1, y(Math.min(b.o, b.c)) - top);
-    return `<line x1="${x(i)}" x2="${x(i)}" y1="${y(b.h)}" y2="${y(b.l)}" stroke="${c}"/><rect x="${x(i) - bw / 2}" y="${top}" width="${bw}" height="${h}" fill="${up ? "none" : c}" stroke="${c}"><title>${labDate(b.t)}  O ${labFmt(b.o, d)} H ${labFmt(b.h, d)} L ${labFmt(b.l, d)} C ${labFmt(b.c, d)}  phase ${O[i].phase}${O[i].closed ? "" : " (open week)"}</title></rect>`;
+    return `<line x1="${x(i)}" x2="${x(i)}" y1="${y(b.h)}" y2="${y(b.l)}" stroke="${c}"/><rect x="${x(i) - bw / 2}" y="${top}" width="${bw}" height="${h}" fill="${c}" stroke="${c}"/>`;
   }).join("");
   const dots = O.map(
     (o, i) => `<circle cx="${x(i)}" cy="${y(B[i].c)}" r="${Math.min(4, Math.max(2, dx / 3))}" fill="${LAB_PH[o.phase]}" stroke="#000" stroke-width=".8"/>${o.dot3 ? `<circle cx="${x(i)}" cy="${y(o.boc)}" r="2.5" fill="${LAB_PH[3]}" stroke="#000" stroke-width=".8"/>` : ""}`
   ).join("");
+  // P1-P4 labels where the phase changes, once the bars are wide enough to read them (bullish: P2 below, the rest above)
+  const tags =
+    dx < 9
+      ? ""
+      : O.map((o, i) => {
+          const prev = i + i0 > 0 ? out[i + i0 - 1].phase : 0;
+          if (!o.phase || o.phase === prev) return "";
+          const above = o.phase === 2 ? o.dir === -1 : o.dir !== -1,
+            yy = above ? y(B[i].h) - 12 : y(B[i].l) + 12;
+          return `<g><rect x="${x(i) - 10}" y="${yy - 7}" width="20" height="14" rx="3" fill="${LAB_PH[o.phase]}"/><text x="${x(i)}" y="${yy + 4}" text-anchor="middle" font-size="10" fill="#fff">P${o.phase}</text></g>`;
+        }).join("");
   const yt = [0, 0.25, 0.5, 0.75, 1].map(f => lo + (hi - lo) * f);
   const years = B.map((b, i) => [i, new Date(b.t).getUTCFullYear()]).filter(([i, yr], k, a) => k && yr !== a[k - 1][1]);
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Weekly candles of ${esc(labRes.pair)} with the phase of each week" style="display:block">
@@ -188,9 +197,90 @@ function labChart(bars, out, n) {
   ${candles}
   <path d="${step("lvl")}" fill="none" stroke="#4a63ff" stroke-opacity=".55" stroke-width="1.5"/>
   <path d="${step("boc")}" fill="none" stroke="#8e44ad" stroke-opacity=".8" stroke-width="2"/>
-  ${dots}</svg>`;
+  ${dots}${tags}
+  <line id="labCross" x1="-10" x2="-10" y1="${T}" y2="${H - Bm}" stroke="var(--muted)" stroke-dasharray="3 3" pointer-events="none"/></svg>`;
 }
 const digitsOf = B => (B.some(b => b.c > 20) ? 3 : 5);
+
+function labChartNow() {
+  const t = labRes.test,
+    len = t.bars.length;
+  if (!labWin) {
+    const n = Math.min(len, labSel.span);
+    labWin = { i0: len - n, n };
+  }
+  labWin.n = Math.max(Math.min(len, 8), Math.min(len, Math.round(labWin.n)));
+  labWin.i0 = Math.max(0, Math.min(len - labWin.n, Math.round(labWin.i0)));
+  return labChart(t.bars, t.out, labWin.i0, labWin.n);
+}
+// a week's details as one line: shown on hover, copied on click (to paste when something looks wrong)
+function labWeekLine(i) {
+  const t = labRes.test,
+    b = t.bars[i],
+    o = t.out[i],
+    d = digitsOf(t.bars),
+    sd = v => (v === 1 ? "bullish" : v === -1 ? "bearish" : "none");
+  return `${labRes.pair} week ${labIso(b.t)}: O ${labFmt(b.o, d)} H ${labFmt(b.h, d)} L ${labFmt(b.l, d)} C ${labFmt(b.c, d)} · phase ${o.phase}${o.changes.length ? ` (changes ${o.changes.join(" > ")})` : ""} · cycle ${o.dir > 0 ? "bullish" : o.dir < 0 ? "bearish" : "none"} · structure ${sd(o.structure)} · trend ${sd(o.trend)}${o.swing ? ` · new ${o.swing > 0 ? "HH" : "LL"}` : ""}${o.bos ? " · BOS" : ""} · 61.8 ${labFmt(o.lvl, d)} · BOC ${labFmt(o.boc, d)}${o.dot3 ? " · BOC touched" : ""}${o.prov ? " · provisional" : ""}${o.closed ? "" : " · open week"} · test from ${t.from} · rules ${PhaseEngine.RULES}`;
+}
+function labChartBind() {
+  const box = $("#labChartBox"),
+    info = $("#labInfo");
+  if (!box) return;
+  const { W, L, R } = LAB_CH;
+  const redraw = () => (box.innerHTML = labChartNow());
+  // pointer position -> fraction of the plot width and bar index
+  const at = e => {
+    const r = box.getBoundingClientRect(),
+      f = ((e.clientX - r.left) / r.width) * W;
+    const u = (f - L) / (W - L - R);
+    return { u, i: labWin.i0 + Math.floor(u * labWin.n), px: r.width };
+  };
+  box.onwheel = e => {
+    e.preventDefault();
+    const { u } = at(e),
+      anchor = labWin.i0 + u * labWin.n,
+      n = labWin.n * (e.deltaY > 0 ? 1.15 : 1 / 1.15);
+    labWin = { n, i0: anchor - u * n };
+    redraw();
+  };
+  let drag = null;
+  box.onpointerdown = e => {
+    drag = { x: e.clientX, i0: labWin.i0, moved: false };
+    box.setPointerCapture(e.pointerId);
+  };
+  box.onpointermove = e => {
+    if (drag) {
+      const dxBars = ((e.clientX - drag.x) / at(e).px) * (W / (W - L - R)) * labWin.n;
+      if (Math.abs(e.clientX - drag.x) > 3) drag.moved = true;
+      if (drag.moved) {
+        labWin.i0 = drag.i0 - dxBars;
+        redraw();
+        box.style.cursor = "grabbing";
+      }
+      return;
+    }
+    const { u, i } = at(e);
+    const cross = $("#labCross");
+    if (u < 0 || u >= 1 || i >= labRes.test.bars.length) return cross && cross.setAttribute("x1", -10);
+    const cx = L + (W - L - R) * ((i - labWin.i0 + 0.5) / labWin.n);
+    if (cross) cross.setAttribute("x1", cx), cross.setAttribute("x2", cx);
+    info.textContent = labWeekLine(i);
+  };
+  box.onpointerup = e => {
+    const d = drag;
+    drag = null;
+    box.style.cursor = "crosshair";
+    if (d && !d.moved) {
+      const { u, i } = at(e);
+      if (u >= 0 && u < 1 && i < labRes.test.bars.length && navigator.clipboard)
+        navigator.clipboard.writeText(labWeekLine(i)).then(() => toast("Week details copied: paste them in the chat"), () => {});
+    }
+  };
+  box.ondblclick = () => {
+    labWin = null;
+    redraw();
+  };
+}
 
 function labView() {
   const r = { pair: labRes.pair, ...labRes.test },
@@ -240,7 +330,8 @@ function labView() {
     ]
       .map(([n, l]) => `<button type="button" class="btn small ${labSel.span === n ? "" : "ghost"}" data-labspan="${n}">${l}</button>`)
       .join("")}</div></div>
-    ${labChart(r.bars, o, labSel.span)}
+    <div id="labInfo" class="hint num" style="margin:0 0 4px;min-height:1.4em">Scroll to zoom, drag to move, double-click to reset. Click a week to copy its details.</div>
+    <div id="labChartBox" style="touch-action:none;cursor:crosshair;user-select:none">${labChartNow()}</div>
     <p class="hint">Dots: phase at the weekly close (${[1, 2, 3, 4].map(p => `<span style="color:${LAB_PH[p]}">●</span> ${p}`).join(" ")}). Blue step line: 61.8 level, purple: BOC, small yellow dot: BOC touched on the way to phase 4.</p></div>
   <div class="panel"><span class="eyebrow">Phase changes · ${closedN} closed weeks</span>
     <div class="tbl"><table><thead><tr><th style="text-align:left">From \\ to</th><th class="r">1</th><th class="r">2</th><th class="r">3</th><th class="r">4</th><th class="r">Total</th></tr></thead><tbody>${[1, 2, 3, 4].map(row).join("")}</tbody></table></div>
@@ -306,10 +397,12 @@ function labRender() {
         labRender();
       })
   );
+  labChartBind();
   v.querySelectorAll("[data-labspan]").forEach(
     b =>
       (b.onclick = () => {
         labSel.span = +b.dataset.labspan;
+        labWin = null;
         localStorage.setItem("tj-lab", JSON.stringify(labSel));
         labRender();
       })
