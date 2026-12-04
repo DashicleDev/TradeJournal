@@ -6,12 +6,12 @@ const LAB_PHN = ["Unclear", "1 · Corrective", "2 · Impulsive", "3 · Pause / r
 const LAB_MAJORS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF", "USDCAD", "AUDUSD", "NZDUSD", "EURJPY", "GBPJPY", "EURGBP", "XAUUSD"];
 let labSel = (() => {
   try {
-    return { pair: "EURUSD", span: 104, ...JSON.parse(localStorage.getItem("tj-lab") || "{}") };
+    return { pair: "EURUSD", span: 104, from: "2012-01-01", to: "", ...JSON.parse(localStorage.getItem("tj-lab") || "{}") };
   } catch {
-    return { pair: "EURUSD", span: 104 };
+    return { pair: "EURUSD", span: 104, from: "2012-01-01", to: "" };
   }
 })();
-let labRes = null, // { pair, bars, out, at }
+let labRes = null, // { pair, bars (all loaded weeks), open, test: { from, to, bars, out } }
   labBusy = "",
   labErr = "";
 
@@ -98,13 +98,26 @@ async function labLoad() {
       if (s) s.textContent = labBusy;
     });
     if (!bars.length) throw new Error("no weekly candles for " + pair + " at this broker");
-    labRes = { pair, bars, open, out: PhaseEngine.run(bars, { lastOpen: open }), at: Date.now() };
+    labRes = { pair, bars, open, at: Date.now() };
+    labRun();
   } catch (e) {
     labErr = e.message || String(e);
   }
   labBusy = "";
   if (tab === "lab") labRender();
 }
+
+// the test: the engine starts fresh at "from" (like the indicator at the start of a chart) and runs to "to" (empty = now)
+function labRun() {
+  if (!labRes) return;
+  const f = Date.parse(labSel.from) || 0,
+    t = labSel.to ? Date.parse(labSel.to) + 864e5 : Infinity;
+  const bars = labRes.bars.filter(b => b.t + 864e5 >= f && b.t < t); // weekly bars open Sunday evening: +1 day = the Monday
+  const open = labRes.open && bars.length && bars[bars.length - 1] === labRes.bars[labRes.bars.length - 1];
+  labRes.test = { from: labSel.from, to: labSel.to, bars, out: PhaseEngine.run(bars, { lastOpen: open }) };
+}
+const labSave = () => localStorage.setItem("tj-lab", JSON.stringify(labSel));
+const labIso = t => new Date(t + 864e5).toISOString().slice(0, 10);
 
 /* ---------- statistics ---------- */
 // phase changes over closed weeks, in order, including changes inside one week (e.g. 2 -> 3 -> 4)
@@ -180,8 +193,10 @@ function labChart(bars, out, n) {
 const digitsOf = B => (B.some(b => b.c > 20) ? 3 : 5);
 
 function labView() {
-  const r = labRes,
-    o = r.out,
+  const r = { pair: labRes.pair, ...labRes.test },
+    o = r.out;
+  if (!o.length) return `<div class="panel"><p class="hint">No weeks in this range.</p></div>`;
+  const all = labRes.bars,
     cur = o[o.length - 1],
     d = digitsOf(r.bars);
   const struct = v => (v === 1 ? "Bullish" : v === -1 ? "Bearish" : "None");
@@ -193,13 +208,29 @@ function labView() {
       .join("")}<td class="r num">${tot}</td></tr>`;
   };
   const closedN = o.filter(x => x.closed).length;
-  return `<div class="panel"><span class="eyebrow">${esc(r.pair)} · weekly · now</span>
+  const pre = [
+    ["All", labIso(all[0].t), ""],
+    ["Last 500 weeks", labIso(all[Math.max(0, all.length - 500)].t), ""],
+    ["Last 50 weeks", labIso(all[Math.max(0, all.length - 50)].t), ""],
+    ...[0, 1, 2].map(k => new Date().getUTCFullYear() - 1 - k).map(y => [String(y), y + "-01-01", y + "-12-31"]),
+  ];
+  return `<div class="panel"><span class="eyebrow">Test range</span>
+    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
+      <label class="hint" style="margin:0">From <input type="date" id="labFrom" value="${esc(labSel.from)}" min="${labIso(all[0].t)}"></label>
+      <label class="hint" style="margin:0">To <input type="date" id="labTo" value="${esc(labSel.to)}"></label>
+      <button type="button" class="btn" id="labRun">Run test</button>
+    </div>
+    <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">${pre
+      .map(([l, f, t]) => `<button type="button" class="btn small ${labSel.from === f && labSel.to === t ? "" : "ghost"}" data-labpre="${f}|${t}">${l}</button>`)
+      .join("")}</div>
+    <p class="hint">The engine starts fresh at From, like the indicator at the first bar of your chart, so the first weeks are warm-up until the first swings are found. To match TradingView, pick the same first week as the indicator's "Start structure N bars back". Empty To = up to now.</p></div>
+  <div class="panel"><span class="eyebrow">${esc(r.pair)} · weekly · ${cur.closed ? "end of range" : "now"}</span>
     <div class="row" style="margin-top:8px;gap:10px;flex-wrap:wrap;align-items:center">
       <span class="btn small" style="background:${LAB_PH[cur.phase]};color:#fff;border-color:transparent">Phase ${LAB_PHN[cur.phase]}</span>
       <span>Structure <b>${struct(cur.structure)}</b></span><span>Trend <b>${struct(cur.trend)}</b></span>${cur.bos ? "<span><b>BOS</b></span>" : ""}${cur.prov ? `<span class="hint" style="margin:0">provisional swing</span>` : ""}
       <span class="hint" style="margin:0">61.8 ${labFmt(cur.lvl, d)} · BOC ${labFmt(cur.boc, d)}</span>
     </div>
-    <p class="hint">Week of ${labDate(cur.t)}${cur.closed ? "" : " (still open: phase 4 only counts at the weekly close)"} · ${closedN} closed weeks since ${labDate(r.bars[0].t)} · engine rules ${esc(PhaseEngine.RULES)}</p></div>
+    <p class="hint">Week of ${labDate(cur.t)}${cur.closed ? "" : " (still open: phase 4 only counts at the weekly close)"} · ${closedN} closed weeks from ${labIso(r.bars[0].t)} · engine rules ${esc(PhaseEngine.RULES)}</p></div>
   <div class="panel"><div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><span class="eyebrow">Weekly chart</span>
     <div class="row" style="gap:6px">${[
       [52, "1Y"],
@@ -242,6 +273,23 @@ function labRender() {
     }
   };
   $("#labGo").onclick = labLoad;
+  const run = () => {
+    labSel.from = $("#labFrom").value || labIso(labRes.bars[0].t);
+    labSel.to = $("#labTo").value;
+    labSave();
+    labRun();
+    labRender();
+  };
+  if ($("#labRun")) $("#labRun").onclick = run;
+  v.querySelectorAll("[data-labpre]").forEach(
+    b =>
+      (b.onclick = () => {
+        [labSel.from, labSel.to] = b.dataset.labpre.split("|");
+        labSave();
+        labRun();
+        labRender();
+      })
+  );
   v.querySelectorAll("[data-labspan]").forEach(
     b =>
       (b.onclick = () => {
