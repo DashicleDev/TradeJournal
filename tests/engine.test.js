@@ -101,17 +101,23 @@ test("invariants on random data", () => {
   }
 });
 
-test("rules 2026-12-05: the flip bar cannot reach its own 61.8/BOC; a provisional leg can reach phase 4", () => {
-  let p4prov = 0;
-  for (let seed = 1; seed <= 30; seed++) {
+test("rules 2026-12-05(b): flip bar is phase 1, or 4 out of a failed phase 2; a provisional leg can reach phase 4", () => {
+  let p4prov = 0,
+    brk4 = 0;
+  for (let seed = 1; seed <= 300; seed++) {
     const o = E.run(walk(400, seed));
     for (let i = 1; i < o.length; i++) {
       const x = o[i];
-      if (x.prov && !x.swing && x.dir !== o[i - 1].dir) assert.deepEqual(x.changes, [1], "flip bar stays phase 1");
+      if (x.prov && !x.swing && x.dir !== o[i - 1].dir) {
+        // flip bar: phase 1, or phase 4 when it breaks out of phase 2 (rules 2026-12-05b); never 2 or 3
+        assert.deepEqual(x.changes, [o[i - 1].phase === 2 ? 4 : 1], "flip bar: 4 out of phase 2, else 1");
+        brk4 += x.phase === 4;
+      }
       if (x.prov && o[i - 1].prov && x.dir === o[i - 1].dir && x.changes.includes(4)) p4prov++;
     }
   }
   assert.ok(p4prov > 0, "a close beyond the provisional BOC can be phase 4");
+  assert.ok(brk4 > 0, "a failed phase 2 shows phase 4");
 });
 
 test("MS line legs chain swing to swing", () => {

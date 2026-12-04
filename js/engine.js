@@ -4,7 +4,7 @@
    Bars: {t (ms), o, h, l, c}. Pine's na is NaN here: comparisons with NaN are false, as in Pine.
    Keep this file in step with the Pine file: same names, same order, one block per Pine block. */
 const PhaseEngine = (() => {
-  const RULES = "2026-12-05"; // rules version of the Pine file this port matches
+  const RULES = "2026-12-05b"; // rules version of the Pine file this port matches
   const NA = NaN,
     na = x => x !== x,
     nz = (x, y) => (x !== x ? y : x);
@@ -22,7 +22,7 @@ const PhaseEngine = (() => {
   function fresh() {
     return {
       idx: -1,
-      pivI: NA, pivP: NA, // last confirmed swing point (bar index, price) for the MS line
+      pivI: NA, pivP: NA, brkP4: false, // last confirmed swing point (bar index, price) for the MS line
       prev: null,
       bodies: [],
       lastHH: NA, lastHHBodyTop: NA, lastHHIdx: NA,
@@ -180,13 +180,15 @@ const PhaseEngine = (() => {
     }
 
     // ── Provisional swing: a closed bar beyond the structural level before the MS swing confirms
-    const keepPhase = newSwing !== 0 && s.prov && s.refDir === s.provDir;
+    // a confirmed swing keeps the provisional leg's phase, except the phase 4 of the break itself
+    const keepPhase = newSwing !== 0 && s.prov && s.refDir === s.provDir && !(s.brkP4 && s.phase === 4);
     let provNew = false;
-    if (newSwing !== 0) s.prov = false;
+    if (newSwing !== 0) s.prov = s.brkP4 = false;
     else if (closed && !s.prov && s.refDir !== 0 && !na(s.brkLvl) && !na(s.ext) && (s.refDir === 1 ? close < s.brkLvl : close > s.brkLvl)) {
       const pb = s.refDir === 1 ? s.swHighBody : s.swLowBody;
       if (!na(pb) && (s.refDir === 1 ? pb > low : pb < high)) {
-        const od = s.refDir;
+        const od = s.refDir,
+          ph0 = s.phase;
         s.base = pb;
         s.brkLvl = s.ext;
         s.ext = od === 1 ? low : high;
@@ -201,8 +203,11 @@ const PhaseEngine = (() => {
         s.provDir = -od;
         s.prov = true;
         provNew = true;
-        s.phase = 1;
-        changes.push(1);
+        // a phase 2 that closes beyond the structural level fails: that break is phase 4 (rules 2026-12-05b);
+        // the new cycle starts at phase 1 when its swing confirms
+        s.brkP4 = ph0 === 2;
+        s.phase = s.brkP4 ? 4 : 1;
+        changes.push(s.phase);
         s.p4Ext = NA;
         s.retraced = false;
         s.softP4 = false;
