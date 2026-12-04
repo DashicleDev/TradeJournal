@@ -139,3 +139,18 @@ test("MS line legs chain swing to swing", () => {
     assert.ok(n > 5);
   }
 });
+
+test("rules 2026-12-05c: a second close further past the BOC than the first is phase 4", () => {
+  // bearish cycle as in the hand case (BOC 102, 61.8 106.18), at phase 3 after the BOC touch
+  const base = CASE.slice(0, 7).map(b => [b.o, b.h, b.l, b.c]);
+  const run = rows => E.run(bars([...base, ...rows]));
+  // 1st close past the BOC, small: no phase 4
+  let o = run([[102, 102.3, 101.4, 101.8]]);
+  assert.equal(o[7].phase, 3);
+  // 2nd close, further below than the 1st (small candle again): phase 4
+  o = run([[102, 102.3, 101.4, 101.8], [101.8, 101.9, 101.3, 101.6]]);
+  assert.equal(o[8].phase, 4);
+  // 2nd close past the BOC but not further than the 1st: still phase 3
+  o = run([[102, 102.3, 101.4, 101.8], [101.8, 102.1, 101.5, 101.9]]);
+  assert.equal(o[8].phase, 3);
+});

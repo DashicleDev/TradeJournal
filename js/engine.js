@@ -4,7 +4,7 @@
    Bars: {t (ms), o, h, l, c}. Pine's na is NaN here: comparisons with NaN are false, as in Pine.
    Keep this file in step with the Pine file: same names, same order, one block per Pine block. */
 const PhaseEngine = (() => {
-  const RULES = "2026-12-05b"; // rules version of the Pine file this port matches
+  const RULES = "2026-12-05c"; // rules version of the Pine file this port matches
   const NA = NaN,
     na = x => x !== x,
     nz = (x, y) => (x !== x ? y : x);
@@ -22,7 +22,7 @@ const PhaseEngine = (() => {
   function fresh() {
     return {
       idx: -1,
-      pivI: NA, pivP: NA, brkP4: false, // last confirmed swing point (bar index, price) for the MS line
+      pivI: NA, pivP: NA, brkP4: false, bocFirst: NA, // last confirmed swing point (bar index, price) for the MS line
       prev: null,
       bodies: [],
       lastHH: NA, lastHHBodyTop: NA, lastHHIdx: NA,
@@ -269,7 +269,14 @@ const PhaseEngine = (() => {
         }
       }
       const brkExt = d === 1 ? close > s.ext : close < s.ext;
-      if (closed && ((impBrk && (s.phase === 2 || s.phase === 3)) || (brkExt && s.phase === 1))) {
+      // the first close past the BOC must be impulsive; a later close further past it than that first close
+      // is phase 4 anyway: the market pushes on instead of hanging around the BOC (rules 2026-12-05c)
+      let push = false;
+      if (closed && brk && (s.phase === 2 || s.phase === 3)) {
+        if (na(s.bocFirst)) s.bocFirst = close;
+        else push = d === 1 ? close > s.bocFirst : close < s.bocFirst;
+      }
+      if (closed && (((impBrk || push) && (s.phase === 2 || s.phase === 3)) || (brkExt && s.phase === 1))) {
         s.phase = 4;
         changes.push(4);
         if (phase0 === 2 && hitBoc) dot3 = true;
@@ -343,6 +350,7 @@ const PhaseEngine = (() => {
       s.bearRunLow = s.bearRunLowT = NA;
       s.lastDir = 1;
     }
+    if (s.phase === 1 || s.phase === 4) s.bocFirst = NA;
     s.prev = b;
 
     return {
