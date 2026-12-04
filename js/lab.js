@@ -162,14 +162,16 @@ function labChart(bars, out, i0, n) {
     off = s0 - i0;
   const { W, H, L, R, T, Bm } = LAB_CH,
     lv = O.flatMap(o => [o.lvl, o.boc]).filter(v => !Number.isNaN(v));
-  // price range: fitted to the visible bars, then moved (yShift) and stretched (yScale) by dragging
-  const a0 = Math.min(...B.map(b => b.l), ...lv),
-    a1 = Math.max(...B.map(b => b.h), ...lv),
-    span = (a1 - a0) * 1.08 || 2e-4,
-    mid = (a0 + a1) / 2 + (labWin.yShift || 0) * span,
-    half = (span / 2) * (labWin.yScale || 1),
-    lo = mid - half,
-    hi = mid + half;
+  // price range: fitted to the visible bars once (new view, double-click), then fixed: zooming and moving
+  // sideways keep it; dragging up/down moves it, dragging the price axis stretches it
+  if (labWin.lo == null && B.length) {
+    const a0 = Math.min(...B.map(b => b.l), ...lv),
+      a1 = Math.max(...B.map(b => b.h), ...lv),
+      half = ((a1 - a0) * 1.08) / 2 || 1e-4;
+    labWin.lo = (a0 + a1) / 2 - half;
+    labWin.hi = (a0 + a1) / 2 + half;
+  }
+  const { lo, hi } = labWin;
   const y = v => T + ((hi - v) / (hi - lo)) * (H - T - Bm),
     dx = (W - L - R) / n,
     x = i => L + dx * (i + off + 0.5),
@@ -300,7 +302,7 @@ function labChartBind() {
   let drag = null;
   box.onpointerdown = e => {
     const { u } = at(e);
-    drag = { x: e.clientX, y: e.clientY, i0: labWin.i0, ys: labWin.yShift || 0, yk: labWin.yScale || 1, axis: u >= 1, moved: false };
+    drag = { x: e.clientX, y: e.clientY, i0: labWin.i0, lo: labWin.lo, hi: labWin.hi, axis: u >= 1, moved: false };
     box.setPointerCapture(e.pointerId);
   };
   box.onpointermove = e => {
@@ -311,10 +313,18 @@ function labChartBind() {
       const dxBars = ((e.clientX - drag.x) / at(e).px) * (W / (W - L - R)) * labWin.n;
       if (Math.abs(e.clientX - drag.x) > 3 || Math.abs(dy) > 3) drag.moved = true;
       if (drag.moved) {
-        if (drag.axis) labWin.yScale = Math.min(20, Math.max(0.05, drag.yk * Math.exp(dy * 0.006))); // price scale: drag down = squeeze
+        if (drag.axis) {
+          // price scale: drag down = squeeze, around the middle
+          const mid = (drag.lo + drag.hi) / 2,
+            half = ((drag.hi - drag.lo) / 2) * Math.exp(dy * 0.006);
+          labWin.lo = mid - half;
+          labWin.hi = mid + half;
+        }
         else {
           labWin.i0 = drag.i0 - dxBars;
-          labWin.yShift = drag.ys + (dy / plotPx) * drag.yk; // drag down = see higher prices
+          const shift = (dy / plotPx) * (drag.hi - drag.lo); // drag down = see higher prices
+          labWin.lo = drag.lo + shift;
+          labWin.hi = drag.hi + shift;
         }
         redraw();
         box.style.cursor = "grabbing";
