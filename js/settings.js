@@ -63,6 +63,11 @@ const FEATS = [
     "The capital gains overview under Invest → Accounts, the exchange rates and taxable gain per sale in the trade form, and the capital gains tax settings.",
   ],
   [
+    "lab",
+    "Lab",
+    "The Lab tab: weekly phases detected from price history, phase statistics and strategy tests.",
+  ],
+  [
     "ctrader",
     "cTrader accounts",
     "Link cTrader under Forex → Accounts: link journal accounts to cTrader accounts, add new ones from cTrader, and sync their balance.",
@@ -143,6 +148,7 @@ function applySettings() {
     r = document.documentElement;
   document.body.classList.toggle("nf-cgt", !feat("cgt"));
   document.body.classList.toggle("nf-grade", !feat("grade"));
+  document.body.classList.toggle("nf-lab", !feat("lab"));
   GR = grNorm(st.gradeRules);
   if (st.theme === "system") delete r.dataset.theme;
   else r.dataset.theme = st.theme;

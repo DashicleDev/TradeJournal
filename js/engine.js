@@ -1,0 +1,375 @@
+/* Weekly phase engine: port of f_core() in weekly_phase_detector.pine (Pine v6).
+   Pure and deterministic, fed one candle at a time, no look-ahead. Runs in the browser
+   (global PhaseEngine) and in Node (module.exports) for tests.
+   Bars: {t (ms), o, h, l, c}. Pine's na is NaN here: comparisons with NaN are false, as in Pine.
+   Keep this file in step with the Pine file: same names, same order, one block per Pine block. */
+const PhaseEngine = (() => {
+  const RULES = "2026-12-04"; // rules version of the Pine file this port matches
+  const NA = NaN,
+    na = x => x !== x,
+    nz = (x, y) => (x !== x ? y : x);
+  const DEFAULTS = {
+    fib: 0.618, // fibRatio
+    trigClose: false, // wick touch
+    strict: true, // phases must follow 1 > 2 > 3 > 4
+    pcColor: true, // candle colour vs previous close
+    avgLen: 10, // impulsive close: average body over N weeks
+    bodyMult: 1.0, // min body (x average body)
+    distMult: 0.5, // min close distance past the BOC (x average body)
+    start: -Infinity, // structure starts with the bar after the first bar at or after this time (Pine: startWeeks)
+  };
+
+  function fresh() {
+    return {
+      idx: -1,
+      prev: null,
+      bodies: [],
+      lastHH: NA, lastHHBodyTop: NA, lastHHIdx: NA,
+      lastLL: NA, lastLLBodyLow: NA, lastLLIdx: NA,
+      lastSwing: 0, lastLH: NA, lastHL: NA,
+      hhStreak: 0, llStreak: 0, trend: 0, bos: false,
+      runHigh: NA, runHighBodyTop: NA, runHighIdx: NA,
+      runLow: NA, runLowBodyLow: NA, runLowIdx: NA,
+      candHH: NA, candHHBodyTop: NA, candHHIdx: NA,
+      candLL: NA, candLLBodyLow: NA, candLLIdx: NA,
+      swLowBody: NA, swHighBody: NA,
+      lastDir: 0,
+      bearRunLow: NA, bullRunHigh: NA, bearRunLowT: NA, bullRunHighT: NA,
+      candHHBocT: NA, candLLBocT: NA, lastHHBocT: NA, lastLLBocT: NA, bocT: NA,
+      ext: NA, base: NA, boc: NA, refDir: 0, phase: 0, brkLvl: NA,
+      p4Ext: NA, p4ExtBody: NA,
+      retraced: false, prov: false, provDir: 0, softP4: false,
+    };
+  }
+
+  // one bar of f_core(); mutates s. `closed` = barstate.isconfirmed
+  function core(s, b, closed, o) {
+    const p = s.prev;
+    const bar_index = ++s.idx;
+    const open = b.o, high = b.h, low = b.l, close = b.c, time = b.t;
+    const changes = []; // phases entered on this bar, in order (cycLog entries)
+
+    s.bodies.push(Math.abs(close - open));
+    if (s.bodies.length > o.avgLen) s.bodies.shift();
+    const avgBody = s.bodies.length === o.avgLen ? s.bodies.reduce((a, x) => a + x, 0) / o.avgLen : NA;
+    let newSwing = 0;
+
+    const prevClose = p ? p.c : NA;
+    const isDown = o.pcColor ? close < prevClose : close < open;
+    const isUp = o.pcColor ? close > prevClose : close > open;
+
+    if (p && p.t >= o.start) {
+      const pC = p.c, pO = p.o, pH = p.h, pL = p.l;
+
+      // Inner swing pivots (body of the more extreme candle of the pair)
+      if (s.lastDir === -1 && isUp) s.swLowBody = pL <= low ? Math.min(pO, pC) : Math.min(open, close);
+      if (s.lastDir === 1 && isDown) s.swHighBody = pH >= high ? Math.max(pO, pC) : Math.max(open, close);
+
+      // Candidate HH
+      if (na(s.lastHH) || pC > s.lastHH || (s.lastSwing !== 1 && s.trend !== 1 && !na(s.lastLH) && pC > s.lastLH))
+        if (s.lastDir === 1 && isDown) {
+          const prevHigher = pH >= high;
+          s.candHH = Math.max(pH, high);
+          s.candHHIdx = prevHigher ? bar_index - 1 : bar_index;
+          s.candHHBodyTop = nz(s.bullRunHigh, pC);
+          s.candHHBocT = nz(s.bullRunHighT, p.t);
+        }
+
+      // Candidate LL
+      if (na(s.lastLL) || pC < s.lastLL || (s.lastSwing !== -1 && s.trend !== -1 && !na(s.lastHL) && pC < s.lastHL))
+        if (s.lastDir === -1 && isUp) {
+          const prevLower = pL <= low;
+          s.candLL = Math.min(pL, low);
+          s.candLLIdx = prevLower ? bar_index - 1 : bar_index;
+          s.candLLBodyLow = nz(s.bearRunLow, pC);
+          s.candLLBocT = nz(s.bearRunLowT, p.t);
+        }
+
+      // Running extremes (for HL / LH)
+      if (s.lastSwing === -1 && !na(s.lastLLIdx) && bar_index > s.lastLLIdx && na(s.candLL))
+        if (na(s.runHigh) || high > s.runHigh) {
+          s.runHigh = high;
+          s.runHighBodyTop = Math.max(open, close);
+          s.runHighIdx = bar_index;
+        }
+      if (s.lastSwing === 1 && !na(s.lastHHIdx) && bar_index > s.lastHHIdx && na(s.candHH))
+        if (na(s.runLow) || low < s.runLow) {
+          s.runLow = low;
+          s.runLowBodyLow = Math.min(open, close);
+          s.runLowIdx = bar_index;
+        }
+
+      // Confirm HH
+      if (!na(s.candHH)) {
+        s.lastLH = NA;
+        let baseNew = NA,
+          brkNew = s.lastLL;
+        if (s.lastSwing === 1 && !na(s.runLowIdx)) {
+          s.lastHL = s.runLow;
+          baseNew = s.runLowBodyLow;
+          brkNew = s.runLow;
+        } else baseNew = !na(s.swLowBody) && s.swLowBody < s.candHH ? s.swLowBody : s.lastLLBodyLow;
+        s.bos = s.lastSwing === -1 && s.trend === -1;
+        s.hhStreak = s.lastSwing === 1 ? s.hhStreak + 1 : 1;
+        s.llStreak = 0;
+        if (s.hhStreak >= 2) s.trend = 1;
+        s.lastHH = s.candHH;
+        s.lastHHIdx = s.candHHIdx;
+        s.lastHHBodyTop = s.candHHBodyTop;
+        s.lastHHBocT = s.candHHBocT;
+        s.lastSwing = 1;
+        s.candHH = NA;
+        s.runLow = s.runLowBodyLow = s.runLowIdx = NA;
+        if (close <= open) {
+          s.runLow = low;
+          s.runLowBodyLow = Math.min(open, close);
+          s.runLowIdx = bar_index;
+        }
+        s.ext = s.lastHH;
+        s.boc = s.lastHHBodyTop;
+        s.bocT = s.lastHHBocT;
+        s.base = baseNew;
+        s.brkLvl = brkNew;
+        s.refDir = 1;
+        newSwing = 1;
+      }
+
+      // Confirm LL
+      if (!na(s.candLL)) {
+        s.lastHL = NA;
+        let baseNew = NA,
+          brkNew = s.lastHH;
+        if (s.lastSwing === -1 && !na(s.runHighIdx)) {
+          s.lastLH = s.runHigh;
+          baseNew = s.runHighBodyTop;
+          brkNew = s.runHigh;
+        } else baseNew = !na(s.swHighBody) && s.swHighBody > s.candLL ? s.swHighBody : s.lastHHBodyTop;
+        s.bos = s.lastSwing === 1 && s.trend === 1;
+        s.llStreak = s.lastSwing === -1 ? s.llStreak + 1 : 1;
+        s.hhStreak = 0;
+        if (s.llStreak >= 2) s.trend = -1;
+        s.lastLL = s.candLL;
+        s.lastLLIdx = s.candLLIdx;
+        s.lastLLBodyLow = s.candLLBodyLow;
+        s.lastLLBocT = s.candLLBocT;
+        s.lastSwing = -1;
+        s.candLL = NA;
+        s.runHigh = s.runHighBodyTop = s.runHighIdx = NA;
+        if (close >= open) {
+          s.runHigh = high;
+          s.runHighBodyTop = Math.max(open, close);
+          s.runHighIdx = bar_index;
+        }
+        s.ext = s.lastLL;
+        s.boc = s.lastLLBodyLow;
+        s.bocT = s.lastLLBocT;
+        s.base = baseNew;
+        s.brkLvl = brkNew;
+        s.refDir = -1;
+        newSwing = 1;
+      }
+    }
+
+    // ── Provisional swing: a closed bar beyond the structural level before the MS swing confirms
+    const keepPhase = newSwing !== 0 && s.prov && s.refDir === s.provDir;
+    let provNew = false;
+    if (newSwing !== 0) s.prov = false;
+    else if (closed && !s.prov && s.refDir !== 0 && !na(s.brkLvl) && !na(s.ext) && (s.refDir === 1 ? close < s.brkLvl : close > s.brkLvl)) {
+      const pb = s.refDir === 1 ? s.swHighBody : s.swLowBody;
+      if (!na(pb) && (s.refDir === 1 ? pb > low : pb < high)) {
+        const od = s.refDir;
+        s.base = pb;
+        s.brkLvl = s.ext;
+        s.ext = od === 1 ? low : high;
+        if (od === 1) {
+          s.boc = Math.min(nz(s.bearRunLow, close), close);
+          s.bocT = close < nz(s.bearRunLow, close) ? time : nz(s.bearRunLowT, time);
+        } else {
+          s.boc = Math.max(nz(s.bullRunHigh, close), close);
+          s.bocT = close > nz(s.bullRunHigh, close) ? time : nz(s.bullRunHighT, time);
+        }
+        s.refDir = -od;
+        s.provDir = -od;
+        s.prov = true;
+        provNew = true;
+        s.phase = 1;
+        changes.push(1);
+        s.p4Ext = NA;
+        s.retraced = false;
+        s.softP4 = false;
+      }
+    }
+    if (s.prov && !provNew && newSwing === 0 && s.refDir !== 0) {
+      if (s.refDir === -1) {
+        if (low < s.ext) s.ext = low;
+        if (isDown && close < s.boc) {
+          s.boc = close;
+          s.bocT = time;
+        }
+      } else {
+        if (high > s.ext) s.ext = high;
+        if (isUp && close > s.boc) {
+          s.boc = close;
+          s.bocT = time;
+        }
+      }
+    }
+
+    // ── Phase state machine
+    let lvl = NA;
+    if (s.refDir !== 0 && !na(s.ext) && !na(s.base)) lvl = s.ext - s.refDir * o.fib * Math.abs(s.ext - s.base);
+
+    let dot3 = false;
+    if (newSwing !== 0) {
+      if (!keepPhase) {
+        s.phase = 1;
+        changes.push(1);
+        s.p4Ext = NA;
+        s.retraced = false;
+        s.softP4 = false;
+        if (!na(lvl) && (s.refDir === 1 ? low <= lvl : high >= lvl)) {
+          s.phase = 2;
+          changes.push(2);
+        }
+      }
+    } else if (s.refDir !== 0 && !na(lvl) && !na(s.boc)) {
+      const d = s.refDir;
+      const hi = o.trigClose ? close : high,
+        lo = o.trigClose ? close : low;
+      const hitLvl = d === 1 ? lo <= lvl : hi >= lvl;
+      const hitBoc = d === 1 ? hi >= s.boc : lo <= s.boc;
+      const brk = d === 1 ? close > s.boc : close < s.boc;
+      const impBrk =
+        brk && (d === 1 ? isUp : isDown) && Math.abs(close - open) >= o.bodyMult * avgBody && Math.abs(close - s.boc) >= o.distMult * avgBody;
+      const phase0 = s.phase;
+      if (d === 1 ? close < s.boc : close > s.boc) s.retraced = true;
+      const okOrder = d === 1 ? close >= open : close <= open;
+      if (hitLvl && hitBoc && !okOrder) {
+        if (s.phase === 1 || s.phase === 3) {
+          s.phase = 2;
+          changes.push(2);
+        }
+      } else {
+        if (hitLvl && (s.phase === 1 || (s.phase === 3 && !hitBoc))) {
+          s.phase = 2;
+          changes.push(2);
+        }
+        if (hitBoc && ((s.phase === 2 && (phase0 === 2 || okOrder)) || (!o.strict && s.phase === 1))) {
+          s.phase = 3;
+          changes.push(3);
+        }
+      }
+      const brkExt = d === 1 ? close > s.ext : close < s.ext;
+      if (closed && ((impBrk && (s.phase === 2 || s.phase === 3)) || (brkExt && s.phase === 1))) {
+        s.phase = 4;
+        changes.push(4);
+        if (phase0 === 2 && hitBoc) dot3 = true;
+      }
+      // soft phase 4
+      const trendCol = d === 1 ? isUp : isDown;
+      if (closed && s.phase === 1 && s.retraced && impBrk && trendCol) {
+        s.phase = 4;
+        s.softP4 = true;
+        changes.push(4);
+      } else if (phase0 === 4 && s.softP4 && (!brk || !trendCol)) {
+        s.phase = 1;
+        s.softP4 = false;
+        changes.push(1);
+      }
+      // a phase 2 that fails (closed beyond the structural level) becomes phase 4
+      const failBreak = !na(s.brkLvl) && (d === 1 ? close < s.brkLvl : close > s.brkLvl);
+      if (closed && failBreak && s.phase === 2) {
+        s.phase = 4;
+        changes.push(4);
+      }
+
+      // phase 4 -> 1: against-colour candle after a new extreme beyond the last HH/LL wick
+      if (s.phase === 4) {
+        const exceeds = d === 1 ? high > s.ext : low < s.ext;
+        const moreExtreme = na(s.p4Ext) || (d === 1 ? high > s.p4Ext : low < s.p4Ext);
+        if (exceeds && moreExtreme) {
+          s.p4Ext = d === 1 ? high : low;
+          s.p4ExtBody = NA;
+        }
+        const against = d === 1 ? isDown : isUp;
+        const bocCand = d === 1 ? nz(s.bullRunHigh, prevClose) : nz(s.bearRunLow, prevClose);
+        const closeBeyondExt = d === 1 ? bocCand > s.ext : bocCand < s.ext;
+        if (!na(s.p4Ext) && against) {
+          const newBase = d === 1 ? s.swLowBody : s.swHighBody;
+          if (closeBeyondExt) {
+            s.ext = s.p4Ext;
+            s.boc = bocCand;
+            s.bocT = d === 1 ? nz(s.bullRunHighT, p ? p.t : NA) : nz(s.bearRunLowT, p ? p.t : NA);
+            if (!na(newBase) && (d === 1 ? newBase < s.ext : newBase > s.ext)) s.base = newBase;
+            lvl = s.ext - s.refDir * o.fib * Math.abs(s.ext - s.base);
+          }
+          s.phase = 1;
+          changes.push(1);
+          s.p4Ext = NA;
+          s.retraced = false;
+          if (d === 1 ? low <= lvl : high >= lvl) {
+            s.phase = 2;
+            changes.push(2);
+          }
+        }
+      }
+    }
+
+    // candle runs last, so the logic above sees the runs as of the previous bar
+    if (isDown) {
+      if (na(s.bearRunLow) || close < s.bearRunLow) s.bearRunLowT = time;
+      s.bearRunLow = na(s.bearRunLow) ? close : Math.min(s.bearRunLow, close);
+      s.bullRunHigh = s.bullRunHighT = NA;
+      s.lastDir = -1;
+    } else if (isUp) {
+      if (na(s.bullRunHigh) || close > s.bullRunHigh) s.bullRunHighT = time;
+      s.bullRunHigh = na(s.bullRunHigh) ? close : Math.max(s.bullRunHigh, close);
+      s.bearRunLow = s.bearRunLowT = NA;
+      s.lastDir = 1;
+    }
+    s.prev = b;
+
+    return {
+      t: time,
+      closed,
+      phase: s.phase,
+      changes,
+      dir: s.refDir, // phase direction: 1 bullish cycle, -1 bearish
+      structure: s.lastSwing, // last confirmed swing: 1 HH, -1 LL
+      trend: s.trend, // 2 HH / 2 LL in a row
+      swing: newSwing ? s.lastSwing : 0, // swing confirmed on this bar
+      bos: s.bos,
+      ext: s.ext,
+      base: s.base,
+      boc: s.boc,
+      bocT: s.bocT,
+      lvl,
+      brkLvl: s.brkLvl,
+      prov: s.prov,
+      dot3,
+    };
+  }
+
+  // create(opts) -> { step(bar, closed = true) }. A step with closed = false (the open bar) does not
+  // change the state, like Pine's realtime rollback: the next step sees the state as of the last closed bar.
+  function create(opts) {
+    const o = { ...DEFAULTS, ...(opts || {}) };
+    let s = fresh();
+    return {
+      step(bar, closed = true) {
+        if (closed) return core(s, bar, true, o);
+        return core({ ...s, bodies: s.bodies.slice() }, bar, false, o);
+      },
+    };
+  }
+
+  // run(bars, opts) -> one output per bar; opts.lastOpen = the last bar is still forming
+  function run(bars, opts) {
+    const e = create(opts),
+      last = bars.length - 1;
+    return bars.map((b, i) => e.step(b, !(opts && opts.lastOpen && i === last)));
+  }
+
+  return { RULES, DEFAULTS, create, run };
+})();
+if (typeof module !== "undefined" && module.exports) module.exports = PhaseEngine;

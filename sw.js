@@ -2,7 +2,7 @@
 // Keep VERSION in sync with APP_VERSION in js/core.js (scripts/release.sh does both).
 const VERSION = "1.3.90";
 const CACHE = "tj-shell-" + VERSION;
-const JS = ["core", "storage", "plan", "analyze", "review", "settings", "admin", "accounts", "journal", "forms", "app"];
+const JS = ["core", "storage", "plan", "analyze", "engine", "lab", "review", "settings", "admin", "accounts", "journal", "forms", "app"];
 const SHELL = [
   "./",
   "index.html",

@@ -1,0 +1,102 @@
+// Weekly phase engine tests. Run: node --test tests/
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const E = require("../js/engine.js");
+
+const W = 7 * 864e5;
+const bars = rows => rows.map(([o, h, l, c], i) => ({ t: i * W, o, h, l, c }));
+
+// seeded random walk of weekly candles
+function walk(n, seed) {
+  let x = seed >>> 0 || 1,
+    p = 1.1;
+  const r = () => ((x = (x * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const o = p,
+      c = o + (r() - 0.5) * 0.03,
+      h = Math.max(o, c) + r() * 0.01,
+      l = Math.min(o, c) - r() * 0.01;
+    out.push({ t: i * W, o, h, l, c });
+    p = c;
+  }
+  return out;
+}
+const same = (a, b) => assert.deepEqual(JSON.stringify(a), JSON.stringify(b));
+
+// HH, LL, bounce into the 61.8 (phase 2), BOC touch (3), impulsive close (4), new LL (1)
+const CASE = bars([
+  [108, 109, 107, 108],
+  [108, 111, 107.5, 110],
+  [110, 110.5, 106, 107], // HH 111 confirmed
+  [107, 107.5, 101, 102],
+  [102, 104, 100, 103], // LL 100 confirmed: bearish cycle, base 110, BOC 102
+  [103, 106.5, 102.5, 106], // 61.8 level 106.18 hit: phase 2
+  [106, 106.2, 101.5, 102], // BOC 102 touched: phase 3
+  [102, 102.5, 95, 96], // impulsive close below the BOC: phase 4
+  [96, 97, 94, 96.5], // against-colour candle after a new low: new LL, phase 1
+]);
+
+test("hand case: phases 1 -> 2 -> 3 -> 4 -> 1", () => {
+  const o = E.run(CASE, { avgLen: 3 });
+  assert.deepEqual(o.map(x => x.phase), [0, 0, 1, 1, 1, 2, 3, 4, 1]);
+  assert.equal(o[2].swing, 1);
+  assert.equal(o[4].swing, -1);
+  assert.equal(o[4].dir, -1);
+  assert.equal(o[4].ext, 100);
+  assert.equal(o[4].base, 110);
+  assert.equal(o[4].boc, 102);
+  assert.ok(Math.abs(o[5].lvl - 106.18) < 1e-9);
+  assert.equal(o[8].swing, -1);
+  assert.equal(o[8].trend, -1);
+  assert.equal(o[8].ext, 94);
+  assert.equal(o[8].base, 106);
+});
+
+test("phase 4 only on a closed bar", () => {
+  const e = E.create({ avgLen: 3 });
+  CASE.slice(0, 7).forEach(b => e.step(b));
+  assert.equal(e.step(CASE[7], false).phase, 3); // open bar: stays in phase 3
+  assert.equal(e.step(CASE[7], true).phase, 4); // same bar closed: phase 4
+});
+
+test("open bar does not change the state", () => {
+  const b = walk(300, 7);
+  const ref = E.run(b);
+  const e = E.create();
+  const out = b.map((x, i) => {
+    if (i % 3 === 0) e.step({ ...x, c: x.o, h: x.h + 0.05, l: x.l - 0.05 }, false); // a different open-bar tick first
+    return e.step(x);
+  });
+  same(out, ref);
+});
+
+test("no look-ahead: later bars never change earlier output", () => {
+  for (const seed of [1, 2, 3]) {
+    const b = walk(250, seed),
+      full = E.run(b);
+    for (const k of [20, 77, 150, 249]) same(E.run(b.slice(0, k)), full.slice(0, k));
+  }
+});
+
+test("deterministic", () => same(E.run(walk(400, 9)), E.run(walk(400, 9))));
+
+test("invariants on random data", () => {
+  for (let seed = 1; seed <= 30; seed++) {
+    const o = E.run(walk(400, seed));
+    let started = false;
+    for (const x of o) {
+      assert.ok([0, 1, 2, 3, 4].includes(x.phase));
+      if (x.dir !== 0) started = true;
+      if (started) assert.ok(x.phase >= 1, "phase 0 after the first swing");
+      if (x.changes.length) assert.equal(x.changes[x.changes.length - 1], x.phase);
+      if (x.swing) assert.equal(x.swing, x.structure);
+      if (!Number.isNaN(x.lvl)) {
+        const lo = Math.min(x.ext, x.base),
+          hi = Math.max(x.ext, x.base);
+        assert.ok(x.lvl >= lo - 1e-12 && x.lvl <= hi + 1e-12, "61.8 level between ext and base");
+      }
+    }
+    assert.ok(o.some(x => x.phase === 4) && o.some(x => x.phase === 2), "random data reaches phases 2 and 4");
+  }
+});
