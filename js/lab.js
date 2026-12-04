@@ -3,7 +3,7 @@
 const LAB_FROM = { W1: Date.parse("2012-01-01"), H1: Date.parse("2020-04-01") }; // broker history starts (see HANDOFF)
 const LAB_PH = ["#9aa0b4", "#4a63ff", "#5aad5a", "#f5c242", "#e5484d"]; // phase 0-4, same colours as the Pine indicator
 // the indicator's settings (same names and defaults as weekly_phase_detector.pine): keep the two in step
-const LAB_IND = { startWeeks: 50, line: "dots", labels: true, bg: false, levels: true, pcColor: true, avgLen: 10, bodyMult: 1.0, distMult: 0.5, c1: "#4a63ff", c2: "#5aad5a", c3: "#f5c242", c4: "#e5484d" };
+const LAB_IND = { startWeeks: 50, line: "dots", labels: true, bg: false, levels: true, msLine: true, swings: true, msColor: "#787b86", pcColor: true, avgLen: 10, bodyMult: 1.0, distMult: 0.5, c1: "#4a63ff", c2: "#5aad5a", c3: "#f5c242", c4: "#e5484d" };
 const labInd = () => ({ ...LAB_IND, ...(labSel.ind || {}) });
 const labEngOpts = () => {
   const s = labInd();
@@ -216,6 +216,27 @@ function labChart(bars, out, i0, n) {
             yy = above ? y(B[i].h) - 12 : y(B[i].l) + 12;
           return `<g><rect x="${x(i) - 10}" y="${yy - 7}" width="20" height="14" rx="3" fill="${LAB_PH[o.phase]}"/><text x="${x(i)}" y="${yy + 4}" text-anchor="middle" font-size="10" fill="#fff">P${o.phase}</text></g>`;
         }).join("");
+  // market structure line through the confirmed swings (HH / LL, with the HL / LH between two of the same)
+  let ms = "",
+    swl = "";
+  if (ind.msLine || ind.swings)
+    out.forEach(o => {
+      const g = o.leg;
+      if (!g || !g.from) return;
+      const pts = [g.from, g.mid, g.to].filter(Boolean);
+      if (pts[pts.length - 1][0] < s0 - 1 || pts[0][0] > s0 + B.length) return;
+      const X = gi => x(gi - s0);
+      if (ind.msLine) ms += `M${pts.map(([gi, v]) => `${X(gi).toFixed(1)},${y(v).toFixed(1)}`).join("L")}`;
+      if (ind.swings) {
+        const up = g.to[1] > pts[pts.length - 2][1],
+          tag = (gi, v, t, above, col) => {
+            const yy = above ? y(v) - 11 : y(v) + 11;
+            return `<g><rect x="${X(gi) - 11}" y="${yy - 7}" width="22" height="14" rx="3" fill="${col}"/><text x="${X(gi)}" y="${yy + 4}" text-anchor="middle" font-size="9.5" fill="#fff">${t}</text></g>`;
+          };
+        swl += tag(g.to[0], g.to[1], up ? "HH" : "LL", up, up ? "#2962ff" : "#f23645");
+        if (g.mid) swl += tag(g.mid[0], g.mid[1], up ? "HL" : "LH", !up, up ? "rgba(242,54,69,.45)" : "rgba(41,98,255,.45)");
+      }
+    });
   const yt = [0, 0.25, 0.5, 0.75, 1].map(f => lo + (hi - lo) * f);
   const years = B.map((b, i) => [i, new Date(b.t).getUTCFullYear()]).filter(([i, yr], k, a) => k && yr !== a[k - 1][1]);
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Weekly candles of ${esc(labRes.pair)} with the phase of each week" style="display:block">
@@ -225,7 +246,8 @@ function labChart(bars, out, i0, n) {
   <g clip-path="url(#labClip)">${bg}${candles}
   ${ind.levels ? `<path d="${step("lvl")}" fill="none" stroke="#4a63ff" stroke-opacity=".55" stroke-width="1.5"/>
   <path d="${step("boc")}" fill="none" stroke="#8e44ad" stroke-opacity=".8" stroke-width="2"/>` : ""}
-  ${pline}${dots}${tags}</g>
+  ${ms ? `<path d="${ms}" fill="none" stroke="${esc(ind.msColor)}" stroke-width="2" stroke-linejoin="round"/>` : ""}
+  ${pline}${dots}${tags}${swl}</g>
   <line id="labCross" x1="-10" x2="-10" y1="${T}" y2="${H - Bm}" stroke="var(--muted)" stroke-dasharray="3 3" pointer-events="none"/></svg>`;
 }
 const digitsOf = B => (B.some(b => b.c > 20) ? 3 : 5);
@@ -375,6 +397,10 @@ function labIndPanel() {
     ${chk("labels", "Phase labels (P1-P4)")}
     ${chk("levels", "Levels (61.8 and BOC)")}
     ${chk("bg", "Background shading")}
+    ${head("Market structure")}
+    ${chk("msLine", "MS line")}
+    ${chk("swings", "Swing labels (HH / HL / LL / LH)")}
+    ${row("MS line colour", `<input type="color" data-ind="msColor" value="${I.msColor}" style="width:32px;height:22px;padding:0;border:0;background:none">`)}
     ${head("Phase colours")}
     ${[["c1", "1 Corrective"], ["c2", "2 Impulsive"], ["c3", "3 Pause / reversal"], ["c4", "4 Extensive"]].map(([k, l]) => row(l, `<input type="color" data-ind="${k}" value="${I[k]}" style="width:32px;height:22px;padding:0;border:0;background:none">`)).join("")}
     <div style="text-align:right;margin-top:10px"><button type="button" class="btn small ghost" id="labIndReset">Defaults</button></div>

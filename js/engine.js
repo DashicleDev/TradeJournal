@@ -22,6 +22,7 @@ const PhaseEngine = (() => {
   function fresh() {
     return {
       idx: -1,
+      pivI: NA, pivP: NA, // last confirmed swing point (bar index, price) for the MS line
       prev: null,
       bodies: [],
       lastHH: NA, lastHHBodyTop: NA, lastHHIdx: NA,
@@ -46,6 +47,7 @@ const PhaseEngine = (() => {
   function core(s, b, closed, o) {
     const p = s.prev;
     const bar_index = ++s.idx;
+    let leg = null; // MS line leg ending at a swing confirmed on this bar
     const open = b.o, high = b.h, low = b.l, close = b.c, time = b.t;
     const changes = []; // phases entered on this bar, in order (cycLog entries)
 
@@ -101,6 +103,10 @@ const PhaseEngine = (() => {
 
       // Confirm HH
       if (!na(s.candHH)) {
+        // the leg for the MS line: last swing -> (HL) -> this HH, as bar indexes
+        leg = { from: na(s.pivI) ? null : [s.pivI, s.pivP], mid: s.lastSwing === 1 && !na(s.runLowIdx) ? [s.runLowIdx, s.runLow] : null, to: [s.candHHIdx, s.candHH] };
+        s.pivI = s.candHHIdx;
+        s.pivP = s.candHH;
         s.lastLH = NA;
         let baseNew = NA,
           brkNew = s.lastLL;
@@ -136,6 +142,9 @@ const PhaseEngine = (() => {
 
       // Confirm LL
       if (!na(s.candLL)) {
+        leg = { from: na(s.pivI) ? null : [s.pivI, s.pivP], mid: s.lastSwing === -1 && !na(s.runHighIdx) ? [s.runHighIdx, s.runHigh] : null, to: [s.candLLIdx, s.candLL] };
+        s.pivI = s.candLLIdx;
+        s.pivP = s.candLL;
         s.lastHL = NA;
         let baseNew = NA,
           brkNew = s.lastHH;
@@ -340,6 +349,7 @@ const PhaseEngine = (() => {
       structure: s.lastSwing, // last confirmed swing: 1 HH, -1 LL
       trend: s.trend, // 2 HH / 2 LL in a row
       swing: newSwing ? s.lastSwing : 0, // swing confirmed on this bar
+      leg, // { from, mid, to }: [bar index, price] points of the MS line leg confirmed on this bar (mid = HL / LH)
       bos: s.bos,
       ext: s.ext,
       base: s.base,

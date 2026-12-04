@@ -113,3 +113,23 @@ test("rules 2026-12-05: the flip bar cannot reach its own 61.8/BOC; a provisiona
   }
   assert.ok(p4prov > 0, "a close beyond the provisional BOC can be phase 4");
 });
+
+test("MS line legs chain swing to swing", () => {
+  for (let seed = 1; seed <= 10; seed++) {
+    const o = E.run(walk(400, seed));
+    let prev = null,
+      n = 0;
+    o.forEach((x, i) => {
+      if (!x.swing) return assert.equal(x.leg, null);
+      const g = x.leg;
+      assert.ok(g.to[0] <= i, "swing point not in the future");
+      if (prev) assert.deepEqual(g.from, prev.to, "leg starts where the last one ended");
+      const up = g.to[1] > (g.mid || g.from || g.to)[1];
+      if (g.from) assert.equal(up ? 1 : -1, x.swing, "HH leg goes up, LL leg goes down");
+      if (g.mid) assert.ok(g.mid[0] >= g.from[0] && g.mid[0] <= g.to[0], "HL / LH between the swings (can be on the swing candle itself)");
+      prev = g;
+      n++;
+    });
+    assert.ok(n > 5);
+  }
+});
