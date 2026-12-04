@@ -4,7 +4,7 @@
    Bars: {t (ms), o, h, l, c}. Pine's na is NaN here: comparisons with NaN are false, as in Pine.
    Keep this file in step with the Pine file: same names, same order, one block per Pine block. */
 const PhaseEngine = (() => {
-  const RULES = "2026-12-05f"; // rules version of the Pine file this port matches
+  const RULES = "2026-12-05g"; // rules version of the Pine file this port matches
   const NA = NaN,
     na = x => x !== x,
     nz = (x, y) => (x !== x ? y : x);
@@ -188,7 +188,10 @@ const PhaseEngine = (() => {
       const pb = s.refDir === 1 ? s.swHighBody : s.swLowBody;
       if (!na(pb) && (s.refDir === 1 ? pb > low : pb < high)) {
         const od = s.refDir,
-          ph0 = s.phase;
+          ph0 = s.phase,
+          // the old cycle's 61.8: a break out of phase 3 runs back through it (phase 2) on the way
+          oldLvl = na(s.base) ? NA : s.ext - od * o.fib * Math.abs(s.ext - s.base),
+          backTo2 = ph0 === 3 && !na(oldLvl) && (od === 1 ? low <= oldLvl : high >= oldLvl);
         s.base = pb;
         s.brkLvl = s.ext;
         s.ext = od === 1 ? low : high;
@@ -204,8 +207,10 @@ const PhaseEngine = (() => {
         s.prov = true;
         provNew = true;
         // a phase 2 that closes beyond the structural level fails: that break is phase 4 (rules 2026-12-05b);
-        // the new cycle starts at phase 1 when its swing confirms
-        s.brkP4 = ph0 === 2;
+        // out of phase 3 the candle runs back through the 61.8 first: 3 > 2 > 4 (rules 2026-12-05g).
+        // The new cycle starts at phase 1 when its swing confirms
+        s.brkP4 = ph0 === 2 || backTo2;
+        if (backTo2) changes.push(2);
         s.phase = s.brkP4 ? 4 : 1;
         changes.push(s.phase);
         s.p4Ext = NA;

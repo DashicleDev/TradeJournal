@@ -110,7 +110,8 @@ test("rules 2026-12-05(b): flip bar is phase 1, or 4 out of a failed phase 2; a 
       const x = o[i];
       if (x.prov && !x.swing && x.dir !== o[i - 1].dir) {
         // flip bar: phase 1, or phase 4 when it breaks out of phase 2 (rules 2026-12-05b); never 2 or 3
-        assert.deepEqual(x.changes, [o[i - 1].phase === 2 ? 4 : 1], "flip bar: 4 out of phase 2, else 1");
+        const pp = o[i - 1].phase;
+        assert.deepEqual(x.changes, pp === 2 ? [4] : pp === 3 ? [2, 4] : [1], "flip bar: 4 out of phase 2, 2>4 out of 3, else 1");
         brk4 += x.phase === 4;
       }
       if (x.prov && o[i - 1].prov && x.dir === o[i - 1].dir && x.changes.includes(4)) p4prov++;
