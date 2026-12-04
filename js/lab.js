@@ -222,6 +222,15 @@ function labWeekLine(i) {
     sd = v => (v === 1 ? "bullish" : v === -1 ? "bearish" : "none");
   return `${labRes.pair} week ${labIso(b.t)}: O ${labFmt(b.o, d)} H ${labFmt(b.h, d)} L ${labFmt(b.l, d)} C ${labFmt(b.c, d)} · phase ${o.phase}${o.changes.length ? ` (changes ${o.changes.join(" > ")})` : ""} · cycle ${o.dir > 0 ? "bullish" : o.dir < 0 ? "bearish" : "none"} · structure ${sd(o.structure)} · trend ${sd(o.trend)}${o.swing ? ` · new ${o.swing > 0 ? "HH" : "LL"}` : ""}${o.bos ? " · BOS" : ""} · 61.8 ${labFmt(o.lvl, d)} · BOC ${labFmt(o.boc, d)}${o.dot3 ? " · BOC touched" : ""}${o.prov ? " · provisional" : ""}${o.closed ? "" : " · open week"} · test from ${t.from} · rules ${PhaseEngine.RULES}`;
 }
+// short version for hovering: one line, so the chart never moves
+function labWeekShort(i) {
+  const t = labRes.test,
+    b = t.bars[i],
+    o = t.out[i],
+    d = digitsOf(t.bars),
+    sd = v => (v === 1 ? "↑" : v === -1 ? "↓" : "–");
+  return `${labIso(b.t)} · P${o.phase}${o.changes.length > 1 ? ` (${o.changes.join(">")})` : ""} · cycle ${sd(o.dir)} · MS ${sd(o.structure)} · trend ${sd(o.trend)}${o.swing ? ` · ${o.swing > 0 ? "HH" : "LL"}` : ""}${o.bos ? " · BOS" : ""} · 61.8 ${labFmt(o.lvl, d)} · BOC ${labFmt(o.boc, d)} · C ${labFmt(b.c, d)}`;
+}
 function labChartBind() {
   const box = $("#labChartBox"),
     info = $("#labInfo");
@@ -264,7 +273,7 @@ function labChartBind() {
     if (u < 0 || u >= 1 || i >= labRes.test.bars.length) return cross && cross.setAttribute("x1", -10);
     const cx = L + (W - L - R) * ((i - labWin.i0 + 0.5) / labWin.n);
     if (cross) cross.setAttribute("x1", cx), cross.setAttribute("x2", cx);
-    info.textContent = labWeekLine(i);
+    info.textContent = labWeekShort(i);
   };
   box.onpointerup = e => {
     const d = drag;
@@ -330,8 +339,10 @@ function labView() {
     ]
       .map(([n, l]) => `<button type="button" class="btn small ${labSel.span === n ? "" : "ghost"}" data-labspan="${n}">${l}</button>`)
       .join("")}</div></div>
-    <div id="labInfo" class="hint num" style="margin:0 0 4px;min-height:1.4em">Scroll to zoom, drag to move, double-click to reset. Click a week to copy its details.</div>
-    <div id="labChartBox" style="touch-action:none;cursor:crosshair;user-select:none">${labChartNow()}</div>
+    <div style="position:relative">
+      <div id="labInfo" class="hint num" style="position:absolute;top:0;left:8px;right:72px;margin:0;font-size:12px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;background:var(--paper);opacity:.92;padding:2px 6px;border-radius:6px">Scroll to zoom · drag to move · double-click to reset · click a week to copy its details</div>
+      <div id="labChartBox" style="touch-action:none;cursor:crosshair;user-select:none">${labChartNow()}</div>
+    </div>
     <p class="hint">Dots: phase at the weekly close (${[1, 2, 3, 4].map(p => `<span style="color:${LAB_PH[p]}">●</span> ${p}`).join(" ")}). Blue step line: 61.8 level, purple: BOC, small yellow dot: BOC touched on the way to phase 4.</p></div>
   <div class="panel"><span class="eyebrow">Phase changes · ${closedN} closed weeks</span>
     <div class="tbl"><table><thead><tr><th style="text-align:left">From \\ to</th><th class="r">1</th><th class="r">2</th><th class="r">3</th><th class="r">4</th><th class="r">Total</th></tr></thead><tbody>${[1, 2, 3, 4].map(row).join("")}</tbody></table></div>
