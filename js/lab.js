@@ -188,8 +188,7 @@ function labChart(bars, out, i0, n) {
       on = false;
     O.forEach((o, i) => {
       const v = o[k];
-      // the BOC of a provisional leg still follows the close: not drawn until the swing confirms (like the indicator)
-      if (Number.isNaN(v) || (k === "boc" && o.prov)) return (on = false);
+      if (Number.isNaN(v)) return (on = false);
       s += `${on ? "L" : "M"}${(x(i) - dx / 2).toFixed(1)},${y(v).toFixed(1)}H${(x(i) + dx / 2).toFixed(1)}`;
       on = true;
     });
@@ -238,6 +237,25 @@ function labChart(bars, out, i0, n) {
         if (g.mid) swl += tag(g.mid[0], g.mid[1], up ? "HL" : "LH", !up, up ? "rgba(242,54,69,.45)" : "rgba(41,98,255,.45)");
       }
     });
+  // BOC like the indicator: one horizontal line per BOC, from the candle it comes from to where the next BOC
+  // starts; not drawn while the leg is provisional (the BOC then still follows the close)
+  let bocP = "";
+  if (ind.levels) {
+    const at = new Map(bars.map((b, i) => [b.t, i])),
+      X = gi => x(gi - s0).toFixed(1);
+    let cur = null;
+    const end = gi => {
+      if (cur && gi > s0 - 2 && cur.a < s0 + B.length + 1) bocP += `M${X(cur.a)},${y(cur.v).toFixed(1)}H${X(gi)}`;
+      cur = null;
+    };
+    out.forEach((o, gi) => {
+      if (Number.isNaN(o.boc) || o.prov) return end(cur ? cur.last : gi);
+      if (cur && cur.v === o.boc && cur.t === o.bocT) return (cur.last = gi);
+      end(gi);
+      cur = { v: o.boc, t: o.bocT, a: at.has(o.bocT) ? Math.min(at.get(o.bocT), gi) : gi, last: gi };
+    });
+    end(cur ? cur.last : 0);
+  }
   const yt = [0, 0.25, 0.5, 0.75, 1].map(f => lo + (hi - lo) * f);
   const years = B.map((b, i) => [i, new Date(b.t).getUTCFullYear()]).filter(([i, yr], k, a) => k && yr !== a[k - 1][1]);
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Weekly candles of ${esc(labRes.pair)} with the phase of each week" style="display:block">
@@ -246,7 +264,7 @@ function labChart(bars, out, i0, n) {
   <defs><clipPath id="labClip"><rect x="0" y="${T}" width="${W - R}" height="${H - T - Bm}"/></clipPath></defs>
   <g clip-path="url(#labClip)">${bg}${candles}
   ${ind.levels ? `<path d="${step("lvl")}" fill="none" stroke="#4a63ff" stroke-opacity=".55" stroke-width="1.5"/>
-  <path d="${step("boc")}" fill="none" stroke="#8e44ad" stroke-opacity=".8" stroke-width="2"/>` : ""}
+  <path d="${bocP}" fill="none" stroke="#8e44ad" stroke-opacity=".8" stroke-width="2"/>` : ""}
   ${ms ? `<path d="${ms}" fill="none" stroke="${esc(ind.msColor)}" stroke-width="2" stroke-linejoin="round"/>` : ""}
   ${pline}${dots}${tags}${swl}</g>
   <line id="labCross" x1="-10" x2="-10" y1="${T}" y2="${H - Bm}" stroke="var(--muted)" stroke-dasharray="3 3" pointer-events="none"/>
