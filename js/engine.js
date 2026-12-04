@@ -4,7 +4,7 @@
    Bars: {t (ms), o, h, l, c}. Pine's na is NaN here: comparisons with NaN are false, as in Pine.
    Keep this file in step with the Pine file: same names, same order, one block per Pine block. */
 const PhaseEngine = (() => {
-  const RULES = "2026-12-05e"; // rules version of the Pine file this port matches
+  const RULES = "2026-12-05f"; // rules version of the Pine file this port matches
   const NA = NaN,
     na = x => x !== x,
     nz = (x, y) => (x !== x ? y : x);
@@ -313,9 +313,11 @@ const PhaseEngine = (() => {
         const against = d === 1 ? isDown : isUp;
         const bocCand = d === 1 ? nz(s.bullRunHigh, prevClose) : nz(s.bearRunLow, prevClose);
         const closeBeyondExt = d === 1 ? bocCand > s.ext : bocCand < s.ext;
-        if (!na(s.p4Ext) && against) {
+        // phase 4 ends at the first against-colour candle (rules 2026-12-05f: no new extreme needed; a wick is not a
+        // new HH / LL). Only when the run closed beyond the last swing do the fib and BOC move
+        if ((!na(s.p4Ext) || phase0 === 4) && against) {
           const newBase = d === 1 ? s.swLowBody : s.swHighBody;
-          if (closeBeyondExt) {
+          if (closeBeyondExt && !na(s.p4Ext)) {
             s.ext = s.p4Ext;
             s.boc = bocCand;
             s.bocT = d === 1 ? nz(s.bullRunHighT, p ? p.t : NA) : nz(s.bearRunLowT, p ? p.t : NA);

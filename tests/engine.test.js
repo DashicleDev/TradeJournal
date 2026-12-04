@@ -164,3 +164,17 @@ test("rules 2026-12-05e: a week in phase 2/3 that closes beyond the LL / HH is p
   // wick below the LL but closes back above the BOC: stays phase 3
   assert.equal(E.run(bars([...base, [104, 104.5, 99.5, 102.5]]))[6].phase, 3);
 });
+
+test("rules 2026-12-05f: phase 4 ends at the first against-colour candle, also without a new extreme", () => {
+  // 12 quiet weeks (so the average body exists), then the bearish hand case: LL wick 100, BOC 102
+  const warm = [...Array(12)].map((_, k) => (k % 2 ? [108, 108.6, 107.6, 108.2] : [108.2, 108.7, 107.7, 108]));
+  const rows = [...warm, ...CASE.slice(0, 6).map(b => [b.o, b.h, b.l, b.c]),
+    [106, 106.2, 101.5, 105.5], // touches the BOC: 3
+    [105.5, 105.6, 100.3, 100.5], // impulsive close below the BOC, above the LL: 4
+    [100.5, 101.8, 100.2, 101.5], // blue candle, no new low: ends phase 4
+  ];
+  const o = E.run(bars(rows));
+  assert.deepEqual(o.slice(-3).map(x => x.phase), [3, 4, 1]);
+  assert.equal(o.at(-1).ext, 100, "no close beyond the last swing: the fib stays");
+  // before: phase 4 only ended after a new extreme beyond the LL wick
+});
