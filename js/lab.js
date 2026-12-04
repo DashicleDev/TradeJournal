@@ -248,7 +248,8 @@ function labChart(bars, out, i0, n) {
   <path d="${step("boc")}" fill="none" stroke="#8e44ad" stroke-opacity=".8" stroke-width="2"/>` : ""}
   ${ms ? `<path d="${ms}" fill="none" stroke="${esc(ind.msColor)}" stroke-width="2" stroke-linejoin="round"/>` : ""}
   ${pline}${dots}${tags}${swl}</g>
-  <line id="labCross" x1="-10" x2="-10" y1="${T}" y2="${H - Bm}" stroke="var(--muted)" stroke-dasharray="3 3" pointer-events="none"/></svg>`;
+  <line id="labCross" x1="-10" x2="-10" y1="${T}" y2="${H - Bm}" stroke="var(--muted)" stroke-dasharray="3 3" pointer-events="none"/>
+  <g id="labCrossY" visibility="hidden" pointer-events="none"><line x1="${L}" x2="${W - R}" y1="0" y2="0" stroke="var(--muted)" stroke-dasharray="3 3"/><rect x="${W - R + 1}" y="-9" width="${R - 2}" height="18" rx="3" fill="#d1d4dc"/><text x="${W - R + 6}" y="4" font-size="11" fill="#131722"></text></g></svg>`;
 }
 const digitsOf = B => (B.some(b => b.c > 20) ? 3 : 5);
 
@@ -353,12 +354,31 @@ function labChartBind() {
       }
       return;
     }
-    const { i, ok } = at(e);
+    const { i, ok, u } = at(e);
+    // horizontal line + price at the cursor, anywhere over the plot
+    const cy = $("#labCrossY");
+    if (cy) {
+      const r = box.getBoundingClientRect(),
+        fy = ((e.clientY - r.top) / r.height) * LAB_CH.H,
+        inY = fy >= LAB_CH.T && fy <= LAB_CH.H - LAB_CH.Bm;
+      cy.setAttribute("visibility", inY && u >= 0 && u < 1 ? "visible" : "hidden");
+      if (inY) {
+        cy.setAttribute("transform", `translate(0,${fy.toFixed(1)})`);
+        const price = labWin.hi - ((fy - LAB_CH.T) / (LAB_CH.H - LAB_CH.T - LAB_CH.Bm)) * (labWin.hi - labWin.lo);
+        cy.querySelector("text").textContent = labFmt(price, digitsOf(labRes.test.bars));
+      }
+    }
     const cross = $("#labCross");
     if (!ok) return cross && cross.setAttribute("x1", -10);
     const cx = L + (W - L - R) * ((i - labWin.i0 + 0.5) / labWin.n);
     if (cross) cross.setAttribute("x1", cx), cross.setAttribute("x2", cx);
     info.textContent = labWeekShort(i);
+  };
+  box.onpointerleave = () => {
+    const cy = $("#labCrossY"),
+      cross = $("#labCross");
+    if (cy) cy.setAttribute("visibility", "hidden");
+    if (cross) cross.setAttribute("x1", -10), cross.setAttribute("x2", -10);
   };
   box.onpointerup = e => {
     const d = drag;
