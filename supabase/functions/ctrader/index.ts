@@ -1,5 +1,5 @@
 // Trade Desk Edge Function. Holds the cTrader secret (env) and the tokens (td_tokens); everything that talks to cTrader goes through here.
-// Actions: start, exchange (link), overview, quote, symbols, review and send (step 3), deals (read-only, for the journal).
+// Actions: start, exchange (link), overview, quote, symbols, review and send (step 3), deals and bars (read-only, for the journal).
 //
 // Safety rules that live HERE, not in the page:
 //  - send only ever goes to demo accounts (live ones arrive in step 4) and only with a link that has the trading permission;
@@ -11,6 +11,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { plan, conversionPair } from "./plan.mjs";
 import { closedPositions } from "./deals.ts";
+import { trendbars, barPeriod } from "./bars.ts";
 
 const CLIENT_ID = Deno.env.get("CTRADER_CLIENT_ID")!;
 const CLIENT_SECRET = Deno.env.get("CTRADER_CLIENT_SECRET")!;
@@ -347,6 +348,23 @@ Deno.serve(async (req) => {
         catch (e) { accounts.push({ ...base(a), error: (e as Error).message }); }
       }
       return json({ accounts });
+    }
+
+    // read-only: historical candles for the Lab. body: { symbol, period: M1|H1|H4|D1|W1, from: ms, to: ms }
+    // returns { rows: [t, o, h, l, c, volume], next }; when next < to, call again from next
+    if (body.action === "bars") {
+      const sym = String(body.symbol ?? "").toUpperCase().replace(/[^A-Z0-9._#]/g, "").slice(0, 20);
+      const period = barPeriod(String(body.period ?? ""));
+      const to = Math.min(Number(body.to) || Date.now(), Date.now()), from = Number(body.from) || 0;
+      if (!sym || !period || !(from > 0 && from < to)) return json({ error: "need symbol, period and a from/to range" }, 400);
+      const { data: accts } = await admin.from("td_accounts").select("*").eq("user_id", uid).order("is_live").order("created_at").limit(1);
+      const a = accts?.[0]; // a demo account first: the candles are the broker's either way
+      if (!a) return json({ error: "Link a cTrader account first (Accounts tab)" }, 400);
+      const r = await inAccount(a, await accessToken(uid), async (c, id) => {
+        const info = await symbolInfo(c, id, sym);
+        return await trendbars(c, id, info.symbolId, info.digits, period, from, to);
+      });
+      return json({ symbol: sym, period, ...r, account: a.label });
     }
 
     if (body.action === "overview") {
