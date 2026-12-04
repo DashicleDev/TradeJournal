@@ -154,9 +154,12 @@ const labDate = t => new Date(t).toISOString().slice(0, 10);
 // window of the chart (first bar, number of bars), changed by zoom / pan; null = the span preset
 let labWin = null;
 const LAB_CH = { W: 1000, H: 340, L: 8, R: 64, T: 10, Bm: 22 };
+// i0 may be negative or run past the last bar (panned beyond the data): those slots stay empty
 function labChart(bars, out, i0, n) {
-  const B = bars.slice(i0, i0 + n),
-    O = out.slice(i0, i0 + n);
+  const s0 = Math.max(0, Math.ceil(i0 - 0.5)),
+    B = bars.slice(s0, Math.max(s0, Math.floor(i0 + n + 0.5))),
+    O = out.slice(s0, s0 + B.length),
+    off = s0 - i0;
   const { W, H, L, R, T, Bm } = LAB_CH,
     lv = O.flatMap(o => [o.lvl, o.boc]).filter(v => !Number.isNaN(v));
   // price range: fitted to the visible bars, then moved (yShift) and stretched (yScale) by dragging
@@ -168,8 +171,8 @@ function labChart(bars, out, i0, n) {
     lo = mid - half,
     hi = mid + half;
   const y = v => T + ((hi - v) / (hi - lo)) * (H - T - Bm),
-    dx = (W - L - R) / B.length,
-    x = i => L + dx * (i + 0.5),
+    dx = (W - L - R) / n,
+    x = i => L + dx * (i + off + 0.5),
     bw = Math.max(1, dx * 0.6);
   const d = digitsOf(B),
     ind = labInd();
@@ -190,7 +193,7 @@ function labChart(bars, out, i0, n) {
     return s;
   };
   const candles = B.map((b, i) => {
-    const pc = i + i0 > 0 ? bars[i + i0 - 1].c : b.o,
+    const pc = i + s0 > 0 ? bars[i + s0 - 1].c : b.o,
       up = ind.pcColor ? b.c >= pc : b.c >= b.o,
       c = up ? "#4a63ff" : "#e5484d",
       top = y(Math.max(b.o, b.c)),
@@ -205,7 +208,7 @@ function labChart(bars, out, i0, n) {
     !ind.labels || dx < 9
       ? ""
       : O.map((o, i) => {
-          const prev = i + i0 > 0 ? out[i + i0 - 1].phase : 0;
+          const prev = i + s0 > 0 ? out[i + s0 - 1].phase : 0;
           if (!o.phase || o.phase === prev) return "";
           const above = o.phase === 2 ? o.dir === -1 : o.dir !== -1,
             yy = above ? y(B[i].h) - 12 : y(B[i].l) + 12;
@@ -232,8 +235,9 @@ function labChartNow() {
     const n = Math.min(len, labSel.span);
     labWin = { i0: len - n, n };
   }
-  labWin.n = Math.max(Math.min(len, 8), Math.min(len, Math.round(labWin.n)));
-  labWin.i0 = Math.max(0, Math.min(len - labWin.n, Math.round(labWin.i0)));
+  labWin.n = Math.max(Math.min(len, 8), Math.min(len * 2, labWin.n));
+  const keep = Math.min(3, len); // drag past either end, keeping a few bars in view
+  labWin.i0 = Math.max(keep - labWin.n, Math.min(len - keep, labWin.i0));
   return labChart(t.bars, t.out, labWin.i0, labWin.n);
 }
 // a week's details as one line: shown on hover, copied on click (to paste when something looks wrong)
@@ -265,7 +269,8 @@ function labChartBind() {
     const r = box.getBoundingClientRect(),
       f = ((e.clientX - r.left) / r.width) * W;
     const u = (f - L) / (W - L - R);
-    return { u, i: labWin.i0 + Math.floor(u * labWin.n), px: r.width };
+    const i = Math.floor(labWin.i0 + u * labWin.n);
+    return { u, i, px: r.width, ok: u >= 0 && u < 1 && i >= 0 && i < labRes.test.bars.length };
   };
   box.onwheel = e => {
     e.preventDefault();
@@ -299,9 +304,9 @@ function labChartBind() {
       }
       return;
     }
-    const { u, i } = at(e);
+    const { i, ok } = at(e);
     const cross = $("#labCross");
-    if (u < 0 || u >= 1 || i >= labRes.test.bars.length) return cross && cross.setAttribute("x1", -10);
+    if (!ok) return cross && cross.setAttribute("x1", -10);
     const cx = L + (W - L - R) * ((i - labWin.i0 + 0.5) / labWin.n);
     if (cross) cross.setAttribute("x1", cx), cross.setAttribute("x2", cx);
     info.textContent = labWeekShort(i);
@@ -311,8 +316,8 @@ function labChartBind() {
     drag = null;
     box.style.cursor = "crosshair";
     if (d && !d.moved) {
-      const { u, i } = at(e);
-      if (u >= 0 && u < 1 && i < labRes.test.bars.length && navigator.clipboard)
+      const { i, ok } = at(e);
+      if (ok && navigator.clipboard)
         navigator.clipboard.writeText(labWeekLine(i)).then(() => toast("Week details copied: paste them in the chat"), () => {});
     }
   };
@@ -320,6 +325,33 @@ function labChartBind() {
     labWin = null;
     redraw();
   };
+}
+
+// indicator settings, the same as the Weekly Phase Detector inputs: behind the cog on the chart
+let labCog = false;
+function labIndPanel() {
+  const I = labInd(),
+    row = (l, c) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:6px"><span>${l}</span>${c}</div>`,
+    chk = (k, l) => row(`<label for="labI-${k}">${l}</label>`, `<input type="checkbox" id="labI-${k}" data-ind="${k}" ${I[k] ? "checked" : ""}>`),
+    num = (k, l, st, mn) => row(l, `<input type="number" data-ind="${k}" value="${I[k]}" step="${st}" min="${mn}" style="width:64px">`),
+    head = t => `<div class="eyebrow" style="margin-top:12px">${t}</div>`;
+  return `<div id="labIndPanel" class="hint" style="position:absolute;top:0;right:72px;z-index:5;width:300px;max-width:calc(100% - 80px);max-height:320px;overflow:auto;background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:4px 12px 12px;box-shadow:0 8px 24px rgba(0,0,0,.35);margin:0">
+    ${head("Calculation")}
+    ${num("startWeeks", "Start structure N weeks back", 1, 5)}
+    <div style="text-align:right;margin-top:4px"><button type="button" class="btn small ghost" id="labStartN">Apply as From</button></div>
+    ${num("avgLen", "Impulsive close: average body (weeks)", 1, 1)}
+    ${num("bodyMult", "Min body (x average)", 0.1, 0)}
+    ${num("distMult", "Min close past BOC (x average)", 0.1, 0)}
+    ${chk("pcColor", "Candle colour vs previous close")}
+    ${head("Display")}
+    ${row("Line", `<select data-ind="line">${[["ms", "MS line (not yet)"], ["line", "Price line"], ["dots", "Price dots"], ["off", "Off"]].map(([v, l]) => `<option value="${v}" ${I.line === v ? "selected" : ""} ${v === "ms" ? "disabled" : ""}>${l}</option>`).join("")}</select>`)}
+    ${chk("labels", "Phase labels (P1-P4)")}
+    ${chk("levels", "Levels (61.8 and BOC)")}
+    ${chk("bg", "Background shading")}
+    ${head("Phase colours")}
+    ${[["c1", "1 Corrective"], ["c2", "2 Impulsive"], ["c3", "3 Pause / reversal"], ["c4", "4 Extensive"]].map(([k, l]) => row(l, `<input type="color" data-ind="${k}" value="${I[k]}" style="width:32px;height:22px;padding:0;border:0;background:none">`)).join("")}
+    <div style="text-align:right;margin-top:10px"><button type="button" class="btn small ghost" id="labIndReset">Defaults</button></div>
+  </div>`;
 }
 
 function labView() {
@@ -344,26 +376,7 @@ function labView() {
     ["Last 50 weeks", labIso(all[Math.max(0, all.length - 50)].t), ""],
     ...[0, 1, 2].map(k => new Date().getUTCFullYear() - 1 - k).map(y => [String(y), y + "-01-01", y + "-12-31"]),
   ];
-  const I = labInd(),
-    chk = (k, l) => `<label class="hint" style="margin:0"><input type="checkbox" data-ind="${k}" ${I[k] ? "checked" : ""}> ${l}</label>`,
-    numI = (k, l, st, mn) => `<label class="hint" style="margin:0">${l} <input type="number" data-ind="${k}" value="${I[k]}" step="${st}" min="${mn}" style="width:64px"></label>`;
-  return `<div class="panel"><span class="eyebrow">Indicator settings · same as Weekly Phase Detector</span>
-    <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center;margin-top:8px">
-      ${numI("startWeeks", "Start structure N bars back (weekly bars)", 1, 5)}
-      <button type="button" class="btn small ghost" id="labStartN">Apply as From</button>
-      <label class="hint" style="margin:0">Line (coloured by phase) <select data-ind="line">${[["ms", "MS line (not available yet)"], ["line", "Price line"], ["dots", "Price dots"], ["off", "Off"]].map(([v, l]) => `<option value="${v}" ${I.line === v ? "selected" : ""} ${v === "ms" ? "disabled" : ""}>${l}</option>`).join("")}</select></label>
-    </div>
-    <div class="row" style="gap:14px;flex-wrap:wrap;align-items:center;margin-top:8px">
-      ${chk("labels", "Show phase labels (P1-P4)")}${chk("bg", "Show background shading")}${chk("levels", "Show levels (61.8 and BOC)")}${chk("pcColor", "Candle colour vs previous close")}
-    </div>
-    <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center;margin-top:8px">
-      <span class="hint" style="margin:0"><b>Impulsive close (phase 4)</b></span>${numI("avgLen", "Average body: weeks", 1, 1)}${numI("bodyMult", "Min body (x average body)", 0.1, 0)}${numI("distMult", "Min close distance past BOC (x average body)", 0.1, 0)}
-    </div>
-    <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center;margin-top:8px">
-      <span class="hint" style="margin:0"><b>Phase colors</b></span>${[["c1", "1 - Corrective"], ["c2", "2 - Impulsive"], ["c3", "3 - Pause / reversal"], ["c4", "4 - Extensive"]].map(([k, l]) => `<label class="hint" style="margin:0"><input type="color" data-ind="${k}" value="${I[k]}" style="width:32px;height:22px;padding:0;border:0;background:none;vertical-align:middle"> ${l}</label>`).join("")}
-      <button type="button" class="btn small ghost" id="labIndReset">Defaults</button>
-    </div></div>
-  <div class="panel"><span class="eyebrow">Test range</span>
+  return `<div class="panel"><span class="eyebrow">Test range</span>
     <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
       <label class="hint" style="margin:0">From <input type="date" id="labFrom" value="${esc(labSel.from)}" min="${labIso(all[0].t)}"></label>
       <label class="hint" style="margin:0">To <input type="date" id="labTo" value="${esc(labSel.to)}"></label>
@@ -388,8 +401,8 @@ function labView() {
       [1e9, "All"],
     ]
       .map(([n, l]) => `<button type="button" class="btn small ${labSel.span === n ? "" : "ghost"}" data-labspan="${n}">${l}</button>`)
-      .join("")}</div></div>
-    <div style="position:relative">
+      .join("")}<button type="button" class="btn small ${labCog ? "" : "ghost"}" id="labCog" title="Indicator settings" aria-label="Indicator settings" aria-expanded="${labCog}">⚙</button></div></div>
+    <div style="position:relative">${labCog ? labIndPanel() : ""}
       <div id="labInfo" class="hint num" style="position:absolute;top:0;left:8px;right:72px;margin:0;font-size:12px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;background:var(--paper);opacity:.92;padding:2px 6px;border-radius:6px">Scroll to zoom · drag to move · double-click to reset · click a week to copy its details</div>
       <div id="labChartBox" style="touch-action:none;cursor:crosshair;user-select:none">${labChartNow()}</div>
     </div>
@@ -476,6 +489,12 @@ function labRender() {
         labRender();
       })
   );
+  const cog = $("#labCog");
+  if (cog)
+    cog.onclick = () => {
+      labCog = !labCog;
+      labRender();
+    };
   const sn = $("#labStartN");
   if (sn)
     sn.onclick = () => {
