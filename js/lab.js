@@ -228,7 +228,24 @@ function labChart(bars, out, i0, n) {
 }
 const digitsOf = B => (B.some(b => b.c > 20) ? 3 : 5);
 
+// full screen: the chart panel covers the window (and the browser goes full screen); the chart gets taller to fill it
+let labFull = false;
+function labFullSet(on) {
+  labFull = on;
+  const fs = document.fullscreenElement;
+  if (on && !fs && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+  if (!on && fs) document.exitFullscreen().catch(() => {});
+  labRender();
+}
+document.addEventListener("fullscreenchange", () => !document.fullscreenElement && labFull && labFullSet(false));
+document.addEventListener("keydown", e => e.key === "Escape" && labFull && labFullSet(false));
+window.addEventListener("resize", () => {
+  const box = labFull && document.getElementById("labChartBox");
+  if (box) box.innerHTML = labChartNow();
+});
+
 function labChartNow() {
+  LAB_CH.H = labFull ? Math.max(340, Math.round((LAB_CH.W * (innerHeight - 90)) / Math.max(300, innerWidth - 40))) : 340;
   const t = labRes.test,
     len = t.bars.length;
   if (!labWin) {
@@ -393,7 +410,7 @@ function labView() {
       <span class="hint" style="margin:0">61.8 ${labFmt(cur.lvl, d)} · BOC ${labFmt(cur.boc, d)}</span>
     </div>
     <p class="hint">Week of ${labDate(cur.t)}${cur.closed ? "" : " (still open: phase 4 only counts at the weekly close)"} · ${closedN} closed weeks from ${labIso(r.bars[0].t)} · engine rules ${esc(PhaseEngine.RULES)}</p></div>
-  <div class="panel"><div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><span class="eyebrow">Weekly chart</span>
+  <div class="panel" ${labFull ? `style="position:fixed;inset:0;z-index:100;margin:0;border-radius:0;overflow:auto"` : ""}><div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><span class="eyebrow">Weekly chart${labFull ? ` · ${esc(r.pair)}` : ""}</span>
     <div class="row" style="gap:6px">${[
       [52, "1Y"],
       [104, "2Y"],
@@ -401,12 +418,12 @@ function labView() {
       [1e9, "All"],
     ]
       .map(([n, l]) => `<button type="button" class="btn small ${labSel.span === n ? "" : "ghost"}" data-labspan="${n}">${l}</button>`)
-      .join("")}<button type="button" class="btn small ${labCog ? "" : "ghost"}" id="labCog" title="Indicator settings" aria-label="Indicator settings" aria-expanded="${labCog}">⚙</button></div></div>
+      .join("")}<button type="button" class="btn small ${labCog ? "" : "ghost"}" id="labCog" title="Indicator settings" aria-label="Indicator settings" aria-expanded="${labCog}">⚙</button><button type="button" class="btn small ${labFull ? "" : "ghost"}" id="labFull" title="${labFull ? "Exit full screen (Esc)" : "Full screen"}" aria-label="Full screen" aria-pressed="${labFull}">⛶</button></div></div>
     <div style="position:relative">${labCog ? labIndPanel() : ""}
       <div id="labInfo" class="hint num" style="position:absolute;top:0;left:8px;right:72px;margin:0;font-size:12px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;background:var(--paper);opacity:.92;padding:2px 6px;border-radius:6px">Scroll to zoom · drag to move · double-click to reset · click a week to copy its details</div>
       <div id="labChartBox" style="touch-action:none;cursor:crosshair;user-select:none">${labChartNow()}</div>
     </div>
-    <p class="hint">Dots: phase at the weekly close (${[1, 2, 3, 4].map(p => `<span style="color:${LAB_PH[p]}">●</span> ${p}`).join(" ")}). Blue step line: 61.8 level, purple: BOC, small yellow dot: BOC touched on the way to phase 4.</p></div>
+    <p class="hint" ${labFull ? "hidden" : ""}>Dots: phase at the weekly close (${[1, 2, 3, 4].map(p => `<span style="color:${LAB_PH[p]}">●</span> ${p}`).join(" ")}). Blue step line: 61.8 level, purple: BOC, small yellow dot: BOC touched on the way to phase 4.</p></div>
   <div class="panel"><span class="eyebrow">Phase changes · ${closedN} closed weeks</span>
     <div class="tbl"><table><thead><tr><th style="text-align:left">From \\ to</th><th class="r">1</th><th class="r">2</th><th class="r">3</th><th class="r">4</th><th class="r">Total</th></tr></thead><tbody>${[1, 2, 3, 4].map(row).join("")}</tbody></table></div>
     <p class="hint">Every change counts, also several inside one week (2 → 3 → 4). Percentages are of all changes out of that phase. A new swing that restarts phase 1 while already in phase 1 is not a change.</p></div>`;
@@ -489,6 +506,8 @@ function labRender() {
         labRender();
       })
   );
+  const fb = $("#labFull");
+  if (fb) fb.onclick = () => labFullSet(!labFull);
   const cog = $("#labCog");
   if (cog)
     cog.onclick = () => {
