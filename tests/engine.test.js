@@ -155,12 +155,12 @@ test("rules 2026-12-05c: a second close further past the BOC than the first is p
   assert.equal(o[8].phase, 3);
 });
 
-test("rules 2026-12-05d: a week in phase 2/3 that makes a new LL / HH is phase 4", () => {
+test("rules 2026-12-05e: a week in phase 2/3 that closes beyond the LL / HH is phase 4; a wick is not enough", () => {
   const base = CASE.slice(0, 6).map(b => [b.o, b.h, b.l, b.c]); // bearish cycle in phase 2, LL wick 100, BOC 102
-  // small candle that wicks below the LL 100 but closes back above the BOC: 3 > 4
-  const o = E.run(bars([...base, [104, 104.5, 99.5, 102.5]]));
+  // small candle that closes below the LL 100: 3 > 4
+  const o = E.run(bars([...base, [101, 101.5, 99.5, 99.8]]));
   assert.deepEqual(o[6].changes, [3, 4]);
   assert.equal(o[6].phase, 4);
-  // same candle without a new low (wick to 100.5): stays phase 3
-  assert.equal(E.run(bars([...base, [104, 104.5, 100.5, 102.5]]))[6].phase, 3);
+  // wick below the LL but closes back above the BOC: stays phase 3
+  assert.equal(E.run(bars([...base, [104, 104.5, 99.5, 102.5]]))[6].phase, 3);
 });
