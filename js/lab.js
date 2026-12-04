@@ -188,7 +188,8 @@ function labChart(bars, out, i0, n) {
       on = false;
     O.forEach((o, i) => {
       const v = o[k];
-      if (Number.isNaN(v)) return (on = false);
+      // the BOC of a provisional leg still follows the close: not drawn until the swing confirms (like the indicator)
+      if (Number.isNaN(v) || (k === "boc" && o.prov)) return (on = false);
       s += `${on ? "L" : "M"}${(x(i) - dx / 2).toFixed(1)},${y(v).toFixed(1)}H${(x(i) + dx / 2).toFixed(1)}`;
       on = true;
     });
