@@ -4,7 +4,7 @@
    Bars: {t (ms), o, h, l, c}. Pine's na is NaN here: comparisons with NaN are false, as in Pine.
    Keep this file in step with the Pine file: same names, same order, one block per Pine block. */
 const PhaseEngine = (() => {
-  const RULES = "2026-12-05c"; // rules version of the Pine file this port matches
+  const RULES = "2026-12-05d"; // rules version of the Pine file this port matches
   const NA = NaN,
     na = x => x !== x,
     nz = (x, y) => (x !== x ? y : x);
@@ -276,7 +276,10 @@ const PhaseEngine = (() => {
         if (na(s.bocFirst)) s.bocFirst = close;
         else push = d === 1 ? close > s.bocFirst : close < s.bocFirst;
       }
-      if (closed && (((impBrk || push) && (s.phase === 2 || s.phase === 3)) || (brkExt && s.phase === 1))) {
+      // a week that makes a new LL (bearish) / HH (bullish) beyond the last swing wick cannot stay phase 2 or 3:
+      // it touched the BOC on the way (3) and continues into phase 4 (rules 2026-12-05d)
+      const newExt = d === 1 ? high > s.ext : low < s.ext;
+      if (closed && (((impBrk || push || newExt) && (s.phase === 2 || s.phase === 3)) || (brkExt && s.phase === 1))) {
         s.phase = 4;
         changes.push(4);
         if (phase0 === 2 && hitBoc) dot3 = true;
