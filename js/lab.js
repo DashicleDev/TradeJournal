@@ -199,14 +199,15 @@ function labChart(bars, out, i0, n) {
     ind.line !== "line"
       ? ""
       : O.map((o, i) => (i && o.phase ? `<line x1="${x(i - 1)}" y1="${y(B[i - 1].c)}" x2="${x(i)}" y2="${y(B[i].c)}" stroke="${LAB_PH[o.phase]}" stroke-width="2"/>` : "")).join("");
+  // level lines: horizontal pieces only, a new value starts a new piece (no vertical joins)
   const step = k => {
     let s = "",
-      on = false;
+      last = NaN;
     O.forEach((o, i) => {
       const v = typeof k === "function" ? k(o, i) : o[k];
-      if (Number.isNaN(v)) return (on = false);
-      s += `${on ? "L" : "M"}${(x(i) - dx / 2).toFixed(1)},${y(v).toFixed(1)}H${(x(i) + dx / 2).toFixed(1)}`;
-      on = true;
+      if (Number.isNaN(v)) return (last = NaN);
+      s += `${v === last ? "" : `M${(x(i) - dx / 2).toFixed(1)},${y(v).toFixed(1)}`}H${(x(i) + dx / 2).toFixed(1)}`;
+      last = v;
     });
     return s;
   };
@@ -280,8 +281,8 @@ function labChart(bars, out, i0, n) {
   <defs><clipPath id="labClip"><rect x="0" y="${T}" width="${W - R}" height="${H - T - Bm}"/></clipPath></defs>
   <g clip-path="url(#labClip)">${bg}${candles}
   ${ind.levels ? `<path d="${step("lvl")}" fill="none" stroke="#4a63ff" stroke-opacity=".55" stroke-width="1.5"/>
-  <path d="${bocP}" fill="none" stroke="#8e44ad" stroke-opacity=".8" stroke-width="2"/>` : ""}
-  ${ind.fc ? `<path d="${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcA) : NaN))}${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcB) : NaN))}" fill="none" stroke="#089981" stroke-opacity=".7" stroke-width="1.5" stroke-dasharray="5 4"/>` : ""}
+  <path d="${bocP}" fill="none" stroke="#000" stroke-width="2"/>` : ""}
+  ${ind.fc ? `<path d="${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcA) : NaN))}${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcB) : NaN))}" fill="none" stroke="#4a63ff" stroke-opacity=".55" stroke-width="1.5" stroke-dasharray="5 4"/>` : ""}
   ${ms ? `<path d="${ms}" fill="none" stroke="${esc(ind.msColor)}" stroke-width="2" stroke-linejoin="round"/>` : ""}
   ${pline}${dots}${tags}${swl}</g>
   <line id="labCross" x1="-10" x2="-10" y1="${T}" y2="${H - Bm}" stroke="var(--muted)" stroke-dasharray="3 3" pointer-events="none"/>
@@ -519,7 +520,7 @@ function labView() {
       <div id="labInfo" class="hint num" style="position:absolute;top:0;left:8px;right:72px;margin:0;font-size:12px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;background:var(--paper);opacity:.92;padding:2px 6px;border-radius:6px">Scroll to zoom · drag to move · double-click to reset · click a week to copy its details</div>
       <div id="labChartBox" style="touch-action:none;cursor:crosshair;user-select:none">${labChartNow()}</div>
     </div>
-    <p class="hint" ${labFull ? "hidden" : ""}>Dots: phase at the weekly close (${[1, 2, 3, 4].map(p => `<span style="color:${LAB_PH[p]}">●</span> ${p}`).join(" ")}). Blue step line: 61.8 level, purple: BOC, green: fib completions, small yellow dot: BOC touched on the way to phase 4.</p></div>
+    <p class="hint" ${labFull ? "hidden" : ""}>Dots: phase at the weekly close (${[1, 2, 3, 4].map(p => `<span style="color:${LAB_PH[p]}">●</span> ${p}`).join(" ")}). Blue line: 61.8 level, black: BOC, blue dashed: fib completions, small yellow dot: BOC touched on the way to phase 4.</p></div>
   <div class="panel"><span class="eyebrow">Phase changes · ${closedN} closed weeks</span>
     <div class="tbl"><table><thead><tr><th style="text-align:left">From \\ to</th><th class="r">1</th><th class="r">2</th><th class="r">3</th><th class="r">4</th><th class="r">Total</th></tr></thead><tbody>${[1, 2, 3, 4].map(row).join("")}</tbody></table></div>
     <p class="hint">Every change counts, also several inside one week (2 → 3 → 4). Percentages are of all changes out of that phase. A new swing that restarts phase 1 while already in phase 1 is not a change.</p></div>`;
