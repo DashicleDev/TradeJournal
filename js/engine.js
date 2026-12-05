@@ -4,7 +4,7 @@
    Bars: {t (ms), o, h, l, c}. Pine's na is NaN here: comparisons with NaN are false, as in Pine.
    Keep this file in step with the Pine file: same names, same order, one block per Pine block. */
 const PhaseEngine = (() => {
-  const RULES = "2026-12-05g"; // rules version of the Pine file this port matches
+  const RULES = "2026-12-05h"; // rules version of the Pine file this port matches
   const NA = NaN,
     na = x => x !== x,
     nz = (x, y) => (x !== x ? y : x);
@@ -114,7 +114,8 @@ const PhaseEngine = (() => {
           s.lastHL = s.runLow;
           baseNew = s.runLowBodyLow;
           brkNew = s.runLow;
-        } else baseNew = !na(s.swLowBody) && s.swLowBody < s.candHH ? s.swLowBody : s.lastLLBodyLow;
+        } else if (s.lastSwing === -1 && !na(s.lastLLBodyLow)) baseNew = s.lastLLBodyLow; // BOS: fib from the HH wick to the LL body (rules 2026-12-05h)
+        else baseNew = !na(s.swLowBody) && s.swLowBody < s.candHH ? s.swLowBody : s.lastLLBodyLow;
         s.bos = s.lastSwing === -1 && s.trend === -1;
         s.hhStreak = s.lastSwing === 1 ? s.hhStreak + 1 : 1;
         s.llStreak = 0;
@@ -152,7 +153,8 @@ const PhaseEngine = (() => {
           s.lastLH = s.runHigh;
           baseNew = s.runHighBodyTop;
           brkNew = s.runHigh;
-        } else baseNew = !na(s.swHighBody) && s.swHighBody > s.candLL ? s.swHighBody : s.lastHHBodyTop;
+        } else if (s.lastSwing === 1 && !na(s.lastHHBodyTop)) baseNew = s.lastHHBodyTop; // BOS: fib from the LL wick to the HH body (rules 2026-12-05h)
+        else baseNew = !na(s.swHighBody) && s.swHighBody > s.candLL ? s.swHighBody : s.lastHHBodyTop;
         s.bos = s.lastSwing === 1 && s.trend === 1;
         s.llStreak = s.lastSwing === -1 ? s.llStreak + 1 : 1;
         s.hhStreak = 0;
@@ -185,7 +187,8 @@ const PhaseEngine = (() => {
     let provNew = false;
     if (newSwing !== 0) s.prov = s.brkP4 = false;
     else if (closed && !s.prov && s.refDir !== 0 && !na(s.brkLvl) && !na(s.ext) && (s.refDir === 1 ? close < s.brkLvl : close > s.brkLvl)) {
-      const pb = s.refDir === 1 ? s.swHighBody : s.swLowBody;
+      // the break's fib runs from the new extreme to the body of the swing it breaks away from (rules 2026-12-05h)
+      const pb = s.refDir === 1 ? s.lastHHBodyTop : s.lastLLBodyLow;
       if (!na(pb) && (s.refDir === 1 ? pb > low : pb < high)) {
         const od = s.refDir,
           ph0 = s.phase,

@@ -179,3 +179,21 @@ test("rules 2026-12-05f: phase 4 ends at the first against-colour candle, also w
   assert.equal(o.at(-1).ext, 100, "no close beyond the last swing: the fib stays");
   // before: phase 4 only ended after a new extreme beyond the LL wick
 });
+
+test("rules 2026-12-05h: a BOS pulls the fib from the new extreme wick to the body of the swing it breaks", () => {
+  let flips = 0;
+  for (const seed of [3, 7, 11, 21, 42]) {
+    const B = walk(500, seed),
+      o = E.run(B);
+    let lastHHBody = NaN,
+      lastLLBody = NaN,
+      prevSwing = 0;
+    o.forEach(x => {
+      if (x.swing === 1 && prevSwing === -1 && !Number.isNaN(lastLLBody)) (flips++, assert.equal(x.base, lastLLBody));
+      if (x.swing === -1 && prevSwing === 1 && !Number.isNaN(lastHHBody)) (flips++, assert.equal(x.base, lastHHBody));
+      if (x.swing === 1) (lastHHBody = x.boc, (prevSwing = 1));
+      if (x.swing === -1) (lastLLBody = x.boc, (prevSwing = -1));
+    });
+  }
+  assert.ok(flips > 10);
+});
