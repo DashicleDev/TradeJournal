@@ -518,7 +518,7 @@ function labRender() {
     .join("")}</div>
   ${strat ? labStratView(signed) : `<div class="panel"><span class="eyebrow">Lab</span><h2>Weekly phases from price history</h2>
     <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
-      <input id="labPair" list="labPairs" value="${esc(labSel.pair)}" maxlength="12" style="width:120px;text-transform:uppercase" aria-label="Pair"><datalist id="labPairs">${pairs.map(p => `<option value="${p}">`).join("")}</datalist>
+      <select id="labPair" aria-label="Pair" ${labBusy || !signed ? "disabled" : ""}>${[...new Set([...pairs, labSel.pair])].map(p => `<option ${p === labSel.pair ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
       <button type="button" class="btn" id="labGo" ${labBusy || !signed ? "disabled" : ""}>${labRes && labRes.pair === labSel.pair ? "Refresh" : "Load"}</button>
       <span class="hint" id="labBusy" style="margin:0">${esc(labBusy)}</span>
     </div>
@@ -535,16 +535,20 @@ function labRender() {
   );
   if (strat) return labStratBind();
   const inp = $("#labPair");
-  inp.onchange = () => {
-    labSel.pair = inp.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
-    localStorage.setItem("tj-lab", JSON.stringify(labSel));
-    labRender();
-  };
-  inp.onkeydown = e => {
-    if (e.key === "Enter") {
-      inp.onchange();
-      labLoad();
+  // picking a pair loads it at once; the chart keeps the same dates
+  inp.onchange = async () => {
+    const t = labRes && labRes.test && labWin ? labRes.test.bars[Math.max(0, Math.min(labRes.test.bars.length - 1, Math.round(labWin.i0)))].t : null,
+      n = labWin && labWin.n;
+    labSel.pair = inp.value;
+    labSave();
+    await labLoad();
+    if (t != null && labRes && labRes.pair === labSel.pair && labRes.test) {
+      let i = labRes.test.bars.findIndex(b => b.t >= t);
+      labWin = { i0: i < 0 ? labRes.test.bars.length - 1 : i, n };
+      labRender();
     }
+    const el = $("#labPair");
+    if (el) el.focus();
   };
   $("#labGo").onclick = labLoad;
   const run = () => {
