@@ -167,13 +167,14 @@ const labDate = t => new Date(t).toISOString().slice(0, 10);
 
 // window of the chart (first bar, number of bars), changed by zoom / pan; null = the span preset
 let labWin = null;
-const LAB_CH = { W: 1000, H: 340, L: 8, R: 64, T: 10, Bm: 22 };
+const LAB_CH = { W: 1000, H: 340, L: 8, R: 64, T: 10, Bm: 22, k: 1 };
 // i0 may be negative or run past the last bar (panned beyond the data): those slots stay empty
 function labChart(bars, out, i0, n) {
   const s0 = Math.max(0, Math.ceil(i0 - 0.5)),
     B = bars.slice(s0, Math.max(s0, Math.floor(i0 + n + 0.5))),
     O = out.slice(s0, s0 + B.length),
     off = s0 - i0;
+  const px = n => (n * (LAB_CH.k || 1)).toFixed(1); // screen pixels -> chart units
   const { W, H, L, R, T, Bm } = LAB_CH,
     ind0 = labInd(),
     fcOn = labFcOn(out),
@@ -203,22 +204,24 @@ function labChart(bars, out, i0, n) {
   // tag: small text above the start of every piece (fib levels)
   // sizes in screen pixels: the chart is stretched to its box, so 1 px = W / box width chart units
   let lvTags = "";
-  const boxW = labFull ? innerWidth - 40 : document.getElementById("labChartBox")?.clientWidth || (document.getElementById("view-lab")?.clientWidth || W) - 36,
-    pxu = W / Math.max(200, boxW);
-  const lvTag = (px, v, tag) => tag && (lvTags += `<text x="${(px + 2 * pxu).toFixed(1)}" y="${(y(v) - 2 * pxu).toFixed(1)}" style="font-size:${(10 * pxu).toFixed(1)}px" fill="#1f3fb8">${tag}</text>`);
+  const pxu = LAB_CH.k || 1;
+  // at the right end of the piece, just above the line, in the line's colour
+  const lvTag = (px, v, tag) => tag && (lvTags += `<text x="${(px - 2 * pxu).toFixed(1)}" y="${(y(v) - 2 * pxu).toFixed(1)}" text-anchor="end" style="font-size:${(10 * pxu).toFixed(1)}px" fill="#1f3fb8">${tag}</text>`);
   const step = (k, tag) => {
     let s = "",
-      last = NaN;
+      last = NaN,
+      endX = 0;
+    const close = () => !Number.isNaN(last) && lvTag(Math.min(endX, W - R), last, tag);
     O.forEach((o, i) => {
       const v = typeof k === "function" ? k(o, i) : o[k];
+      if (v !== last) close();
       if (Number.isNaN(v)) return (last = NaN);
-      if (v !== last) {
-        s += `M${(x(i) - dx / 2).toFixed(1)},${y(v).toFixed(1)}`;
-        lvTag(x(i) - dx / 2, v, tag);
-      }
-      s += `H${(x(i) + dx / 2).toFixed(1)}`;
+      if (v !== last) s += `M${(x(i) - dx / 2).toFixed(1)},${y(v).toFixed(1)}`;
+      endX = x(i) + dx / 2;
+      s += `H${endX.toFixed(1)}`;
       last = v;
     });
+    close();
     return s;
   };
   const candles = B.map((b, i) => {
@@ -240,8 +243,8 @@ function labChart(bars, out, i0, n) {
           const prev = i + s0 > 0 ? out[i + s0 - 1].phase : 0;
           if (!o.phase || o.phase === prev) return "";
           const above = o.phase === 2 ? o.dir === -1 : o.dir !== -1,
-            yy = above ? y(B[i].h) - 12 : y(B[i].l) + 12;
-          return `<g><rect x="${x(i) - 10}" y="${yy - 7}" width="20" height="14" rx="3" fill="${LAB_PH[o.phase]}"/><text x="${x(i)}" y="${yy + 4}" text-anchor="middle" font-size="10" fill="#fff">P${o.phase}</text></g>`;
+            yy = above ? y(B[i].h) - px(12) : y(B[i].l) + +px(12);
+          return `<g><rect x="${x(i) - px(10)}" y="${yy - px(7)}" width="${px(20)}" height="${px(14)}" rx="${px(3)}" fill="${LAB_PH[o.phase]}"/><text x="${x(i)}" y="${yy + +px(4)}" text-anchor="middle" style="font-size:${px(10)}px" fill="#fff">P${o.phase}</text></g>`;
         }).join("");
   // market structure line through the confirmed swings (HH / LL, with the HL / LH between two of the same)
   let ms = "",
@@ -257,8 +260,8 @@ function labChart(bars, out, i0, n) {
       if (ind.swings) {
         const up = g.to[1] > pts[pts.length - 2][1],
           tag = (gi, v, t, above, col) => {
-            const yy = above ? y(v) - 11 : y(v) + 11;
-            return `<g><rect x="${X(gi) - 11}" y="${yy - 7}" width="22" height="14" rx="3" fill="${col}"/><text x="${X(gi)}" y="${yy + 4}" text-anchor="middle" font-size="9.5" fill="#fff">${t}</text></g>`;
+            const yy = above ? y(v) - px(11) : y(v) + +px(11);
+            return `<g><rect x="${X(gi) - px(11)}" y="${yy - px(7)}" width="${px(22)}" height="${px(14)}" rx="${px(3)}" fill="${col}"/><text x="${X(gi)}" y="${yy + +px(4)}" text-anchor="middle" style="font-size:${px(9.5)}px" fill="#fff">${t}</text></g>`;
           };
         swl += tag(g.to[0], g.to[1], up ? "HH" : "LL", up, up ? "#2962ff" : "#f23645");
         if (g.mid) swl += tag(g.mid[0], g.mid[1], up ? "HL" : "LH", !up, up ? "rgba(242,54,69,.45)" : "rgba(41,98,255,.45)");
@@ -275,7 +278,7 @@ function labChart(bars, out, i0, n) {
     const end = gi => {
       if (cur && gi > s0 - 2 && cur.a < s0 + B.length + 1) {
         d += `M${X(cur.a)},${y(cur.v).toFixed(1)}H${X(gi)}`;
-        lvTag(Math.max(L, +X(cur.a)), cur.v, tag);
+        lvTag(Math.min(W - R, +X(gi)), cur.v, tag);
       }
       cur = null;
     };
@@ -294,8 +297,8 @@ function labChart(bars, out, i0, n) {
   const years = B.map((b, i) => [i, new Date(b.t).getUTCFullYear()]).filter(([i, yr], k, a) => k && yr !== a[k - 1][1]);
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Weekly candles of ${esc(labRes.pair)} with the phase of each week" style="display:block;background:#9c9c9c;border-radius:6px;--line:rgba(0,0,0,.14);--muted:#2b2b2b">
   <style>#labChartBox line,#labChartBox path,#labChartBox rect,#labChartBox circle{vector-effect:non-scaling-stroke}</style>
-  ${yt.map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${W - R + 6}" y="${y(v) + 4}" font-size="11" fill="var(--muted)">${labFmt(v, d)}</text>`).join("")}
-  ${years.map(([i, yr]) => `<line x1="${x(i) - dx / 2}" x2="${x(i) - dx / 2}" y1="${T}" y2="${H - Bm}" stroke="var(--line)" stroke-dasharray="2 3"/><text x="${x(i) - dx / 2 + 3}" y="${H - 6}" font-size="11" fill="var(--muted)">${yr}</text>`).join("")}
+  ${yt.map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${W - R + +px(6)}" y="${y(v) + +px(4)}" style="font-size:${px(11)}px" fill="var(--muted)">${labFmt(v, d)}</text>`).join("")}
+  ${years.map(([i, yr]) => `<line x1="${x(i) - dx / 2}" x2="${x(i) - dx / 2}" y1="${T}" y2="${H - Bm}" stroke="var(--line)" stroke-dasharray="2 3"/><text x="${x(i) - dx / 2 + +px(3)}" y="${H - px(6)}" style="font-size:${px(11)}px" fill="var(--muted)">${yr}</text>`).join("")}
   <defs><clipPath id="labClip"><rect x="0" y="${T}" width="${W - R}" height="${H - T - Bm}"/></clipPath></defs>
   <g clip-path="url(#labClip)">${bg}${candles}
   ${ind.levels ? `<path d="${step(o => (o.prov ? NaN : o.lvl), "61.8")}${b100P}" fill="none" stroke="#1f3fb8" stroke-width="1"/>
@@ -304,7 +307,7 @@ function labChart(bars, out, i0, n) {
   ${ms ? `<path d="${ms}" fill="none" stroke="${esc(ind.msColor)}" stroke-width="2" stroke-linejoin="round"/>` : ""}
   ${lvTags}${pline}${dots}${tags}${swl}</g>
   <line id="labCross" x1="-10" x2="-10" y1="${T}" y2="${H - Bm}" stroke="var(--muted)" stroke-dasharray="3 3" pointer-events="none"/>
-  <g id="labCrossY" visibility="hidden" pointer-events="none"><line x1="${L}" x2="${W - R}" y1="0" y2="0" stroke="var(--muted)" stroke-dasharray="3 3"/><rect x="${W - R + 1}" y="-9" width="${R - 2}" height="18" rx="3" fill="#d1d4dc"/><text x="${W - R + 6}" y="4" font-size="11" fill="#131722"></text></g></svg>`;
+  <g id="labCrossY" visibility="hidden" pointer-events="none"><line x1="${L}" x2="${W - R}" y1="0" y2="0" stroke="var(--muted)" stroke-dasharray="3 3"/><rect x="${W - R + 1}" y="${-px(9)}" width="${R - 2}" height="${px(18)}" rx="${px(3)}" fill="#d1d4dc"/><text x="${W - R + +px(6)}" y="${px(4)}" style="font-size:${px(11)}px" fill="#131722"></text></g></svg>`;
 }
 const digitsOf = B => (B.some(b => b.c > 20) ? 3 : 5);
 
@@ -326,6 +329,13 @@ window.addEventListener("resize", () => {
 
 function labChartNow() {
   LAB_CH.H = labFull ? Math.max(340, Math.round((LAB_CH.W * (innerHeight - 90)) / Math.max(300, innerWidth - 40))) : 340;
+  // the chart is stretched to its box: k = chart units per screen pixel, so text, tags and margins keep their
+  // screen size (price column 60 px, years row 20 px) at any width
+  const boxW = labFull ? innerWidth - 40 : document.getElementById("labChartBox")?.clientWidth || (document.getElementById("view-lab")?.clientWidth || LAB_CH.W) - 36;
+  LAB_CH.k = LAB_CH.W / Math.max(200, boxW);
+  LAB_CH.R = Math.round(60 * LAB_CH.k);
+  LAB_CH.Bm = Math.round(20 * LAB_CH.k);
+  LAB_CH.T = Math.round(10 * LAB_CH.k);
   const t = labRes.test,
     len = t.bars.length;
   if (!labWin) {
