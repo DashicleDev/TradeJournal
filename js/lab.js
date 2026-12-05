@@ -1,5 +1,6 @@
 /* Lab tab: weekly phases from price history, phase statistics and strategy tests (feat "lab").
-   Candles come from the user's cTrader link (ctrader function, action "bars") and are cached in IndexedDB. */
+   Candles come from the Lab's shared data account (ctrader function, action "bars"; never a user's own, possibly prop-firm,
+   cTrader link) and are kept in IndexedDB too. */
 const LAB_FROM = { W1: Date.parse("2012-01-01"), H1: Date.parse("2020-04-01") }; // broker history starts (see HANDOFF)
 const LAB_PH = ["#9aa0b4", "#4a63ff", "#5aad5a", "#f5c242", "#e5484d"]; // phase 0-4, same colours as the Pine indicator
 // the indicator's settings (same names and defaults as weekly_phase_detector.pine): keep the two in step
@@ -29,6 +30,8 @@ const labPhCol = () => {
 };
 const LAB_PHN = ["Unclear", "1 · Corrective", "2 · Impulsive", "3 · Pause / reversal", "4 · Extensive"];
 const LAB_MAJORS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF", "USDCAD", "AUDUSD", "NZDUSD", "EURJPY", "GBPJPY", "EURGBP", "XAUUSD"];
+// pairs the Lab offers: the majors plus every pair in the journal
+const labPairList = () => [...new Set([...trades().map(t => (t.pair || "").toUpperCase()).filter(p => /^[A-Z]{6}$/.test(p)), ...LAB_MAJORS])].sort();
 let labSel = (() => {
   try {
     return { pair: "EURUSD", span: 104, from: "2012-01-01", to: "", ...JSON.parse(localStorage.getItem("tj-lab") || "{}") };
@@ -40,13 +43,18 @@ let labRes = null, // { pair, bars (all loaded weeks), open, test: { from, to, b
   labBusy = "",
   labErr = "";
 
-/* ---------- candle cache (IndexedDB: key "PAIR|PERIOD" -> rows [t, o, h, l, c, v]) ---------- */
+/* ---------- candle cache (IndexedDB: key "s|PAIR|PERIOD" -> rows [t, o, h, l, c, v]; "bt|id" -> a test run) ---------- */
 let labDbP = null;
 const labDb = () =>
   (labDbP ||= new Promise((res, rej) => {
     const r = indexedDB.open("tj-lab", 1);
     r.onupgradeneeded = () => r.result.createObjectStore("bars");
-    r.onsuccess = () => res(r.result);
+    r.onsuccess = () => {
+      res(r.result);
+      // candles stored before the shared cache (keys "PAIR|PERIOD", from a prop-firm account) are dropped: the shared ones replace them
+      const s = r.result.transaction("bars", "readwrite").objectStore("bars");
+      s.getAllKeys().onsuccess = e => e.target.result.filter(k => !/^(s|bt)\|/.test(k)).forEach(k => s.delete(k));
+    };
     r.onerror = () => rej(r.error);
   }));
 const labIdb = async (mode, fn) => {
@@ -72,24 +80,57 @@ async function labCall(body) {
   return data;
 }
 
-// cached rows of one pair and period, topped up to now (the last cached bar is fetched again: it may have been open)
-async function labBars(pair, period, onStep) {
-  const key = pair + "|" + period,
-    old = (await labGet(key)) || [];
-  const a0 = old.length ? old[old.length - 1][0] : LAB_FROM[period],
-    to = Date.now();
-  let a = a0,
-    got = [];
-  while (a < to - 60e3) {
+// rows of one pair and period from t = from on, out of the Lab's shared candle cache (ctrader function, action "bars"):
+// a first download of a pair takes several calls (the server fetches it from cTrader in pieces), later ones only the new candles
+async function labFetch(pair, period, from, onStep, onRows) {
+  const to = Date.now(),
+    m = new Map(),
+    f0 = LAB_FROM[period] || from;
+  for (let a = from, k = 0; k < 500; k++) {
     const d = await labCall({ symbol: pair, period, from: a, to });
-    got = got.concat(d.rows);
-    if (!(d.next > a)) break;
-    a = d.next;
-    if (onStep) onStep((a - a0) / (to - a0 || 1));
+    for (const r of d.rows) m.set(r[0], r); // a later copy of a candle (it was still open) replaces the earlier one
+    if (d.rows.length) a = d.rows[d.rows.length - 1][0];
+    if (onStep && d.upto) onStep(Math.min(1, (d.upto - f0) / (to - f0 || 1))); // of the whole history, so a resumed download does not start at 0
+    if (onRows) await onRows(m);
+    if (!d.more) break;
+    if (d.limited) throw new Error("the Lab's data limit for today is reached (it protects the data account): the rest of the candles come tomorrow");
   }
-  const rows = old.filter(r => r[0] < a0);
-  for (const r of got.sort((x, y) => x[0] - y[0])) if (!rows.length || r[0] > rows[rows.length - 1][0]) rows.push(r);
+  return [...m.values()].sort((x, y) => x[0] - y[0]);
+}
+
+// the last 4H close before t: every 4 hours from 17:00 New York, none over the weekend (same rule as the ctrader function)
+function labLast4h(t) {
+  const H = 36e5,
+    D = 864e5;
+  t -= 60e3; // a minute's grace for the broker to finish the candle
+  const s = t + Backtest.nyOffset(t) + 7 * H,
+    day = Math.floor(s / D),
+    wd = (day + 4) % 7; // 0 = Sunday; here Saturday and Sunday are the closed weekend
+  let sc = wd === 6 || wd === 0 ? (day - (wd === 6 ? 0 : 1)) * D : Math.floor(s / (4 * H)) * 4 * H;
+  if (sc === day * D && wd === 1) sc -= 2 * D; // Sunday 17:00 opens the week, it closes nothing
+  return t - (s - sc);
+}
+
+// cached rows of one pair and period (IndexedDB), topped up from the shared cache (the last stored bar again: it may have been open);
+// nothing is asked for while the stored rows were fetched after the last 4H close: no new candle can exist yet
+async function labBars(pair, period, onStep) {
+  const key = "s|" + pair + "|" + period,
+    old = (await labGet(key)) || [];
+  if (old.length && ((await labGet(key + "|at")) || 0) >= labLast4h(Date.now())) return old;
+  const at = Date.now();
+  const a0 = old.length ? old[old.length - 1][0] : LAB_FROM[period],
+    keep = old.filter(r => r[0] < a0),
+    join = m => keep.concat([...m.values()].sort((x, y) => x[0] - y[0]));
+  let saved = Date.now();
+  const got = await labFetch(pair, period, a0, onStep, async m => {
+    if (Date.now() - saved > 3000) {
+      await labPut(key, join(m)); // a refresh or close keeps what came in so far
+      saved = Date.now();
+    }
+  });
+  const rows = keep.concat(got);
   await labPut(key, rows);
+  await labPut(key + "|at", at);
   return rows;
 }
 
@@ -101,7 +142,7 @@ async function labWeekly(pair, onStep) {
   let open = false;
   if (last) {
     const from = last.t + 6.5 * 864e5; // DST moves the weekly open by an hour
-    const h = from < Date.now() ? (await labCall({ symbol: pair, period: "H1", from, to: Date.now() })).rows : [];
+    const h = from < Date.now() ? await labFetch(pair, "H1", from) : [];
     if (h.length) {
       bars.push({ t: last.t + 7 * 864e5, o: h[0][1], h: Math.max(...h.map(r => r[2])), l: Math.min(...h.map(r => r[3])), c: h[h.length - 1][4] });
       open = true;
@@ -647,10 +688,71 @@ function labView() {
     <p class="hint">Every change counts, also several inside one week (2 → 3 → 4). Percentages are of all changes out of that phase. A new swing that restarts phase 1 while already in phase 1 is not a change.</p></div>`;
 }
 
+/* ---------- the Lab's data account: one cTrader login, linked by an admin, fetches the candles for everyone ---------- */
+let labData = null, // { linked, label, broker, is_live, today, cap, admin } from the ctrader function
+  labDataP = null;
+async function labDataLoad() {
+  try {
+    const { data, error } = await SB.functions.invoke("ctrader", { body: { action: "data_status" } });
+    if (!error && data && !data.error) labData = data;
+  } catch {}
+  labDataShow();
+}
+function labDataShow() {
+  const el = $("#labData"),
+    d = labData;
+  if (!el || !d) return;
+  el.innerHTML =
+    (d.linked ? `Candles: ${esc(d.label)}${d.is_live ? "" : " demo"} · ${d.today} of ${d.cap} requests today` : "No data account linked yet") +
+    (d.admin ? ` <button type="button" class="linkbtn" data-lcdata>${d.linked ? "Link another" : "Link data account"}</button>` : "");
+}
+async function labDataLink() {
+  if (!confirm("Sign in at cTrader with the separate cTrader ID that only has the demo account. If cTrader signs you in with your own cTrader ID, sign out there first: an ID with prop-firm accounts is refused.")) return;
+  try {
+    const { data, error } = await SB.functions.invoke("ctrader", { body: { action: "data_start", redirect_uri: acCtBack() } });
+    if (error || (data && data.error)) throw new Error((data && data.error) || error.message);
+    sessionStorage.setItem("tj-ctlink", "data");
+    location.href = data.url;
+  } catch (e) {
+    toast("Could not start cTrader sign-in: " + e.message);
+  }
+}
+document.addEventListener("click", e => e.target.closest && e.target.closest("[data-lcdata]") && labDataLink());
+// back from cTrader with ?code= after "Link data account"
+(async () => {
+  const code = new URLSearchParams(location.search).get("code");
+  let mine = false;
+  try {
+    mine = sessionStorage.getItem("tj-ctlink") === "data";
+    if (mine) sessionStorage.removeItem("tj-ctlink");
+  } catch {}
+  if (!code || !mine || typeof SB === "undefined" || !SB) return;
+  history.replaceState(null, "", acCtBack()); // the code works once; keep it out of the address bar
+  try {
+    let m;
+    const { data, error } = await SB.functions.invoke("ctrader", { body: { action: "data_exchange", code, redirect_uri: acCtBack() } });
+    if (error) {
+      m = error.message;
+      try {
+        m = (await error.context.json()).error || m;
+      } catch {}
+    }
+    if (m || (data && data.error)) throw new Error(m || data.error);
+    toast(`Lab data account linked: ${data.label}`);
+  } catch (e) {
+    toast("Data account not linked: " + e.message);
+  }
+  labData = null;
+  labDataP = null;
+  labSel.view = "phases";
+  labSave();
+  if (typeof show === "function") show("lab");
+})();
+
 function labRender() {
   labPhCol();
   const v = $("#view-lab");
-  const pairs = [...new Set([...trades().map(t => (t.pair || "").toUpperCase()).filter(p => /^[A-Z]{6}$/.test(p)), ...LAB_MAJORS])].sort();
+  const pairs = labPairList();
   const signed = typeof SB !== "undefined" && SB;
   const strat = labSel.view === "strat";
   v.innerHTML = `<div class="row" style="gap:6px;margin-bottom:12px">${[
@@ -658,7 +760,7 @@ function labRender() {
     ["strat", "Strategies"],
   ]
     .map(([k, l]) => `<button type="button" class="btn small ${(labSel.view || "phases") === k ? "" : "ghost"}" data-labview="${k}">${l}</button>`)
-    .join("")}</div>
+    .join("")}<span class="hint" id="labData" style="margin:0 0 0 auto;align-self:center"></span></div>
   ${strat ? labStratView(signed) : `<div class="panel"><span class="eyebrow">Lab</span><h2>Weekly phases from price history</h2>
     <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
       <select id="labPair" aria-label="Pair" ${labBusy || !signed ? "disabled" : ""}>${[...new Set([...pairs, labSel.pair])].map(p => `<option ${p === labSel.pair ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
@@ -666,7 +768,7 @@ function labRender() {
       <span class="hint" id="labBusy" style="margin:0">${esc(labBusy)}</span>
     </div>
     ${labErr ? `<p class="hint" style="color:#e5484d">${esc(labErr)}</p>` : ""}
-    ${!signed ? `<p class="hint">Sign in to load candles: they come from your linked cTrader account.</p>` : `<p class="hint">Candles come from your linked cTrader account and are kept in this browser, so the next load only fetches what is new.</p>`}</div>
+    ${!signed ? `<p class="hint">Sign in to load candles.</p>` : `<p class="hint">Candles come from the Lab's shared data account, never from your own cTrader accounts, and are kept in this browser, so the next load only fetches what is new.</p>`}</div>
   ${labRes && labRes.pair === labSel.pair ? labView() : ""}`}`;
   v.querySelectorAll("[data-labview]").forEach(
     b =>
@@ -676,6 +778,8 @@ function labRender() {
         labRender();
       })
   );
+  if (signed && !labDataP) labDataP = labDataLoad();
+  labDataShow();
   if (strat) return labStratBind();
   const inp = $("#labPair");
   // picking a pair loads it at once; the chart keeps the same dates
@@ -771,107 +875,211 @@ function labRender() {
 }
 
 /* ---------- strategies: cards (private docs, kind "strategy"), run, results ---------- */
-const LAB_TF = [
-  ["W1", "Weekly"],
-  ["D1", "Daily"],
-  ["H4", "4H"],
-  ["H1", "1H"],
-];
-const LAB_TFN = Object.fromEntries(LAB_TF);
-// plan items per timeframe that have no block yet (names from the grading criteria); MS is the engine's structure
-const LAB_TODO = {
-  W1: ["Weekly range", "Weekly FC", "Fib active", "IC", "Weekly pattern", "High / Low", "Weekly S&D zone", "Proven zone", "Weekly last CC", "Weekly engulfing candle"],
-  D1: ["Daily pattern", "Daily FC", "Daily last CC", "Daily S&D zone"],
-  H4: ["4H channel"],
-  H1: [],
+const LAB_TFN = { W1: "Weekly", D1: "Daily", H4: "4H", H2: "2H", H1: "1H" };
+// The menu shows only what the Lab can recognise today; it grows as the plan's blocks get definitions.
+// Every card is read in this simple shape (fields it does not show are reset to the defaults).
+// indicator values that are strategy choices (lookback, FC levels), saved with the strategy; the phase rules come from ⚙
+const labIndOf = (c = {}) => {
+  const I = labInd(),
+    i = c.ind || {},
+    v = (k, d) => (i[k] != null ? i[k] : d);
+  return { lookback: v("lookback", c.lookback > 0 ? c.lookback : null), fcA: v("fcA", (c.exit && c.exit.fc) || I.fcA), fcB: v("fcB", I.fcB) };
 };
-const LAB_TRIG_TODO = ["BoS", "SoM", "Reversal", "Continuation", "Deceleration", "Engulfing candle"];
-const labNewCard = () => ({
-  name: "New strategy",
-  pairs: ["EURUSD"],
-  from: "2020-06-01",
-  to: "",
-  side: "phase",
-  steps: [{ tf: "W1", phase: [2], structure: "any", trend: "any" }],
-  entry: { tf: "H4", trigger: "swing" },
-  stop: { kind: "structure", buffer: 2, pips: 30 },
-  exit: { r: 2, be: 1 },
-});
-let labCard = null, // the card being edited (a copy)
+const labSimple = (c = {}) => {
+  const X = c.exit || {},
+    S = c.stop || {},
+    base = { name: c.name || "New strategy", pairs: c.pairs && c.pairs.length ? c.pairs : ["EURUSD"], from: c.from || "2020-06-01", to: c.to || "", ind: labIndOf(c) },
+    be = X.be !== undefined ? X.be : 1;
+  if (c.entry && c.entry.trigger === "swing")
+    return { ...base, side: "phase", steps: [{ tf: "W1", phase: (c.steps && c.steps[0] && c.steps[0].phase) || [2], structure: "any", trend: "any" }], entry: { tf: "H4", trigger: "swing" }, stop: { kind: "structure", buffer: S.buffer != null ? S.buffer : 2 }, exit: { r: X.r || 2, be } };
+  // default: the weekly fib model, every part of the trade from the indicator's levels
+  return {
+    ...base,
+    side: "phase",
+    steps: [{ tf: "W1", phase: (c.steps && c.steps[0] && c.steps[0].phase) || [] }],
+    entry: { tf: "W1", trigger: "fib", levels: (c.entry && c.entry.levels) || [61.8, 100] },
+    stop: { kind: ["rr", "level", "pips"].includes(S.kind) ? S.kind : "rr", level: S.level || "100", buffer: S.buffer != null ? S.buffer : 2, pips: S.pips || 30 },
+    exit: { target: X.target || "fc1", rr: X.rr || 3, r: X.r || 3, minR: X.minR > 0 ? X.minR : null, beMode: X.beMode || (X.be === null ? "off" : "r"), be: X.be > 0 ? X.be : 1, beLevel: X.beLevel || "boc" },
+  };
+};
+// level names, with the strategy's own FC values
+const labLvName = (k, ind) => ({ boc: "BOC", 61.8: "61.8", 100: "100", ext: "0 (extreme wick)", fc1: `−${ind.fcA} FC`, fc2: `−${ind.fcB} FC` })[k] || k;
+const labNewCard = () => labSimple();
+let labBtProg = { pair: 0, all: 0, pairName: "", count: "" }, // progress of the running test, 0..1
+  labCard = null, // the card being edited (a copy)
   labCardId = null, // its doc id, null = not saved yet
   labBt = null, // last run: { key, trades, sum, perPair, skipped }
   labBtBusy = "";
 const labStrats = () => docs.filter(d => d.kind === "strategy").sort((a, b) => (a.name || "").localeCompare(b.name || ""));
 const labCardKey = c => JSON.stringify(c);
+// a run is out of date when the strategy or the chart's ⚙ phase rules changed
+const labRunKey = c => labCardKey(c) + JSON.stringify(labEngOpts());
+
+// pairs dropdown: checkboxes grouped by the first currency (styled like the trade form's account picker)
+let labPairsOpen = false;
+let labBeWas = null; // break-even level to restore when it is switched back on
+function labPairsPick(sel) {
+  const all = labPairList(),
+    on = new Set(sel),
+    groups = [...new Set(all.map(p => p.slice(0, 3)))],
+    box = v => `<span class="box for">${v ? "✓" : ""}</span>`,
+    sum = !sel.length ? `<span class="ph">Pick pairs</span>` : sel.length === all.length ? `All ${all.length} pairs` : sel.length <= 6 ? esc(sel.join(", ")) : `${esc(sel.slice(0, 5).join(", "))} +${sel.length - 5}`;
+  return `<div class="lcms" style="position:relative">
+    <button type="button" class="ms-field" id="lcPairsBtn" aria-expanded="${labPairsOpen}" aria-haspopup="listbox"><span style="font-size:14px">${sum}</span><span class="hint" style="margin:0 0 0 auto;padding-right:4px">${sel.length} of ${all.length} · choose</span><span class="caret" style="font-size:16px;color:var(--ink)">▾</span></button>
+    ${labPairsOpen ? `<ul class="ms-list" id="lcPairsList" role="listbox" aria-multiselectable="true" style="max-height:340px;overflow:auto">
+      <li data-lcpk="*" aria-selected="${sel.length === all.length}">${box(sel.length === all.length)}<b>All pairs</b><em>${sel.length} of ${all.length}</em></li>
+      ${groups
+        .map(g => {
+          const ps = all.filter(p => p.startsWith(g)),
+            n = ps.filter(p => on.has(p)).length;
+          return `<li class="ms-grp" data-lcpk="${g}*" style="cursor:pointer" title="Select or clear all ${g} pairs">${g} <em>${n} / ${ps.length}</em></li>${ps.map(p => `<li data-lcpk="${p}" role="option" aria-selected="${on.has(p)}">${box(on.has(p))}${p}</li>`).join("")}`;
+        })
+        .join("")}</ul>` : ""}
+  </div>`;
+}
+// clicks outside the open pairs list close it
+document.addEventListener("click", e => {
+  if (labPairsOpen && e.target.isConnected && !e.target.closest(".lcms")) { // a re-rendered list item is no longer in the page
+    labPairsOpen = false;
+    if (tab === "lab") labRender();
+  }
+});
+
+// a labelled progress bar; labProgSet moves it without re-rendering the page
+const labProgBar = (id, l, v, txt) => `<div style="display:grid;grid-template-columns:72px 1fr 110px;gap:10px;align-items:center">
+  <span class="hint" style="margin:0">${l}</span>
+  <div role="progressbar" aria-label="${l} progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(v * 100)}" style="height:6px;border-radius:99px;background:var(--line);overflow:hidden"><div id="${id}" style="height:100%;width:${(v * 100).toFixed(1)}%;background:var(--accent);transition:width .3s"></div></div>
+  <span class="hint num" id="${id}T" style="margin:0;text-align:right">${esc(txt)} · ${Math.round(v * 100)}%</span></div>`;
+function labProgSet(id, v, txt) {
+  const b = $("#" + id),
+    t = $("#" + id + "T");
+  if (b) {
+    b.style.width = (v * 100).toFixed(1) + "%";
+    b.parentNode.setAttribute("aria-valuenow", Math.round(v * 100));
+  }
+  if (t) t.textContent = `${txt} · ${Math.round(v * 100)}%`;
+}
+
+// last-run summary per strategy for the start screen (read from this browser once)
+let labRuns = null;
+function labRunsLoad() {
+  if (labRuns) return;
+  labRuns = {};
+  Promise.all(labStrats().map(d => labGet("bt|" + d.id).then(b => b && (labRuns[d.id] = { sum: Backtest.summary(b.trades), at: b.at, stale: b.key !== labRunKey(labSimple(d.card)) }))))
+    .then(() => tab === "lab" && labSel.view === "strat" && !labSel.stratOpen && labRender())
+    .catch(() => {});
+}
+const LAB_MODELS = { fib: "Weekly fib: 61.8 / 100 to the FC", swing: "4H swing in the weekly phase" };
+function labStratFront() {
+  labRunsLoad();
+  const left = labRunLeft();
+  const card = d => {
+    const c = labSimple(d.card),
+      r = labRuns[d.id],
+      s = r && r.sum;
+    return `<div class="projwrap"><button type="button" class="proj" data-lcopen="${d.id}">
+      <div class="row spread"><h3>${esc(d.name || "Untitled")}</h3>${r && r.stale ? `<span class="pill warn" title="The strategy or the phase rules changed since its last run">Changed</span>` : ""}</div>
+      <span class="meta">${esc(LAB_MODELS[c.entry.trigger] || "")} · ${c.pairs.length === labPairList().length ? "All pairs" : c.pairs.length <= 3 ? esc(c.pairs.join(", ")) : c.pairs.length + " pairs"} · ${esc(c.from || "…")} → ${esc(c.to || "now")}</span>
+      <span class="nums">${s ? `<span>${s.n} trades</span><span>${fmtP(s.winRate)}</span><span class="${s.avgR > 0 ? "pos" : s.avgR < 0 ? "neg" : ""}">${fmtR(s.avgR)}</span><span class="${s.totalR > 0 ? "pos" : s.totalR < 0 ? "neg" : ""}">${fmtR(s.totalR)}</span><span class="neg" title="Max drawdown">DD ${fmtR(-s.maxDD)}</span>` : `<span>Not run yet</span>`}</span></button></div>`;
+  };
+  return `${left ? labLeftBanner(left) : ""}<section class="desk">
+    <div class="row spread"><h2><span>Lab</span> strategies</h2><button type="button" class="btn" data-lcnew>New strategy</button></div>
+    <p class="hint" style="margin:0">Each strategy is a set of rules tested on candle history. Open one to change its settings, run it on more pairs and go through its trades. Strategies are saved privately with your journal; test results stay in this browser.</p>
+    <div class="projects">${labStrats().map(card).join("")}<button type="button" class="proj new" data-lcnew>+ New strategy</button></div></section>`;
+}
+const labLeftBanner = left => `<div class="panel" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span>The test of <b>${esc(left.card.name)}</b> on ${left.card.pairs.length} pairs stopped before it finished. Candles already downloaded are kept.</span><span class="fhr"><button type="button" class="btn small" id="lcResume">Continue</button><button type="button" class="btn small ghost" id="lcResumeNo">Dismiss</button></span></div>`;
+
+// stop, target and break-even of the fib model, each from the indicator's levels
+function labFibExit(c, f, fd, num, sel) {
+  const S = c.stop,
+    X = c.exit,
+    nm = k => labLvName(k, c.ind);
+  return `${f("Stop", sel("stop.kind", [["rr", "Sized from the target"], ["level", "Beyond a level"], ["pips", "Fixed pips"]], S.kind))}
+      ${S.kind === "rr" ? f("Target is (R)", num("exit.rr", X.rr, 0.5, 0.5)) : S.kind === "level" ? `${f("Stop level", sel("stop.level", ["100"].map(k => [k, nm(k)]), S.level))}${f("Buffer (pips)", num("stop.buffer", S.buffer, 0, 0.5))}` : f("Stop (pips)", num("stop.pips", S.pips, 1, 1))}
+      ${f("Target", sel("exit.target", [...["fc1", "fc2", "ext", "boc"].map(k => [k, nm(k)]), ...(S.kind === "rr" ? [] : [["r", "Fixed R"]])], X.target))}
+      ${X.target === "r" && S.kind !== "rr" ? f("Target (R)", num("exit.r", X.r, 0.1, 0.1)) : ""}
+      ${S.kind !== "rr" ? f("Skip if reward below (R)", num("exit.minR", X.minR, 0, 0.1, "off")) : ""}
+      ${f("Break-even", sel("exit.beMode", [["off", "Off"], ["r", "At R"], ["level", "At a level"]], X.beMode))}
+      ${X.beMode === "r" ? f("Break-even at (R)", num("exit.be", X.be, 0.1, 0.1)) : X.beMode === "level" ? f("Break-even level", sel("exit.beLevel", ["boc", "ext", "fc1"].map(k => [k, nm(k)]), X.beLevel)) : ""}`;
+}
+function labFibSummary(c) {
+  const S = c.stop,
+    X = c.exit,
+    nm = k => labLvName(k, c.ind);
+  const tgt = X.target === "r" ? `${X.r}R` : `the ${nm(X.target)}`,
+    stop = S.kind === "rr" ? `placed so the target is ${X.rr}R` : S.kind === "level" ? `beyond the ${nm(S.level)}${S.buffer ? ` + ${S.buffer} pips` : ""}` : `${S.pips} pips`,
+    be = X.beMode === "r" ? `, break-even at ${X.be}R` : X.beMode === "level" ? `, break-even when price reaches the ${nm(X.beLevel)}` : "";
+  return `Target on ${tgt}; stop ${stop}${be}.`;
+}
+
+// the save button: filled while there is something to save (shown in the form header and next to Run test)
+const labSaveBtn = (saved, dirty, signed) => `<button type="button" class="btn ${dirty ? "primary" : "ghost"}" data-lcsave ${dirty && signed ? "" : "disabled"}>${saved ? (dirty ? "Save changes" : "Saved ✓") : "Save strategy"}</button>`;
 
 function labStratView(signed) {
+  if (!labSel.stratOpen) return labStratFront();
   const list = labStrats();
   if (!labCard) {
     const d = list.find(x => x.id === labSel.strat) || list[0];
-    labCard = d ? JSON.parse(JSON.stringify(d.card)) : labNewCard();
+    labCard = labSimple(d ? JSON.parse(JSON.stringify(d.card)) : {});
     labCardId = d ? d.id : null;
   }
   const c = labCard,
     saved = labCardId && list.find(x => x.id === labCardId),
-    dirty = !saved || labCardKey(saved.card) !== labCardKey(c);
-  const opt = (v, cur, l, dis) => `<option value="${v}" ${String(v) === String(cur) ? "selected" : ""} ${dis ? "disabled" : ""}>${l}</option>`;
-  const steps = c.steps
-    .map(
-      (s, k) => `<div class="panel" style="margin:8px 0 0;padding:12px">
-      <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
-        <b>Step ${k + 1}</b>
-        <select data-lc="steps.${k}.tf" aria-label="Timeframe">${LAB_TF.slice(0, 3).map(([v, l]) => opt(v, s.tf, l)).join("")}</select>
-        <span class="hint" style="margin:0">Phase</span>${[1, 2, 3, 4]
-          .map(p => `<button type="button" class="btn small ${(s.phase || []).includes(p) ? "" : "ghost"}" data-lcph="${k}:${p}" style="${(s.phase || []).includes(p) ? `background:${LAB_PH[p]};border-color:${LAB_PH[p]};color:#fff` : ""}">${p}</button>`)
-          .join("")}
-        <span class="hint" style="margin:0">(none = any)</span>
-        <label class="hint" style="margin:0">MS <select data-lc="steps.${k}.structure">${opt("any", s.structure, "Any")}${opt("with", s.structure, "With the trade")}</select></label>
-        <label class="hint" style="margin:0">Trend (2 HH / 2 LL) <select data-lc="steps.${k}.trend">${opt("any", s.trend, "Any")}${opt("with", s.trend, "With the trade")}</select></label>
-        <button type="button" class="btn small ghost" data-lcdel="${k}" aria-label="Remove step ${k + 1}">Remove</button>
-      </div>
-      ${LAB_TODO[s.tf].length ? `<p class="hint" style="margin:6px 0 0">Needs a definition first: ${LAB_TODO[s.tf].map(esc).join(" · ")}</p>` : ""}</div>`
-    )
-    .join("");
-  return `<div class="panel"><span class="eyebrow">Strategies</span>
-    <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">${list
-      .map(d => `<button type="button" class="btn small ${d.id === labCardId ? "" : "ghost"}" data-lcopen="${d.id}">${esc(d.name || "Untitled")}</button>`)
-      .join("")}<button type="button" class="btn small ghost" data-lcnew>+ New</button></div>
-    <p class="hint">A strategy is a card: steps on chosen timeframes (all must be true), an entry trigger, a stop and an exit. It is saved privately with your journal data, never in the app's code. Blocks your plan uses that have no definition yet are listed so you can see what is still missing.</p></div>
-  <div class="panel">
-    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
-      <input data-lc="name" value="${esc(c.name)}" aria-label="Strategy name" style="font-weight:600;min-width:220px">
-      <button type="button" class="btn small" id="lcSave" ${dirty && signed ? "" : "disabled"}>${saved ? (dirty ? "Save changes" : "Saved") : "Save"}</button>
-      ${saved ? `<button type="button" class="btn small ghost" id="lcDel">Delete</button><button type="button" class="btn small ghost" id="lcCopy">Duplicate</button>` : ""}
+    dirty = !saved || labCardKey(saved.card) !== labCardKey(c),
+    ph = c.steps[0].phase || [],
+    isFib = c.entry.trigger === "fib",
+    lv = c.entry.levels || [];
+  // same building blocks as the trade form: fieldsets, labelled fields, segment buttons
+  const f = (l, body, wide) => `<label class="f${wide ? " wide" : ""}"><span>${l}</span>${body}</label>`,
+    fd = (l, body, wide) => `<div class="f${wide ? " wide" : ""}"><span>${l}</span>${body}</div>`,
+    num = (k, v, min, step, hold) => `<input type="number" min="${min}" step="${step}" data-lc="${k}" value="${v ?? ""}" ${hold ? `placeholder="${hold}"` : ""}>`,
+    sel = (k, opts, cur, kind = "") => `<select data-lc="${k}" ${kind ? `data-kind="${kind}"` : ""}>${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(cur) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`,
+    seg = (attr, v, on, l, style = "") => `<label class="seg"><input type="checkbox" ${attr}="${v}" ${on ? "checked" : ""}><span ${on && style ? `style="${style}"` : ""}>${l}</span></label>`;
+  const left = labRunLeft();
+  return `${left ? labLeftBanner(left) : ""}
+  <nav class="crumbs" aria-label="Breadcrumb" style="margin-bottom:12px"><button type="button" class="crumb" data-lcback>← All strategies</button><span aria-hidden="true">/</span><span>${saved ? esc(saved.name || "Untitled") : "New strategy"}</span></nav>
+  <form class="lcform" onsubmit="return false" autocomplete="off">
+    <div class="formhead">
+      <span class="chip">Lab</span>
+      <h3>${saved ? esc(saved.name || "Untitled") : "New strategy"}</h3>
+      <span class="fhr">${dirty ? `<small class="hint" style="margin:0">${saved ? "Unsaved changes" : "Not saved yet"}</small>` : ""}${labSaveBtn(saved, dirty, signed)}</span>
+
     </div>
-    <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center;margin-top:10px">
-      <label class="hint" style="margin:0">Pairs <input data-lc="pairs" value="${esc(c.pairs.join(", "))}" style="width:220px;text-transform:uppercase"></label>
-      <label class="hint" style="margin:0">Trades from <input type="date" data-lc="from" value="${esc(c.from)}" min="2020-04-01"></label>
-      <label class="hint" style="margin:0">to <input type="date" data-lc="to" value="${esc(c.to)}"></label>
-      <label class="hint" style="margin:0">Direction <select data-lc="side">${opt("phase", c.side, "With step 1's phase direction")}${opt("against", c.side, "Against step 1's phase direction")}${opt("long", c.side, "Long only")}${opt("short", c.side, "Short only")}${opt("both", c.side, "Both, from the trigger")}</select></label>
-    </div>
-    <h3 style="margin:16px 0 0;font-size:15px">Context</h3>${steps}
-    <button type="button" class="btn small ghost" data-lcadd style="margin-top:8px">+ Add step</button>
-    <h3 style="margin:16px 0 6px;font-size:15px">Entry</h3>
-    <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center">
-      <label class="hint" style="margin:0">Timeframe <select data-lc="entry.tf">${LAB_TF.slice(1).map(([v, l]) => opt(v, c.entry.tf, l)).join("")}</select></label>
-      <label class="hint" style="margin:0">Trigger <select data-lc="entry.trigger">${opt("swing", c.entry.trigger, "MS swing: new HH / LL confirmed")}${LAB_TRIG_TODO.map(t => opt("", "-", t + " (needs a definition)", true)).join("")}</select></label>
-      <span class="hint" style="margin:0">Entry at the open of the next 1H candle.</span>
-    </div>
-    <h3 style="margin:16px 0 6px;font-size:15px">Stop and exit</h3>
-    <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center">
-      <label class="hint" style="margin:0">Stop <select data-lc="stop.kind">${opt("structure", c.stop.kind, "Beyond the structural low / high (entry timeframe)")}${opt("pips", c.stop.kind, "Fixed pips")}</select></label>
-      ${c.stop.kind === "pips" ? `<label class="hint" style="margin:0">Pips <input type="number" min="1" step="1" data-lc="stop.pips" value="${c.stop.pips}" style="width:70px"></label>` : `<label class="hint" style="margin:0">Buffer pips <input type="number" min="0" step="0.5" data-lc="stop.buffer" value="${c.stop.buffer}" style="width:70px"></label>`}
-      <label class="hint" style="margin:0">Target <input type="number" min="0.1" step="0.1" data-lc="exit.r" value="${c.exit.r}" style="width:60px"> R</label>
-      <label class="hint" style="margin:0">Break-even at <input type="number" min="0" step="0.1" data-lc="exit.be" value="${c.exit.be ?? ""}" placeholder="off" style="width:60px"> R</label>
-    </div>
-    <div class="row" style="gap:8px;align-items:center;margin-top:16px">
+    <fieldset><legend>Strategy</legend><div class="fields">
+      ${f("Name", `<input type="text" data-lc="name" value="${esc(c.name)}">`)}
+      ${f("Model", `<select data-lcmodel>${[["fib", "Weekly fib: 61.8 / 100 to the FC"], ["swing", "4H swing in the weekly phase"]].map(([v, l]) => `<option value="${v}" ${c.entry.trigger === v ? "selected" : ""}>${l}</option>`).join("")}</select>`)}
+      ${fd("Pairs", labPairsPick(c.pairs), true)}
+      ${f("From", `<input type="date" data-lc="from" value="${esc(c.from)}" min="2020-04-01">`)}
+      ${f("To", `<input type="date" data-lc="to" value="${esc(c.to)}">`)}
+    </div></fieldset>
+    <fieldset><legend>Indicator</legend><div class="fields">
+      ${f("Phase lookback (weeks)", `<input type="number" min="5" step="1" data-lc="ind.lookback" value="${c.ind.lookback ?? ""}" placeholder="All history" title="At every candle the weekly phases start this many weeks back, like the indicator's Start N weeks back. Empty = all history (from 2012).">`)}
+      ${f("FC 1 (% past the wick)", num("ind.fcA", c.ind.fcA, 0, 1))}
+      ${f("FC 2 (% past the wick)", num("ind.fcB", c.ind.fcB, 0, 1))}
+    </div><p class="hint" style="margin:10px 0 0">The phase rules themselves (candle colour, impulsive close) come from the chart's ⚙ Rules.</p></fieldset>
+    <fieldset><legend>Entry</legend><div class="fields">
+      ${isFib
+        ? `${fd("Weekly phase", `<div class="segs">${[1, 2, 3, 4].map(p => seg("data-lcph", p, ph.includes(p), p, `background:${LAB_PH[p]};border-color:${LAB_PH[p]};color:#fff`)).join("")}</div>`)}
+      ${fd("Entry level", `<div class="segs">${["boc", 61.8, 100].map(k => seg("data-lclv", k, lv.includes(k), labLvName(k, c.ind))).join("")}</div>`)}
+      ${fd("When", `<p class="hint" style="margin:6px 0 0">First chosen level price reaches, in the weekly cycle direction. One trade per fib. Phase = the weekly phase before that candle; none ticked = any phase.</p>`, true)}`
+        : `${fd("Weekly phase", `<div class="segs">${[1, 2, 3, 4].map(p => seg("data-lcph", p, ph.includes(p), p, `background:${LAB_PH[p]};border-color:${LAB_PH[p]};color:#fff`)).join("")}</div>`)}
+      ${fd("Trigger", `<p class="hint" style="margin:6px 0 0">4H swing (new HH / LL) in the weekly direction, entry at the next 1H open.</p>`)}
+      ${f("Stop buffer (pips)", num("stop.buffer", c.stop.buffer, 0, 0.5))}`}
+    </div></fieldset>
+    <fieldset><legend>Exit</legend><div class="fields">
+      ${isFib ? labFibExit(c, f, fd, num, sel) : `${f("Target (R)", num("exit.r", c.exit.r, 0.1, 0.1))}
+      ${fd("Break-even", `<div class="row" style="gap:8px;align-items:center;flex-wrap:nowrap"><div class="segs">${[[true, "On"], [false, "Off"]].map(([v, l]) => `<label class="seg"><input type="radio" name="lcbe" data-lcbe="${v}" ${(c.exit.be != null) === v ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>${c.exit.be != null ? `${num("exit.be", c.exit.be, 0.1, 0.1)}<span class="hint" style="margin:0">R</span>` : ""}</div>`)}`}
+    </div>${isFib ? `<p class="hint" style="margin:10px 0 0">${esc(labFibSummary(c))}</p>` : ""}</fieldset>
+    <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
       <button type="button" class="btn" id="lcRun" ${labBtBusy || !signed ? "disabled" : ""}>Run test</button>
+      ${labSaveBtn(saved, dirty, signed)}
+      ${saved ? `<button type="button" class="btn small ghost" id="lcCopy">Duplicate</button><button type="button" class="btn small ghost danger" id="lcDel">Delete</button>` : ""}
       <span class="hint" id="lcBusy" style="margin:0">${esc(labBtBusy)}</span>
     </div>
-    ${labErr ? `<p class="hint" style="color:#e5484d">${esc(labErr)}</p>` : ""}
-    <p class="hint">One position per pair at a time. Results in R, no spreads or partial exits. A stop and a target (or the break-even level) inside the same 1H candle counts as the worse outcome and is flagged. 1H history starts April 2020.</p>
-  </div>
-  ${labBt ? labBtView(labBt, labBt.key !== labCardKey(c)) : ""}`;
+    ${labBtBusy ? labProgBar("lcProgPair", "Pair", labBtProg.pair, labBtProg.pairName) + labProgBar("lcProgAll", "All pairs", labBtProg.all, labBtProg.count) : ""}
+    ${labErr ? `<p class="hint" style="color:#e5484d;margin:0">${esc(labErr)}</p>` : ""}
+  </form>
+  ${labBt && labBt.id === labCardId ? labBtView(labBt, labBt.key !== labRunKey(c)) : labBtLoad(labCardId)}`;
 }
 
 function labSet(path, val) {
@@ -880,6 +1088,22 @@ function labSet(path, val) {
   ks.slice(0, -1).forEach(k => (o = o[k]));
   o[ks[ks.length - 1]] = val;
 }
+// A field's change fires when it loses focus, often because a button is being clicked. Redrawing the form
+// then would replace that button before the click lands (the click is lost: e.g. Save after typing a name),
+// so while the pointer is down the redraw waits until the click is done.
+let labPtr = false,
+  labLater = null;
+addEventListener("pointerdown", () => (labPtr = true), true);
+const labFlush = () => {
+  labPtr = false;
+  const f = labLater;
+  labLater = null;
+  if (f) setTimeout(f, 0); // after the click's own handler
+};
+addEventListener("click", labFlush, true);
+addEventListener("pointerup", () => setTimeout(() => labPtr && labFlush(), 300), true); // no click followed (a drag)
+const labAfterClick = f => (labPtr ? (labLater = f) : f());
+
 function labStratBind() {
   const v = $("#view-lab"),
     re = () => labRender();
@@ -889,45 +1113,100 @@ function labStratBind() {
       let val = el.value;
       if (k === "pairs") val = val.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
       else if (el.type === "number") val = val === "" ? null : +val;
+      else if (el.dataset.kind === "bool") val = val === "true";
+      if (k === "stop.kind" && val === "rr" && labCard.exit.target === "r") labCard.exit.target = "fc1"; // a stop sized from the target needs a level target
       labSet(k, val);
-      re();
+      labAfterClick(re);
     };
   });
-  v.querySelectorAll("[data-lcph]").forEach(
-    b =>
-      (b.onclick = () => {
-        const [k, p] = b.dataset.lcph.split(":").map(Number),
-          a = labCard.steps[k].phase || [];
-        labCard.steps[k].phase = a.includes(p) ? a.filter(x => x !== p) : [...a, p].sort();
+  v.querySelectorAll("[data-lcbe]").forEach(
+    el =>
+      (el.onchange = () => {
+        if (el.dataset.lcbe === "true") labCard.exit.be = labBeWas || 1;
+        else (labBeWas = labCard.exit.be), (labCard.exit.be = null);
         re();
       })
   );
-  v.querySelectorAll("[data-lcdel]").forEach(b => (b.onclick = () => (labCard.steps.splice(+b.dataset.lcdel, 1), re())));
-  v.querySelector("[data-lcadd]").onclick = () => (labCard.steps.push({ tf: "D1", phase: [], structure: "any", trend: "any" }), re());
+  const md = v.querySelector("[data-lcmodel]");
+  if (md) md.onchange = () => ((labCard = labSimple({ ...labCard, entry: { trigger: md.value }, steps: null, stop: null, exit: { be: labCard.exit.be } })), re());
+  v.querySelectorAll("[data-lclv]").forEach(
+    b =>
+      (b.onclick = () => {
+        const k = isNaN(+b.dataset.lclv) ? b.dataset.lclv : +b.dataset.lclv,
+          a = labCard.entry.levels,
+          order = ["boc", 61.8, 100];
+        labCard.entry.levels = (a.includes(k) ? a.filter(x => x !== k) : [...a, k]).sort((x, y) => order.indexOf(x) - order.indexOf(y));
+        re();
+      })
+  );
+  v.querySelectorAll("[data-lcph]").forEach(
+    b =>
+      (b.onclick = () => {
+        const p = +b.dataset.lcph,
+          a = labCard.steps[0].phase;
+        labCard.steps[0].phase = a.includes(p) ? a.filter(x => x !== p) : [...a, p].sort();
+        re();
+      })
+  );
+  const pk = $("#lcPick");
+  if (pk)
+    pk.onchange = () => {
+      if (!labStrats().some(d => d.id === pk.value)) return;
+      labSel.strat = pk.value;
+      labSave();
+      labCard = null;
+      re();
+    };
   v.querySelectorAll("[data-lcopen]").forEach(
     b =>
       (b.onclick = () => {
         labSel.strat = b.dataset.lcopen;
+        labSel.stratOpen = true;
         labSave();
         labCard = null;
+        labJ = { pair: "", how: "", sel: null };
         re();
+        window.scrollTo(0, 0);
       })
   );
-  v.querySelector("[data-lcnew]").onclick = () => {
-    labCard = labNewCard();
-    labCardId = null;
-    re();
-  };
-  const save = $("#lcSave");
-  if (save)
-    save.onclick = async () => {
+  v.querySelectorAll("[data-lcnew]").forEach(
+    b =>
+      (b.onclick = () => {
+        labCard = labNewCard();
+        labCardId = null;
+        labSel.stratOpen = true;
+        labSave();
+        re();
+        window.scrollTo(0, 0);
+      })
+  );
+  const bk = v.querySelector("[data-lcback]");
+  if (bk)
+    bk.onclick = () => {
+      labSel.stratOpen = false;
+      labSave();
+      labCard = null;
+      labRuns = null; // re-read the last runs
+      labPairsOpen = false;
+      re();
+      window.scrollTo(0, 0);
+    };
+  v.querySelectorAll("[data-lcsave]").forEach(
+    save =>
+      (save.onclick = async () => {
       const old = labCardId && docs.find(d => d.id === labCardId);
       const d = old ? { ...old, name: labCard.name, card: JSON.parse(JSON.stringify(labCard)), updated: Date.now() } : { id: uid(), kind: "strategy", market: "fx", name: labCard.name, card: JSON.parse(JSON.stringify(labCard)), created: Date.now() };
       labCardId = d.id;
+      if (labBt && labBt.id == null) {
+        labBt.id = d.id;
+        labPut("bt|" + d.id, labBt);
+      }
       labSel.strat = d.id;
       labSave();
       await saveDoc(d);
-    };
+      toast("Strategy saved");
+    })
+  );
   const del = $("#lcDel");
   if (del)
     del.onclick = () => {
@@ -935,6 +1214,10 @@ function labStratBind() {
       const id = labCardId;
       labCard = null;
       labCardId = null;
+      labSel.stratOpen = false;
+      labSave();
+      labRuns = null;
+      labIdb("readwrite", st => st.delete("bt|" + id)).catch(() => {});
       deleteDocs([id]);
     };
   const cp = $("#lcCopy");
@@ -944,91 +1227,344 @@ function labStratBind() {
       labCardId = null;
       re();
     };
-  $("#lcRun").onclick = labStratRun;
+  const run = $("#lcRun");
+  if (run) run.onclick = labStratRun;
+  const rs = $("#lcResume");
+  if (rs)
+    rs.onclick = () => {
+      const left = labRunLeft();
+      if (!left) return;
+      labCard = labSimple(left.card);
+      labCardId = left.id;
+      labSel.stratOpen = true;
+      if (left.id) labSel.strat = left.id;
+      labSave();
+      labStratRun();
+    };
+  const rn = $("#lcResumeNo");
+  if (rn) rn.onclick = () => (localStorage.removeItem("tj-lab-run"), re());
   const sh = $("#lcAll");
   if (sh) sh.onclick = () => ((labBt.all = true), re());
+  const pb = $("#lcPairsBtn");
+  if (pb) pb.onclick = () => ((labPairsOpen = !labPairsOpen), re());
+  v.querySelectorAll("[data-lcpk]").forEach(
+    li =>
+      (li.onclick = () => {
+        const k = li.dataset.lcpk,
+          all = labPairList(),
+          cur = new Set(labCard.pairs),
+          ps = k === "*" ? all : k.endsWith("*") ? all.filter(p => p.startsWith(k.slice(0, -1))) : [k],
+          allOn = ps.every(p => cur.has(p));
+        ps.forEach(p => (allOn ? cur.delete(p) : cur.add(p)));
+        labCard.pairs = all.filter(p => cur.has(p)).concat([...cur].filter(p => !all.includes(p)));
+        const st = $("#lcPairsList").scrollTop;
+        re();
+        const l = $("#lcPairsList");
+        if (l) l.scrollTop = st;
+      })
+  );
+  labJournalBind(re);
 }
 
 async function labStratRun() {
   if (labBtBusy) return;
-  const card = JSON.parse(JSON.stringify(labCard));
+  const card = JSON.parse(JSON.stringify(labCard)),
+    id = labCardId;
   labErr = "";
+  localStorage.setItem("tj-lab-run", JSON.stringify({ id, card, at: Date.now() }));
   const all = [],
     perPair = [],
-    skipped = {};
-  try {
-    for (const pair of card.pairs) {
-      const say = m => {
-        labBtBusy = m;
-        const s = $("#lcBusy");
-        if (s) s.textContent = m;
-      };
-      say(`${pair}: weekly candles…`);
-      labRender();
+    skipped = {},
+    failed = [];
+  // progress: every pair weighs the same; inside a pair weekly candles 5%, 1H candles 90%, the test 5%
+  const say = (m, f) => {
+    const P = labBtProg;
+    labBtBusy = m;
+    P.pair = f;
+    P.all = Math.min(1, (n + f) / card.pairs.length);
+    P.pairName = card.pairs[n] || "";
+    P.count = `${Math.min(n + 1, card.pairs.length)} of ${card.pairs.length}`;
+    const s = $("#lcBusy");
+    if (s) s.textContent = m;
+    labProgSet("lcProgPair", P.pair, P.pairName);
+    labProgSet("lcProgAll", P.all, P.count);
+  };
+  let n = 0;
+  for (const pair of card.pairs) {
+    const at = card.pairs.length > 1 ? `${n + 1}/${card.pairs.length} ` : "";
+    try {
+      say(`${at}${pair}: weekly candles…`, 0);
+      if (n === 0) labRender();
       const w1 = await labBars(pair, "W1");
-      say(`${pair}: 1H candles…`);
-      const h1 = await labBars(pair, "H1", p => say(`${pair}: 1H candles… ${Math.round(p * 100)}%`));
-      say(`${pair}: testing…`);
+      say(`${at}${pair}: 1H candles…`, 0.05);
+      const h1 = await labBars(pair, "H1", p => say(`${at}${pair}: 1H candles…`, 0.05 + 0.9 * p));
+      say(`${at}${pair}: testing…`, 0.95);
       await new Promise(r => setTimeout(r, 0));
       const r = Backtest.run(card, { h1, w1 }, { engine: labEngOpts() });
       r.trades.forEach(t => (t.pair = pair));
       all.push(...r.trades);
       perPair.push({ pair, sum: Backtest.summary(r.trades) });
-      for (const [k, n] of Object.entries(r.skipped)) skipped[k] = (skipped[k] || 0) + n;
+      for (const [k, v] of Object.entries(r.skipped)) skipped[k] = (skipped[k] || 0) + v;
+    } catch (e) {
+      failed.push(`${pair} (${e.message || e})`);
     }
-    all.sort((a, b) => a.t - b.t);
-    labBt = { key: labCardKey(card), card, trades: all, sum: Backtest.summary(all), perPair, skipped };
-  } catch (e) {
-    labErr = e.message || String(e);
+    n++;
   }
+  if (labLeaving) return; // the page is closing: keep the run marked as unfinished
+  all.sort((a, b) => a.t - b.t);
+  if (failed.length) labErr = "Not tested: " + failed.join(", ");
+  labBt = { id, key: labRunKey(card), card, eng: labEngOpts(), trades: all, sum: Backtest.summary(all), perPair, skipped, at: Date.now() };
+  labJ = { pair: "", how: "", sel: null };
+  labPut("bt|" + (id || "new"), labBt).catch(() => {});
   labBtBusy = "";
+  localStorage.removeItem("tj-lab-run");
   if (tab === "lab") labRender();
 }
+// closing or refreshing aborts the download in flight: the run must then not count as finished
+let labLeaving = false;
+addEventListener("pagehide", () => (labLeaving = true));
+addEventListener("pageshow", () => (labLeaving = false));
+// a test that was still running when the page closed (finished pairs and downloaded candles are kept)
+const labRunLeft = () => {
+  try {
+    return labBtBusy ? null : JSON.parse(localStorage.getItem("tj-lab-run") || "null");
+  } catch {
+    return null;
+  }
+};
 
-function labEquity(curve) {
-  if (curve.length < 2) return "";
+/* ---------- test journal: the trades of the last run of a strategy, kept in this browser, each opens on a 4H chart ---------- */
+let labJ = { pair: "", how: "", sel: null }, // filters and the open trade (index into labBt.trades)
+  labBtWant = undefined; // strategy id whose stored run is being read
+// the stored run of a strategy (read once, then the view re-renders); returns the placeholder html
+function labBtLoad(id) {
+  if (labBtWant === id) return "";
+  labBtWant = id;
+  labGet("bt|" + (id || "new"))
+    .then(b => {
+      if (!b || labBtWant !== id || labCardId !== id) return;
+      labBt = b;
+      labJ = { pair: "", how: "", sel: null };
+      if (tab === "lab" && labSel.view === "strat") labRender();
+    })
+    .catch(() => {});
+  return "";
+}
+const LAB_HOW = { tp: "Target", sl: "Stop", be: "Break-even", open: "Open" };
+const labJList = b => b.trades.map((t, i) => [t, i]).filter(([t]) => (!labJ.pair || t.pair === labJ.pair) && (!labJ.how || t.how === labJ.how));
+
+const LAB_TRTF = [["W1", "W"], ["D1", "D"], ["H4", "4H"], ["H2", "2H"], ["H1", "1H"]];
+// candles of one pair on one timeframe, kept per loaded candle set
+const labTfCache = new WeakMap();
+function labTfData(h1, tf) {
+  let m = labTfCache.get(h1);
+  if (!m) labTfCache.set(h1, (m = {}));
+  if (!m[tf]) m[tf] = { bars: tf === "H1" ? h1.map(r => ({ t: r[0], o: r[1], h: r[2], l: r[3], c: r[4] })) : Backtest.resample(h1, tf).bars };
+  return m[tf];
+}
+function labTradeChart(h1, t, tf = "H4") {
+  const { bars } = labTfData(h1, tf);
+  const at = x => {
+    let lo = 0,
+      hi = bars.length - 1;
+    while (lo < hi) {
+      const m = (lo + hi + 1) >> 1;
+      if (bars[m].t <= x) lo = m;
+      else hi = m - 1;
+    }
+    return lo;
+  };
+  const ei = at(t.t),
+    xi = t.exitT ? at(t.exitT) : bars.length - 1,
+    // zoom fitted to the trade on any timeframe: the trade fills about half the view, with context before and
+    // after it; the whole position is always in view, however long it ran.
+    dur = Math.max(1, xi - ei),
+    before = Math.min(120, Math.max(35, Math.round(dur * 0.6))),
+    after = Math.min(60, Math.max(12, Math.round(dur * 0.3))),
+    a = Math.max(0, ei - before),
+    B = bars.slice(a, Math.min(bars.length, xi + after + 1));
+  const lv = [t.entry, t.stop, t.target, t.l618, t.l100, t.boc, t.beLvl].filter(Number.isFinite), // every drawn level stays in view
+    lo0 = Math.min(...B.map(b => b.l), ...lv),
+    hi0 = Math.max(...B.map(b => b.h), ...lv),
+    pad = (hi0 - lo0) * 0.05 || 1e-4;
   const W = 1000,
-    H = 200,
-    L = 40,
-    R = 10,
+    H = 600, // tall enough to read the structure (about 470 px high in the trade sheet)
+    R = 150,
     T = 10,
-    Bm = 20;
-  const ys = curve.map(p => p[1]),
-    lo = Math.min(0, ...ys),
-    hi = Math.max(0, ...ys),
-    t0 = curve[0][0],
-    t1 = curve[curve.length - 1][0];
-  const x = t => L + ((t - t0) / (t1 - t0 || 1)) * (W - L - R),
-    y = v => T + ((hi - v) / (hi - lo || 1)) * (H - T - Bm);
-  const d = "M" + [[t0, 0], ...curve].map(([t, v]) => `${x(t).toFixed(1)},${y(v).toFixed(1)}`).join("L");
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Total R after each closed trade" style="display:block">
-    <line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--line)"/>
-    <text x="${L - 6}" y="${y(hi) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${fmtR(hi)}</text><text x="${L - 6}" y="${y(lo) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${fmtR(lo)}</text>
-    <text x="${L}" y="${H - 4}" font-size="11" fill="var(--muted)">${labDate(t0)}</text><text x="${W - R}" y="${H - 4}" text-anchor="end" font-size="11" fill="var(--muted)">${labDate(t1)}</text>
-    <path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2"/></svg>`;
+    Bm = 22,
+    dx = (W - R) / B.length,
+    x = i => dx * (i + 0.5),
+    y = v => T + ((hi0 + pad - v) / (hi0 - lo0 + 2 * pad)) * (H - T - Bm),
+    d = digitsOf(B),
+    e = ei - a,
+    xe = xi - a;
+  const candles = B.map((b, i) => {
+    const prev = bars[a + i - 1],
+      up = prev ? b.c >= prev.c : b.c >= b.o, // close vs previous close
+      col = up ? "#26a69a" : "#ef5350";
+    return `<line x1="${x(i)}" x2="${x(i)}" y1="${y(b.h)}" y2="${y(b.l)}" stroke="${col}"/><rect x="${x(i) - Math.max(0.5, dx * 0.3)}" y="${y(Math.max(b.o, b.c))}" width="${Math.max(1, dx * 0.6)}" height="${Math.max(0.5, Math.abs(y(b.o) - y(b.c)))}" fill="${col}"/>`;
+  }).join("");
+  // level lines; labels at the same price are joined ("SL · 100"), the others pushed apart so none overlap
+  const L = [
+    [t.target, "#26a69a", "TP", ""],
+    [t.stop, "#ef5350", "SL", ""],
+    [t.entry, "var(--muted)", "In", ""],
+    [t.beLvl, "#e5a53b", "BE", "2 3"],
+    [t.boc, "#9aa0b4", "BOC", "4 3"],
+    [t.l618, "#1f3fb8", "61.8", "4 3"],
+    [t.l100, "#1f3fb8", "100", "4 3"],
+  ].filter(([v]) => Number.isFinite(v));
+  const lines = L.map(([v, col, , dash]) => `<line x1="0" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${col}" stroke-width="1" ${dash ? `stroke-dasharray="${dash}"` : ""}/>`).join("");
+  const tags = [];
+  for (const [v, col, l] of L) {
+    const same = tags.find(g => Math.abs(g.v - v) <= Math.abs(v) * 1e-9 + 1e-12);
+    if (same) same.l.push(l);
+    else tags.push({ v, col, l: [l], y: y(v) });
+  }
+  tags.sort((p, q) => p.y - q.y);
+  const gap = 14;
+  tags.forEach((g, k) => k && (g.y = Math.max(g.y, tags[k - 1].y + gap)));
+  for (let k = tags.length - 1, lim = H - Bm; k >= 0; k--, lim -= gap) tags[k].y = Math.min(tags[k].y, lim);
+  const labels = tags.map(g => `<text x="${W - R + 6}" y="${g.y + 4}" style="font-size:11px" fill="${g.col}">${g.l.join(" · ")} ${labFmt(g.v, d)}</text>`).join("");
+  const zone = (v, col) => `<rect x="${x(e) - dx / 2}" y="${Math.min(y(v), y(t.entry))}" width="${Math.max(dx, x(xe) - x(e) + dx)}" height="${Math.abs(y(v) - y(t.entry))}" fill="${col}" fill-opacity=".14"/>`;
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${LAB_TFN[tf]} chart of the trade" style="display:block">
+    ${zone(t.target, "#26a69a")}${zone(t.stop, "#ef5350")}${candles}
+    ${lines}${labels}
+    <circle cx="${x(e)}" cy="${y(t.entry)}" r="4" fill="var(--ink, #fff)" stroke="#000"/>${t.exitT ? `<circle cx="${x(xe)}" cy="${y(t.exit)}" r="4" fill="${t.r > 0 ? "#26a69a" : t.r < 0 ? "#ef5350" : "#9aa0b4"}" stroke="#000"/>` : ""}
+    <text x="2" y="${H - 6}" style="font-size:11px" fill="var(--muted)">${labDate(B[0].t)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end" style="font-size:11px" fill="var(--muted)">${labDate(B[B.length - 1].t)} · ${LAB_TFN[tf]}</text></svg>`;
 }
 
+// a test trade as the journal sees one, so the Journal dashboard (tiles, outcomes, equity) shows the run as is
+const labAsJournal = (t, i) => ({ id: "lab" + i, status: "taken", r: t.how === "open" ? null : t.r, date: labDate(t.t), closeDate: t.exitT ? labDate(t.exitT) : "", pair: t.pair, dir: t.dir > 0 ? "long" : "short", fase: t.ctx && t.ctx[0] ? t.ctx[0].phase : null, created: t.t });
+const labDirAr = dir => `<span class="dirar ${dir > 0 ? "long" : "short"}" title="${dir > 0 ? "Long" : "Short"}"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">${dir > 0 ? '<path d="M12 19V5M6 11l6-6 6 6"/>' : '<path d="M12 5v14M6 13l6 6 6-6"/>'}</svg></span>`;
+const labRes4 = t => (t.how === "open" ? "open" : t.r > 0 ? "win" : t.r < 0 ? "loss" : "be");
+
+// the open test trade, laid out like the trade form (read only)
+function labTradeCard(b) {
+  const t = b.trades[labJ.sel];
+  if (!t) return "";
+  const list = labJList(b),
+    k = list.findIndex(([, i]) => i === labJ.sel),
+    d = t.entry > 20 ? 3 : 5,
+    c = t.ctx && t.ctx[0],
+    ind = b.card.ind || { fcA: (b.card.exit && b.card.exit.fc) || 27, fcB: 68 },
+    tgtName = b.card.entry.trigger !== "fib" ? "" : b.card.exit.target === "r" ? "" : ` (${labLvName(b.card.exit.target || "fc1", ind)})`,
+    ro = (l, v) => `<label class="f"><span>${l}</span><input type="text" readonly value="${esc(v)}"></label>`,
+    segs = (l, opts, cur) => `<div class="f"><span>${l}</span><div class="segs">${opts.map(([v, txt]) => `<label class="seg"><input type="radio" disabled ${v === cur ? "checked" : ""}><span>${txt}</span></label>`).join("")}</div></div>`,
+    oc = labRes4(t);
+  return `<div class="sheet" id="lcSheet"><div class="scrim" data-lcclose></div>
+    <div class="sheet-inner" role="dialog" aria-modal="true" aria-labelledby="lcTrTitle" tabindex="-1">
+      <form onsubmit="return false" autocomplete="off">
+        <div class="formhead">
+          <span class="chip">Lab test</span>
+          <h3 id="lcTrTitle">${esc(t.pair)} ${t.dir > 0 ? "long" : "short"}</h3>
+          <span class="row" style="gap:6px;align-items:center"><button type="button" class="btn small ghost" data-lcstep="1" ${k >= list.length - 1 ? "disabled" : ""}>‹ Prev</button><small class="hint" style="margin:0">${list.length - k} / ${list.length}</small><button type="button" class="btn small ghost" data-lcstep="-1" ${k <= 0 ? "disabled" : ""}>Next ›</button></span>
+          <span class="fhr"><button type="button" class="btn small ghost closex" data-lcclose>Close</button></span>
+        </div>
+        <fieldset><legend>Context</legend><div class="fields">
+          ${ro("Pair", t.pair)}${ro("Date", new Date(t.t).toISOString().slice(0, 16).replace("T", " ") + " UTC")}${ro("Close date", t.exitT ? labDate(t.exitT) : "Open")}
+          ${segs("Direction", [[1, "↑ Long"], [-1, "↓ Short"]], t.dir)}
+          ${c ? segs("Weekly phase", [1, 2, 3, 4].map(p => [p, p]), c.phase) : ""}
+        </div></fieldset>
+        <fieldset><legend>Trade</legend><div class="fields">
+          ${t.level ? ro("Entry level", labLvName(t.level, ind)) : ""}${ro("Entry", labFmt(t.entry, d))}${ro("Stop", labFmt(t.stop, d))}${ro("Target" + tgtName, labFmt(t.target, d))}
+          ${t.reward ? ro("Reward", t.reward.toFixed(2) + "R") : ""}${ro("Break-even", t.beLvl != null ? labFmt(t.beLvl, d) : "Off")}
+          ${[["boc", t.boc], ["61.8", t.l618], ["100", t.l100], ["ext", t.ext], ["fc1", t.fc1], ["fc2", t.fc2]].filter(([, v]) => Number.isFinite(v)).map(([k, v]) => ro("Weekly " + labLvName(k, ind), labFmt(v, d))).join("")}
+        </div></fieldset>
+        <fieldset><legend>Result</legend><div class="fields">
+          <div class="f"><span>Result</span><div><span class="restag ${oc}">${{ win: "Win", loss: "Loss", be: "BE", open: "Open" }[oc]}<b class="num">${fmtR(t.r)}</b></span></div></div>
+          ${ro("Exit", LAB_HOW[t.how])}
+          ${t.amb ? `<div class="f wide"><span>Note</span><p class="hint" style="margin:0">Stop and target inside one 1H candle: counted as the worse outcome.</p></div>` : ""}
+        </div></fieldset>
+        <fieldset><legend>Chart</legend>
+          <div class="row" style="gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+            <div class="segs" role="radiogroup" aria-label="Timeframe">${LAB_TRTF.map(([v, l]) => `<label class="seg"><input type="radio" name="lctrtf" data-lctrtf="${v}" ${(labJ.tf || "H4") === v ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>
+          </div>
+          <div id="lcTrChart"><p class="hint">Loading the chart…</p></div>
+          <p class="hint" style="margin:8px 0 0">Shaded: target (green) and stop (red) from entry to exit. Dashed blue: the weekly 61.8 and 100 at entry. ← → step through the trades, Esc closes.</p></fieldset>
+        <div style="height:20px"></div>
+      </form>
+    </div></div>`;
+}
+
+function labJournalBind(re) {
+  const b = labBt,
+    v = $("#view-lab");
+  if (!b || b.id !== labCardId) return;
+  v.querySelectorAll("[data-lcj]").forEach(el => (el.onchange = () => ((labJ[el.dataset.lcj] = el.value), (labJ.sel = null), re())));
+  v.querySelectorAll("[data-lctr]").forEach(el => {
+    el.onclick = () => ((labJ.sel = +el.dataset.lctr), (labJ.tf = "H4"), re()); // a trade opens on 4H
+    el.onkeydown = e => e.key === "Enter" && el.onclick();
+  });
+  const step = dir => {
+    const list = labJList(b),
+      k = list.findIndex(([, i]) => i === labJ.sel),
+      n = list[k + dir];
+    if (n) (labJ.sel = n[1]), re();
+  };
+  v.querySelectorAll("[data-lcstep]").forEach(el => (el.onclick = () => step(+el.dataset.lcstep)));
+  v.querySelectorAll("[data-lcpair]").forEach(el => {
+    el.onclick = () => ((labJ.pair = el.dataset.lcpair), (labJ.sel = null), re());
+    el.onkeydown = e => e.key === "Enter" && el.onclick();
+  });
+  const drawTr = () => {
+    const t = b.trades[labJ.sel];
+    if (t)
+      labGet("s|" + t.pair + "|H1").then(h1 => {
+        const bx = $("#lcTrChart");
+        if (bx && b.trades[labJ.sel] === t) bx.innerHTML = h1 && h1.length ? labTradeChart(h1, t, labJ.tf || "H4") : `<p class="hint">No 1H candles of ${esc(t.pair)} in this browser: run the test again.</p>`;
+      });
+  };
+  v.querySelectorAll("[data-lctrtf]").forEach(el => (el.onchange = () => ((labJ.tf = el.dataset.lctrtf), drawTr())));
+  const close = () => ((labJ.sel = null), re());
+  v.querySelectorAll("[data-lcclose]").forEach(el => (el.onclick = close));
+  document.onkeydown = labJ.sel == null ? null : e => {
+    if (tab !== "lab" || labSel.view !== "strat" || (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && !e.target.readOnly)) return;
+    if (e.key === "ArrowLeft") step(1);
+    if (e.key === "ArrowRight") step(-1);
+    if (e.key === "Escape") close();
+  };
+  if ($("#lcTrChart")) drawTr();
+}
+
+// the Journal dashboard plus a max drawdown tile (trades in order of their exit, so overlapping trades on
+// different pairs count the way the account would have felt them)
+const labWithDD = (html, dd) =>
+  html.replace(
+    /(<div class="tiles">[\s\S]*?)(<\/div>\s*<div class="panel"><span class="eyebrow">Outcomes)/,
+    (m, a, b) => `${a}<div class="tile" style="grid-column:1/-1"><span class="eyebrow">Max drawdown</span><b class="${dd > 0 ? "neg" : ""}">${fmtR(-dd)}</b><small class="hint" style="margin:0">Biggest drop from a high in total R</small></div>${b}`
+  );
+
 function labBtView(b, stale) {
-  const s = b.sum,
-    cls = v => (v > 0 ? "pos" : v < 0 ? "neg" : "");
-  const kpi = (l, v, c = "") => `<div class="kpi"><span class="eyebrow">${l}</span><b class="${c}">${v}</b></div>`;
-  const few = s.n < 30 ? `<p class="hint" style="color:#e5a53b">Only ${s.n} closed trades: too few to trust the numbers. Add pairs or a longer period.</p>` : "";
+  const list = labJList(b),
+    rows = (b.all ? list : list.slice(-100)).slice().reverse(),
+    jp = [...new Set(b.trades.map(t => t.pair))].sort(),
+    J = list.map(([t, i]) => labAsJournal(t, i)),
+    D = ovData(J),
+    few = D.tk.length && D.tk.length < 30 ? `<p class="hint" style="color:#e5a53b;margin:0">Only ${D.tk.length} closed trades: too few to trust the numbers.</p>` : "";
   const sk = b.skipped,
-    skTxt = [sk.filtered && `${sk.filtered} triggers outside the context or direction`, sk.open && `${sk.open} while a position was open`, sk.noStop && `${sk.noStop} without a stop level`, sk.badStop && `${sk.badStop} with the stop on the wrong side`].filter(Boolean).join(" · ");
-  const rows = (b.all ? b.trades : b.trades.slice(-100)).slice().reverse();
-  const d5 = v => labFmt(v, v > 20 ? 3 : 5);
-  return `<div class="panel"><span class="eyebrow">Result · ${esc(b.card.name)}${stale ? " · the card changed since this run" : ""}</span>
-    <div class="kpis" style="margin-top:8px">${kpi("Trades", s.n)}${kpi("Win rate", fmtP(s.winRate))}${kpi("Avg R", fmtR(s.avgR), cls(s.avgR))}${kpi("Total R", fmtR(s.totalR), cls(s.totalR))}${kpi("Max drawdown", fmtR(-s.maxDD))}${kpi("W / BE / L", `${s.wins} / ${s.be} / ${s.losses}`)}</div>
-    ${few}
-    <p class="hint">${s.amb ? `${s.amb} trades had the stop and the target (or break-even) inside one 1H candle and were counted as the worse outcome. ` : ""}${s.open ? `${s.open} still open (not counted). ` : ""}${skTxt ? "Skipped: " + skTxt + "." : ""}</p>
-    ${labEquity(s.curve)}</div>
-  ${b.perPair.length > 1 ? `<div class="panel"><span class="eyebrow">Per pair</span><div class="tbl"><table><thead><tr><th style="text-align:left">Pair</th><th class="r">Trades</th><th class="r">Win rate</th><th class="r">Avg R</th><th class="r">Total R</th></tr></thead><tbody>${b.perPair.map(p => `<tr><td>${esc(p.pair)}</td><td class="r num">${p.sum.n}</td><td class="r num">${fmtP(p.sum.winRate)}</td><td class="r num ${cls(p.sum.avgR)}">${fmtR(p.sum.avgR)}</td><td class="r num ${cls(p.sum.totalR)}">${fmtR(p.sum.totalR)}</td></tr>`).join("")}</tbody></table></div></div>` : ""}
-  <div class="panel"><span class="eyebrow">Trades${b.all || b.trades.length <= 100 ? "" : " · last 100"}</span>
-    <div class="tbl"><table><thead><tr><th style="text-align:left">Entry (UTC)</th><th style="text-align:left">Pair</th><th style="text-align:left">Side</th>${b.card.steps.map((st, k) => `<th class="r">${LAB_TFN[st.tf]} phase</th>`).join("")}<th class="r">Entry</th><th class="r">Stop</th><th class="r">Target</th><th style="text-align:left">Exit</th><th class="r">R</th></tr></thead><tbody>
+    skTxt = [sk.open && `${sk.open} while a position was open`, sk.filtered && `${sk.filtered} outside the context`, sk.noStop && `${sk.noStop} without a stop level (e.g. no 100 after a BOS)`, sk.badStop && `${sk.badStop} with the stop or target on the wrong side`, sk.lowR && `${sk.lowR} with too little reward`].filter(Boolean).join(" · "),
+    amb = b.trades.filter(t => t.amb).length,
+    open = b.trades.filter(t => t.how === "open").length,
+    fib = b.card.entry.trigger === "fib";
+  const cls = v => (v > 0 ? "pos" : v < 0 ? "neg" : "");
+  return `<div class="panel"><div class="row spread" style="align-items:center;gap:8px;flex-wrap:wrap"><div><span class="eyebrow">Test journal${b.at ? ` · run ${labDate(b.at)}` : ""}${stale ? " · settings changed since this run" : ""}</span><h2>${esc(b.card.name)}</h2></div>
+    <div class="row" style="gap:6px">${jp.length > 1 ? `<select data-lcj="pair" style="width:auto" aria-label="Pair"><option value="">All pairs</option>${jp.map(p => `<option ${labJ.pair === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>` : ""}<select data-lcj="how" style="width:auto" aria-label="Result"><option value="">All results</option>${Object.entries(LAB_HOW).map(([k, l]) => `<option value="${k}" ${labJ.how === k ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
+    ${few}${amb || open || skTxt ? `<p class="hint" style="margin:4px 0 0">${amb ? `${amb} with stop and target in one 1H candle (counted as the worse outcome). ` : ""}${open ? `${open} still open (not counted). ` : ""}${skTxt ? "Skipped: " + skTxt + "." : ""}</p>` : ""}</div>
+  ${D.tk.length ? labWithDD(overviewHTML(D.tk, D.ps, D.o, { label: "this test" }), Backtest.summary(list.map(([t]) => t)).maxDD) : `<div class="panel"><p class="hint" style="margin:0">No closed trades${labJ.pair || labJ.how ? " with these filters" : ""}.</p></div>`}
+  ${b.perPair.length > 1 && !labJ.pair ? `<div class="panel"><span class="eyebrow">Per pair</span><div class="tbl"><table><thead><tr><th style="text-align:left">Pair</th><th class="r">Trades</th><th class="r">Win rate</th><th class="r">Avg R</th><th class="r">Total R</th></tr></thead><tbody>${b.perPair
+    .slice()
+    .sort((x, y) => y.sum.totalR - x.sum.totalR)
+    .map(p => `<tr class="clickrow" data-lcpair="${esc(p.pair)}" tabindex="0" title="Show only ${esc(p.pair)}"><td>${esc(p.pair)}</td><td class="r num">${p.sum.n}</td><td class="r num">${fmtP(p.sum.winRate)}</td><td class="r num ${cls(p.sum.avgR)}">${fmtR(p.sum.avgR)}</td><td class="r num ${cls(p.sum.totalR)}">${fmtR(p.sum.totalR)}</td></tr>`)
+    .join("")}</tbody></table></div></div>` : ""}
+  <div class="panel"><div class="row spread"><div><span class="eyebrow">${list.length} trades${b.all || list.length <= 100 ? "" : " · last 100"}</span><h2>Test trades</h2></div></div>
+    ${rows.length ? `<div class="tbl"><table class="trades"><thead><tr><th>Date</th><th>Pair</th><th>Phase</th>${fib ? "<th>Level</th>" : ""}<th>Exit</th><th>Result</th></tr></thead><tbody>
     ${rows
-      .map(
-        t => `<tr><td class="num">${new Date(t.t).toISOString().slice(0, 16).replace("T", " ")}</td><td>${esc(t.pair)}</td><td>${t.dir > 0 ? "Long" : "Short"}</td>${t.ctx.map(c => `<td class="r"><span style="color:${LAB_PH[c.phase]}">●</span> ${c.phase}</td>`).join("")}<td class="r num">${d5(t.entry)}</td><td class="r num">${d5(t.stop)}</td><td class="r num">${d5(t.target)}</td><td>${{ tp: "Target", sl: "Stop", be: "Break-even", open: "Open" }[t.how]}${t.exitT ? ` <small class="hint">${labDate(t.exitT)}</small>` : ""}${t.amb ? ` <small class="hint" title="Stop and target inside one 1H candle: counted as the worse outcome">⚑</small>` : ""}</td><td class="r num ${cls(t.r)}">${t.how === "open" ? `<span class="hint">${fmtR(t.r)}</span>` : fmtR(t.r)}</td></tr>`
-      )
-      .join("")}</tbody></table></div>
-    ${!b.all && b.trades.length > 100 ? `<button type="button" class="btn small ghost" id="lcAll">Show all ${b.trades.length}</button>` : ""}</div>`;
+      .map(([t, i]) => {
+        const oc = labRes4(t);
+        return `<tr class="clickrow" data-lctr="${i}" tabindex="0" title="Open trade"><td class="num c-date">${labDate(t.t)}</td><td class="c-pair">${esc(t.pair)} ${labDirAr(t.dir)}</td><td class="num c-phase">${t.ctx && t.ctx[0] ? t.ctx[0].phase : "—"}</td>${fib ? `<td class="num">${t.level ?? "—"}</td>` : ""}<td>${LAB_HOW[t.how]}${t.exitT ? ` <small class="hint">${labDate(t.exitT)}</small>` : ""}</td><td class="c-res"><span class="restag ${oc}">${{ win: "Win", loss: "Loss", be: "BE", open: "Open" }[oc]}${oc === "open" ? "" : `<b class="num">${fmtR(t.r)}</b>`}</span>${t.amb ? ` <span class="hint" title="Stop and target inside one 1H candle: counted as the worse outcome">⚑</span>` : ""}</td></tr>`;
+      })
+      .join("")}</tbody></table></div>` : `<p class="hint">No trades with these filters.</p>`}
+    ${!b.all && list.length > 100 ? `<button type="button" class="btn small ghost" id="lcAll">Show all ${list.length}</button>` : ""}</div>
+  ${labTradeCard(b)}`;
 }

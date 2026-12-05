@@ -56,7 +56,7 @@ test("simulate: target, stop, break-even, ambiguity, open", () => {
   // long, entry 1.0, stop 0.99, target 1.02, BE at +1R (1.01)
   assert.deepEqual(B.simulate([row(0, 1.005, 0.995), row(1, 1.021, 1.0)], 0, 1, 1, 0.99, 1.02, null).how, "tp");
   assert.equal(B.simulate([row(0, 1.005, 0.989)], 0, 1, 1, 0.99, 1.02, null).r, -1);
-  const be = B.simulate([row(0, 1.011, 1.0), row(1, 1.009, 0.999)], 0, 1, 1, 0.99, 1.02, 1);
+  const be = B.simulate([row(0, 1.011, 1.0), row(1, 1.009, 0.999)], 0, 1, 1, 0.99, 1.02, 1.01); // break-even price (1R)
   assert.equal(be.how, "be");
   assert.equal(be.r, 0);
   const amb = B.simulate([row(0, 1.03, 0.98)], 0, 1, 1, 0.99, 1.02, null);
@@ -109,4 +109,64 @@ test("runner: side filter", () => {
   assert.ok(longs.every(t => t.dir === 1));
   const both = B.run({ ...CARD, side: "both", steps: [] }, { h1 }).trades;
   assert.ok(both.some(t => t.dir === 1) && both.some(t => t.dir === -1));
+});
+
+test("fib model: one trade per fib, entry at 61.8 or 100, target on the FC at exactly the chosen R", () => {
+  const h1 = h1walk(260, 7);
+  const card = { pairs: ["X"], from: "", to: "", side: "phase", steps: [{ tf: "W1", phase: [] }], entry: { tf: "W1", trigger: "fib", levels: [61.8, 100] }, exit: { fc: 27, rr: 3, be: null } };
+  const { trades } = B.run(card, { h1 });
+  assert.ok(trades.length > 0, "some trades");
+  for (const t of trades) {
+    assert.ok(Math.abs(Math.abs(t.target - t.entry) / Math.abs(t.entry - t.stop) - 3) < 1e-9);
+    assert.ok(t.dir * (t.target - t.entry) > 0 && t.dir * (t.entry - t.stop) > 0);
+    if (t.how === "tp") assert.ok(Math.abs(t.r - 3) < 1e-9);
+  }
+  // same input, same trades
+  assert.deepEqual(B.run(card, { h1 }).trades, trades);
+  // shorts trade too (a sign slip once skipped every short as "stop on the wrong side")
+  const all = [7, 11, 13, 21, 33].flatMap(s => B.run(card, { h1: h1walk(260, s) }).trades);
+  assert.ok(all.some(t => t.dir === -1) && all.some(t => t.dir === 1), "longs and shorts");
+});
+
+test("phase lookback: no look-ahead, and a lookback longer than the history equals no lookback", () => {
+  const h1 = h1walk(200, 11);
+  const card = { pairs: ["X"], from: "", to: "", side: "phase", steps: [{ tf: "W1", phase: [] }], entry: { tf: "W1", trigger: "fib", levels: [61.8, 100] }, exit: { fc: 27, rr: 3, be: null } };
+  const all = B.run(card, { h1 }).trades;
+  assert.deepEqual(B.run({ ...card, lookback: 10000 }, { h1 }).trades, all);
+  const lb = { ...card, lookback: 30 };
+  const full = B.run(lb, { h1 }).trades,
+    cut = B.run(lb, { h1: h1.slice(0, 120 * 150) }).trades;
+  // trades closed before the cut are the same with or without the later candles
+  const end = h1[120 * 150 - 1][0];
+  const done = ts => ts.filter(t => t.exitT && t.exitT < end - 7 * 24 * H);
+  assert.deepEqual(done(cut), done(full).filter(t => done(cut).length && t.t <= done(cut).at(-1).t));
+});
+
+test("fib model levels: stop beyond the 100, target on a level or in R, break-even at a level, phase filter", () => {
+  const h1 = h1walk(260, 7);
+  const base = { pairs: ["X"], from: "", to: "", side: "phase", steps: [{ tf: "W1", phase: [] }], entry: { tf: "W1", trigger: "fib", levels: [61.8] }, ind: { fcA: 27, fcB: 68 } };
+  const lv = B.run({ ...base, stop: { kind: "level", level: "100", buffer: 0 }, exit: { target: "fc2", beMode: "level", beLevel: "ext" } }, { h1 }).trades;
+  assert.ok(lv.length > 0);
+  for (const t of lv) {
+    assert.ok(Math.abs(t.stop - t.l100) < 1e-12 && Math.abs(t.target - t.fc2) < 1e-12);
+    if (t.beLvl != null) assert.ok(Math.abs(t.beLvl - t.ext) < 1e-12);
+  }
+  const rr = B.run({ ...base, stop: { kind: "pips", pips: 20 }, exit: { target: "r", r: 2 } }, { h1 }).trades;
+  for (const t of rr) assert.ok(Math.abs(Math.abs(t.target - t.entry) / Math.abs(t.entry - t.stop) - 2) < 1e-9);
+  const p1 = B.run({ ...base, steps: [{ tf: "W1", phase: [1] }], stop: { kind: "rr" }, exit: { target: "fc1", rr: 3 } }, { h1 }).trades;
+  assert.ok(p1.every(t => t.ctx[0].phase === 1));
+});
+
+test("fib model: no 100 level (entry or stop) while the base comes from a BOS", () => {
+  for (const seed of [3, 7, 11, 19, 23]) {
+    const h1 = h1walk(260, seed);
+    const card = { pairs: ["X"], from: "", to: "", side: "phase", steps: [{ tf: "W1", phase: [] }], entry: { tf: "W1", trigger: "fib", levels: [61.8, 100] }, stop: { kind: "level", level: "100", buffer: 2 }, exit: { target: "fc1" }, ind: { fcA: 27, fcB: 68 } };
+    const { trades, skipped } = B.run(card, { h1 });
+    for (const t of trades) {
+      assert.ok(Number.isFinite(t.l100), "a stop beyond the 100 needs a 100 level");
+      assert.ok(Math.abs(t.stop - (t.l100 - t.dir * 2 * 0.0001)) < 1e-12);
+      if (t.level === 100) assert.ok(Math.abs(t.entry - t.l100) < 1e-12 || t.dir * (t.l100 - t.entry) > 0);
+    }
+    assert.ok(skipped.noStop >= 0);
+  }
 });

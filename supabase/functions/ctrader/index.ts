@@ -1,5 +1,6 @@
 // Trade Desk Edge Function. Holds the cTrader secret (env) and the tokens (td_tokens); everything that talks to cTrader goes through here.
-// Actions: start, exchange (link), overview, quote, symbols, review and send (step 3), deals and bars (read-only, for the journal).
+// Actions: start, exchange (link), overview, quote, symbols, review and send (step 3), deals (read-only, for the journal);
+// bars, data_status, data_start and data_exchange for the Lab's shared candles (one data link for everyone, never a prop account).
 //
 // Safety rules that live HERE, not in the page:
 //  - send only ever goes to demo accounts (live ones arrive in step 4) and only with a link that has the trading permission;
@@ -11,7 +12,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { plan, conversionPair } from "./plan.mjs";
 import { closedPositions } from "./deals.ts";
-import { trendbars, barPeriod } from "./bars.ts";
+import { trendbars, barPeriod, MAX_CHUNKS } from "./bars.ts";
 
 const CLIENT_ID = Deno.env.get("CTRADER_CLIENT_ID")!;
 const CLIENT_SECRET = Deno.env.get("CTRADER_CLIENT_SECRET")!;
@@ -275,6 +276,89 @@ async function runOrder(uid: string, orderId: string, mode: "review" | "send", e
   return { rows };
 }
 
+// ---- Lab candles: one shared data link (lab_data_link, set by an admin) fetches them for everyone, and the bucket
+// lab-candles keeps them, so each candle is fetched from cTrader once. The data link must not be a prop-firm account:
+// prop firms disable accounts over about 2000 requests a day, and a full candle download goes well past that.
+const PROP = /ftmo|funding\s*pips|funded|the\s*5ers|\be8\b|fxify|topstep|alpha\s*capital|blue\s*guardian|fintokei|maven|\bprop/i;
+const isProp = (broker: unknown) => PROP.test(String(broker ?? ""));
+const DATA_CAP = 1000; // cTrader requests a day through the data link (UTC day), half of what prop firms allow
+const LAB_START: Record<string, number> = { W1: Date.UTC(2012, 0, 1), H1: Date.UTC(2020, 3, 1) }; // same as the page's LAB_FROM
+// Candles are only fetched again after a new 4H close (4H candles close every 4 hours from 17:00 New York; none over the
+// weekend: after Friday 17:00 New York the next is Sunday 21:00), the same boundaries as the page's resampling (backtest.js).
+const HR = 3600e3;
+function nyOffset(t: number) {
+  const y = new Date(t).getUTCFullYear();
+  const sun = (m: number, n: number) => { const d = new Date(Date.UTC(y, m, 1)).getUTCDay(); return Date.UTC(y, m, 1 + ((7 - d) % 7) + 7 * (n - 1)); };
+  return t >= sun(2, 2) + 7 * HR && t < sun(10, 1) + 6 * HR ? -4 * HR : -5 * HR; // DST: 2nd Sunday of March to 1st Sunday of November
+}
+function last4hClose(now: number) {
+  const t = now - 60e3; // a minute's grace for the broker to finish the candle
+  const s = t + nyOffset(t) + 7 * HR; // 17:00 New York = 00:00
+  const day = Math.floor(s / 864e5), wd = (day + 4) % 7; // 0 = Sunday; in this frame Saturday and Sunday are the closed weekend
+  let sc = wd === 6 || wd === 0 ? (day - (wd === 6 ? 0 : 1)) * 864e5 : Math.floor(s / (4 * HR)) * 4 * HR;
+  if (sc === day * 864e5 && wd === 1) sc -= 2 * 864e5; // Sunday 17:00 opens the week, it closes nothing: the last close is Friday's
+  return t - (s - sc);
+}
+const BUCKET = "lab-candles";
+const today = () => new Date().toISOString().slice(0, 10);
+
+async function dataLink() {
+  const { data: a } = await admin.from("lab_data_link").select("*").eq("id", 1).maybeSingle();
+  if (!a) throw new Error("No data account linked for the Lab yet: an admin links one at the top of the Lab");
+  if (isProp(a.broker)) throw new Error("The Lab's data account is a prop-firm account: link another one at the top of the Lab");
+  if (new Date(a.expires_at).getTime() - Date.now() > 24 * 3600_000) return { a, token: a.access_token as string };
+  const j = await tokenCall({ grant_type: "refresh_token", refresh_token: a.refresh_token });
+  const { error } = await admin.from("lab_data_link").update({
+    access_token: j.accessToken, refresh_token: j.refreshToken, expires_at: new Date(Date.now() + Number(j.expiresIn) * 1000).toISOString(),
+  }).eq("id", 1);
+  if (error) throw new Error("could not store the data link's tokens");
+  return { a, token: j.accessToken as string };
+}
+const usedToday = (a: any) => (a && String(a.day) === today() ? Number(a.requests) : 0);
+
+async function cacheGet(path: string) {
+  const { data, error } = await admin.storage.from(BUCKET).download(path);
+  return error || !data ? null : JSON.parse(await data.text());
+}
+async function cachePut(path: string, k: unknown) {
+  const { error } = await admin.storage.from(BUCKET).upload(path, new Blob([JSON.stringify(k)], { type: "application/json" }), { upsert: true });
+  if (error) throw new Error("could not store candles");
+}
+
+// rows of one pair and period from the shared cache, topped up from cTrader when fetched before the last 4H close (at most 25 chunks a call:
+// a first download takes several calls, `more` says to call again). `limited`: today's cap stopped a needed top-up.
+async function labCandles(sym: string, period: string, from: number, to: number) {
+  const { a, token } = await dataLink();
+  const path = `${a.ctid_account_id}/${sym}/${period}.json`; // per data account: another broker starts a fresh cache
+  const k = (await cacheGet(path)) ?? { start: LAB_START[period] ?? LAB_START.H1, upto: LAB_START[period] ?? LAB_START.H1, rows: [] };
+  const now = Date.now();
+  let limited = false;
+  const close = last4hClose(now);
+  if (k.upto < close) {
+    const left = DATA_CAP - usedToday(a) - 4; // 4: app and account sign-in, symbol lookup
+    if (left <= 0) limited = true;
+    else {
+      const last = k.rows.length ? k.rows[k.rows.length - 1][0] : k.start;
+      const f0 = Math.min(k.upto, last); // the last stored candle again: it may have been open
+      let n = 2;
+      const r = await inAccount(a, token, async (c, id) => {
+        if (!k.symbolId) {
+          const info = await symbolInfo(c, id, sym);
+          (k.symbolId = info.symbolId), (k.digits = info.digits), (n += 2);
+        }
+        return await trendbars(c, id, k.symbolId, k.digits, period, f0, now, Math.min(MAX_CHUNKS, left));
+      });
+      const { error: se } = await admin.rpc("lab_data_spend", { n: n + r.requests });
+      k.rows = k.rows.filter((x: number[]) => x[0] < f0).concat(r.rows.filter((x: number[]) => x[0] >= f0));
+      k.upto = r.next;
+      await cachePut(path, k);
+      if (se) throw new Error("could not count the data account's requests"); // no count, no further downloads
+    }
+  }
+  const more = k.upto < close;
+  return { rows: k.rows.filter((x: number[]) => x[0] >= from && x[0] < to), upto: k.upto, more, limited: more && limited, account: a.label };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
@@ -350,21 +434,45 @@ Deno.serve(async (req) => {
       return json({ accounts });
     }
 
-    // read-only: historical candles for the Lab. body: { symbol, period: M1|H1|H4|D1|W1, from: ms, to: ms }
-    // returns { rows: [t, o, h, l, c, volume], next }; when next < to, call again from next
+    // read-only: historical candles for the Lab, from the shared cache (see labCandles). body: { symbol, period: H1|W1|…, from: ms, to: ms }
+    // returns { rows: [t, o, h, l, c, volume] with from <= t < to, upto, more, limited }; while more, call again
     if (body.action === "bars") {
       const sym = String(body.symbol ?? "").toUpperCase().replace(/[^A-Z0-9._#]/g, "").slice(0, 20);
       const period = barPeriod(String(body.period ?? ""));
       const to = Math.min(Number(body.to) || Date.now(), Date.now()), from = Number(body.from) || 0;
       if (!sym || !period || !(from > 0 && from < to)) return json({ error: "need symbol, period and a from/to range" }, 400);
-      const { data: accts } = await admin.from("td_accounts").select("*").eq("user_id", uid).order("is_live").order("created_at").limit(1);
-      const a = accts?.[0]; // a demo account first: the candles are the broker's either way
-      if (!a) return json({ error: "Link a cTrader account first (Accounts tab)" }, 400);
-      const r = await inAccount(a, await accessToken(uid), async (c, id) => {
-        const info = await symbolInfo(c, id, sym);
-        return await trendbars(c, id, info.symbolId, info.digits, period, from, to);
+      return json({ symbol: sym, period, ...(await labCandles(sym, period, from, to)) });
+    }
+
+    // the Lab's data account: anyone approved sees which one it is; only an admin links it
+    if (body.action === "data_status") {
+      const { data: a } = await admin.from("lab_data_link").select("label,broker,is_live,linked_at,day,requests").eq("id", 1).maybeSingle();
+      return json({ linked: !!a, label: a?.label ?? null, broker: a?.broker ?? null, is_live: !!a?.is_live, linked_at: a?.linked_at ?? null,
+        today: usedToday(a), cap: DATA_CAP, admin: !!ad });
+    }
+    if (body.action === "data_start" || body.action === "data_exchange") {
+      if (!ad) return json({ error: "only an admin links the Lab's data account" }, 403);
+      if (body.action === "data_start") {
+        const q = new URLSearchParams({ client_id: CLIENT_ID, redirect_uri: body.redirect_uri, scope: "accounts", product: "web" });
+        return json({ url: `https://id.ctrader.com/my/settings/openapi/grantingaccess/?${q}` });
+      }
+      const j = await tokenCall({ grant_type: "authorization_code", code: body.code, redirect_uri: body.redirect_uri });
+      const c = await open(true); // live host lists all accounts of the cTID
+      let list: any[];
+      try { list = (await c.send(T.accListReq, { accessToken: j.accessToken })).ctidTraderAccount ?? []; }
+      finally { c.close(); }
+      // a cTrader ID that also holds prop-firm accounts is refused outright: the data link must never be able to reach one
+      const prop = list.filter((x) => isProp(x.brokerTitleShort));
+      if (prop.length) return json({ error: `this cTrader ID also has prop-firm accounts (${[...new Set(prop.map((x) => x.brokerTitleShort))].join(", ")}): sign in with a separate cTrader ID that only has a regular broker's demo account` }, 400);
+      const x = list.slice().sort((p, q) => Number(!!p.isLive) - Number(!!q.isLive))[0]; // a demo first
+      if (!x) return json({ error: "this cTrader ID has no accounts: open a demo account at a broker first" }, 400);
+      const label = `${x.brokerTitleShort ?? "cTrader"} ${x.traderLogin ?? x.ctidTraderAccountId}`;
+      const { error } = await admin.from("lab_data_link").upsert({
+        id: 1, access_token: j.accessToken, refresh_token: j.refreshToken, expires_at: new Date(Date.now() + Number(j.expiresIn) * 1000).toISOString(),
+        ctid_account_id: x.ctidTraderAccountId, is_live: !!x.isLive, broker: x.brokerTitleShort ?? null, label, linked_by: uid, linked_at: new Date().toISOString(),
       });
-      return json({ symbol: sym, period, ...r, account: a.label });
+      if (error) throw new Error("could not store the data link");
+      return json({ label, is_live: !!x.isLive });
     }
 
     if (body.action === "overview") {

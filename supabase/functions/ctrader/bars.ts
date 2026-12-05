@@ -8,12 +8,12 @@ export const MAX_CHUNKS = 25; // per call; the page asks for the next piece itse
 
 export const barPeriod = (p: string) => (p in PERIOD ? p : null);
 
-// returns [t ms, o, h, l, c, volume] rows, oldest first, prices rounded to the symbol's digits
-export async function trendbars(c: any, id: number, symbolId: number, digits: number, period: string, from: number, to: number) {
+// returns [t ms, o, h, l, c, volume] rows (and the number of requests made), oldest first, prices rounded to the symbol's digits
+export async function trendbars(c: any, id: number, symbolId: number, digits: number, period: string, from: number, to: number, maxChunks = MAX_CHUNKS) {
   const day = 864e5, step = CHUNK[period] * day, out: number[][] = [];
   const px = (v: number) => +(v / 1e5).toFixed(digits); // trendbar prices are in 1/100000 of a unit
   let n = 0;
-  for (let a = from; a < to && n < MAX_CHUNKS; a += step, n++) {
+  for (let a = from; a < to && n < maxChunks; a += step, n++) {
     if (n) await new Promise((r) => setTimeout(r, 350));
     const r = await c.send(TRENDBARS_REQ, { ctidTraderAccountId: id, symbolId, period: PERIOD[period], fromTimestamp: a, toTimestamp: Math.min(a + step, to) });
     for (const b of r.trendbar ?? []) {
@@ -23,5 +23,5 @@ export async function trendbars(c: any, id: number, symbolId: number, digits: nu
   }
   out.sort((x, y) => x[0] - y[0]);
   const rows = out.filter((x, i) => !i || x[0] !== out[i - 1][0]); // chunk edges can repeat a bar
-  return { rows, next: Math.min(from + n * step, to) }; // next < to: call again from `next`
+  return { rows, next: Math.min(from + n * step, to), requests: n }; // next < to: call again from `next`
 }
