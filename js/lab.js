@@ -281,7 +281,7 @@ function labChart(bars, out, i0, n) {
   <g clip-path="url(#labClip)">${bg}${candles}
   ${ind.levels ? `<path d="${step("lvl")}" fill="none" stroke="#4a63ff" stroke-opacity=".55" stroke-width="1.5"/>
   <path d="${bocP}" fill="none" stroke="#8e44ad" stroke-opacity=".8" stroke-width="2"/>` : ""}
-  ${ind.fc ? `<path d="${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcA) : NaN))}${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcB) : NaN))}" fill="none" stroke="#089981" stroke-opacity=".7" stroke-width="1.5"/>` : ""}
+  ${ind.fc ? `<path d="${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcA) : NaN))}${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcB) : NaN))}" fill="none" stroke="#089981" stroke-opacity=".7" stroke-width="1.5" stroke-dasharray="5 4"/>` : ""}
   ${ms ? `<path d="${ms}" fill="none" stroke="${esc(ind.msColor)}" stroke-width="2" stroke-linejoin="round"/>` : ""}
   ${pline}${dots}${tags}${swl}</g>
   <line id="labCross" x1="-10" x2="-10" y1="${T}" y2="${H - Bm}" stroke="var(--muted)" stroke-dasharray="3 3" pointer-events="none"/>
