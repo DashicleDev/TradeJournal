@@ -201,8 +201,11 @@ function labChart(bars, out, i0, n) {
       : O.map((o, i) => (i && o.phase ? `<line x1="${x(i - 1)}" y1="${y(B[i - 1].c)}" x2="${x(i)}" y2="${y(B[i].c)}" stroke="${LAB_PH[o.phase]}" stroke-width="2"/>` : "")).join("");
   // level lines: horizontal pieces only, a new value starts a new piece (no vertical joins)
   // tag: small text above the start of every piece (fib levels)
+  // sizes in screen pixels: the chart is stretched to its box, so 1 px = W / box width chart units
   let lvTags = "";
-  const lvTag = (px, v, tag) => tag && (lvTags += `<text x="${(px + 2).toFixed(1)}" y="${(y(v) - 3).toFixed(1)}" font-size="9" fill="#1f3fb8">${tag}</text>`);
+  const boxW = labFull ? innerWidth - 40 : document.getElementById("labChartBox")?.clientWidth || (document.getElementById("view-lab")?.clientWidth || W) - 36,
+    pxu = W / Math.max(200, boxW);
+  const lvTag = (px, v, tag) => tag && (lvTags += `<text x="${(px + 2 * pxu).toFixed(1)}" y="${(y(v) - 2 * pxu).toFixed(1)}" style="font-size:${(10 * pxu).toFixed(1)}px" fill="#1f3fb8">${tag}</text>`);
   const step = (k, tag) => {
     let s = "",
       last = NaN;
