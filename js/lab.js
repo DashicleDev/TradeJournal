@@ -276,13 +276,14 @@ function labChart(bars, out, i0, n) {
   const yt = [0, 0.25, 0.5, 0.75, 1].map(f => lo + (hi - lo) * f);
   const years = B.map((b, i) => [i, new Date(b.t).getUTCFullYear()]).filter(([i, yr], k, a) => k && yr !== a[k - 1][1]);
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Weekly candles of ${esc(labRes.pair)} with the phase of each week" style="display:block;background:#9c9c9c;border-radius:6px;--line:rgba(0,0,0,.14);--muted:#2b2b2b">
+  <style>#labChartBox line,#labChartBox path,#labChartBox rect,#labChartBox circle{vector-effect:non-scaling-stroke}</style>
   ${yt.map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${W - R + 6}" y="${y(v) + 4}" font-size="11" fill="var(--muted)">${labFmt(v, d)}</text>`).join("")}
   ${years.map(([i, yr]) => `<line x1="${x(i) - dx / 2}" x2="${x(i) - dx / 2}" y1="${T}" y2="${H - Bm}" stroke="var(--line)" stroke-dasharray="2 3"/><text x="${x(i) - dx / 2 + 3}" y="${H - 6}" font-size="11" fill="var(--muted)">${yr}</text>`).join("")}
   <defs><clipPath id="labClip"><rect x="0" y="${T}" width="${W - R}" height="${H - T - Bm}"/></clipPath></defs>
   <g clip-path="url(#labClip)">${bg}${candles}
-  ${ind.levels ? `<path d="${step("lvl")}" fill="none" stroke="#4a63ff" stroke-opacity=".55" stroke-width="1.5"/>
+  ${ind.levels ? `<path d="${step("lvl")}" fill="none" stroke="#4a63ff" stroke-opacity=".55" stroke-width="1"/>
   <path d="${bocP}" fill="none" stroke="#000" stroke-width="2"/>` : ""}
-  ${ind.fc ? `<path d="${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcA) : NaN))}${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcB) : NaN))}" fill="none" stroke="#4a63ff" stroke-opacity=".55" stroke-width="1.5" stroke-dasharray="5 4"/>` : ""}
+  ${ind.fc ? `<path d="${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcA) : NaN))}${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcB) : NaN))}" fill="none" stroke="#4a63ff" stroke-opacity=".55" stroke-width="1" stroke-dasharray="5 4"/>` : ""}
   ${ms ? `<path d="${ms}" fill="none" stroke="${esc(ind.msColor)}" stroke-width="2" stroke-linejoin="round"/>` : ""}
   ${pline}${dots}${tags}${swl}</g>
   <line id="labCross" x1="-10" x2="-10" y1="${T}" y2="${H - Bm}" stroke="var(--muted)" stroke-dasharray="3 3" pointer-events="none"/>
