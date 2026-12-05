@@ -200,13 +200,20 @@ function labChart(bars, out, i0, n) {
       ? ""
       : O.map((o, i) => (i && o.phase ? `<line x1="${x(i - 1)}" y1="${y(B[i - 1].c)}" x2="${x(i)}" y2="${y(B[i].c)}" stroke="${LAB_PH[o.phase]}" stroke-width="2"/>` : "")).join("");
   // level lines: horizontal pieces only, a new value starts a new piece (no vertical joins)
-  const step = k => {
+  // tag: small text above the start of every piece (fib levels)
+  let lvTags = "";
+  const lvTag = (px, v, tag) => tag && (lvTags += `<text x="${(px + 2).toFixed(1)}" y="${(y(v) - 3).toFixed(1)}" font-size="9" fill="#1f3fb8">${tag}</text>`);
+  const step = (k, tag) => {
     let s = "",
       last = NaN;
     O.forEach((o, i) => {
       const v = typeof k === "function" ? k(o, i) : o[k];
       if (Number.isNaN(v)) return (last = NaN);
-      s += `${v === last ? "" : `M${(x(i) - dx / 2).toFixed(1)},${y(v).toFixed(1)}`}H${(x(i) + dx / 2).toFixed(1)}`;
+      if (v !== last) {
+        s += `M${(x(i) - dx / 2).toFixed(1)},${y(v).toFixed(1)}`;
+        lvTag(x(i) - dx / 2, v, tag);
+      }
+      s += `H${(x(i) + dx / 2).toFixed(1)}`;
       last = v;
     });
     return s;
@@ -256,23 +263,30 @@ function labChart(bars, out, i0, n) {
     });
   // BOC like the indicator: one horizontal line per BOC, from the candle it comes from to where the next BOC
   // starts; not drawn while the leg is provisional (the BOC then still follows the close)
-  let bocP = "";
-  if (ind.levels) {
+  // The 100 level the same way, from the HL / LH (or BOS swing) candle its body comes from
+  const fromCandle = (vk, tk, skipProv, tag) => {
+    let d = "";
     const at = new Map(bars.map((b, i) => [b.t, i])),
       X = gi => x(gi - s0).toFixed(1);
     let cur = null;
     const end = gi => {
-      if (cur && gi > s0 - 2 && cur.a < s0 + B.length + 1) bocP += `M${X(cur.a)},${y(cur.v).toFixed(1)}H${X(gi)}`;
+      if (cur && gi > s0 - 2 && cur.a < s0 + B.length + 1) {
+        d += `M${X(cur.a)},${y(cur.v).toFixed(1)}H${X(gi)}`;
+        lvTag(Math.max(L, +X(cur.a)), cur.v, tag);
+      }
       cur = null;
     };
     out.forEach((o, gi) => {
-      if (Number.isNaN(o.boc) || o.prov) return end(cur ? cur.last : gi);
-      if (cur && cur.v === o.boc && cur.t === o.bocT) return (cur.last = gi);
+      if (Number.isNaN(o[vk]) || (skipProv && o.prov)) return end(cur ? cur.last : gi);
+      if (cur && cur.v === o[vk] && cur.t === o[tk]) return (cur.last = gi);
       end(gi);
-      cur = { v: o.boc, t: o.bocT, a: at.has(o.bocT) ? Math.min(at.get(o.bocT), gi) : gi, last: gi };
+      cur = { v: o[vk], t: o[tk], a: at.has(o[tk]) ? Math.min(at.get(o[tk]), gi) : gi, last: gi };
     });
     end(cur ? cur.last : 0);
-  }
+    return d;
+  };
+  const bocP = ind.levels ? fromCandle("boc", "bocT", true) : "",
+    b100P = ind.levels ? fromCandle("base", "baseT", false, "100") : "";
   const yt = [0, 0.25, 0.5, 0.75, 1].map(f => lo + (hi - lo) * f);
   const years = B.map((b, i) => [i, new Date(b.t).getUTCFullYear()]).filter(([i, yr], k, a) => k && yr !== a[k - 1][1]);
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Weekly candles of ${esc(labRes.pair)} with the phase of each week" style="display:block;background:#9c9c9c;border-radius:6px;--line:rgba(0,0,0,.14);--muted:#2b2b2b">
@@ -281,11 +295,11 @@ function labChart(bars, out, i0, n) {
   ${years.map(([i, yr]) => `<line x1="${x(i) - dx / 2}" x2="${x(i) - dx / 2}" y1="${T}" y2="${H - Bm}" stroke="var(--line)" stroke-dasharray="2 3"/><text x="${x(i) - dx / 2 + 3}" y="${H - 6}" font-size="11" fill="var(--muted)">${yr}</text>`).join("")}
   <defs><clipPath id="labClip"><rect x="0" y="${T}" width="${W - R}" height="${H - T - Bm}"/></clipPath></defs>
   <g clip-path="url(#labClip)">${bg}${candles}
-  ${ind.levels ? `<path d="${step("lvl")}${step("base")}" fill="none" stroke="#1f3fb8" stroke-width="1"/>
+  ${ind.levels ? `<path d="${step(o => (o.prov ? NaN : o.lvl), "61.8")}${b100P}" fill="none" stroke="#1f3fb8" stroke-width="1"/>
   <path d="${bocP}" fill="none" stroke="#000" stroke-width="2"/>` : ""}
-  ${ind.fc ? `<path d="${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcA) : NaN))}${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcB) : NaN))}" fill="none" stroke="#1f3fb8" stroke-width="1" stroke-dasharray="5 4"/>` : ""}
+  ${ind.fc ? `<path d="${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcA) : NaN), `-${ind.fcA}`)}${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcB) : NaN), `-${ind.fcB}`)}" fill="none" stroke="#1f3fb8" stroke-width="1" stroke-dasharray="5 4"/>` : ""}
   ${ms ? `<path d="${ms}" fill="none" stroke="${esc(ind.msColor)}" stroke-width="2" stroke-linejoin="round"/>` : ""}
-  ${pline}${dots}${tags}${swl}</g>
+  ${lvTags}${pline}${dots}${tags}${swl}</g>
   <line id="labCross" x1="-10" x2="-10" y1="${T}" y2="${H - Bm}" stroke="var(--muted)" stroke-dasharray="3 3" pointer-events="none"/>
   <g id="labCrossY" visibility="hidden" pointer-events="none"><line x1="${L}" x2="${W - R}" y1="0" y2="0" stroke="var(--muted)" stroke-dasharray="3 3"/><rect x="${W - R + 1}" y="-9" width="${R - 2}" height="18" rx="3" fill="#d1d4dc"/><text x="${W - R + 6}" y="4" font-size="11" fill="#131722"></text></g></svg>`;
 }

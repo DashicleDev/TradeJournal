@@ -33,7 +33,7 @@ const PhaseEngine = (() => {
       runLow: NA, runLowBodyLow: NA, runLowIdx: NA,
       candHH: NA, candHHBodyTop: NA, candHHIdx: NA,
       candLL: NA, candLLBodyLow: NA, candLLIdx: NA,
-      swLowBody: NA, swHighBody: NA,
+      swLowBody: NA, swHighBody: NA, swLowBodyT: NA, swHighBodyT: NA, runLowT: NA, runHighT: NA, baseT: NA,
       lastDir: 0,
       bearRunLow: NA, bullRunHigh: NA, bearRunLowT: NA, bullRunHighT: NA,
       candHHBocT: NA, candLLBocT: NA, lastHHBocT: NA, lastLLBocT: NA, bocT: NA,
@@ -64,8 +64,14 @@ const PhaseEngine = (() => {
       const pC = p.c, pO = p.o, pH = p.h, pL = p.l;
 
       // Inner swing pivots (body of the more extreme candle of the pair)
-      if (s.lastDir === -1 && isUp) s.swLowBody = pL <= low ? Math.min(pO, pC) : Math.min(open, close);
-      if (s.lastDir === 1 && isDown) s.swHighBody = pH >= high ? Math.max(pO, pC) : Math.max(open, close);
+      if (s.lastDir === -1 && isUp) {
+        s.swLowBody = pL <= low ? Math.min(pO, pC) : Math.min(open, close);
+        s.swLowBodyT = pL <= low ? p.t : time;
+      }
+      if (s.lastDir === 1 && isDown) {
+        s.swHighBody = pH >= high ? Math.max(pO, pC) : Math.max(open, close);
+        s.swHighBodyT = pH >= high ? p.t : time;
+      }
 
       // Candidate HH
       if (na(s.lastHH) || pC > s.lastHH || (s.lastSwing !== 1 && s.trend !== 1 && !na(s.lastLH) && pC > s.lastLH))
@@ -93,12 +99,14 @@ const PhaseEngine = (() => {
           s.runHigh = high;
           s.runHighBodyTop = Math.max(open, close);
           s.runHighIdx = bar_index;
+          s.runHighT = time;
         }
       if (s.lastSwing === 1 && !na(s.lastHHIdx) && bar_index > s.lastHHIdx && na(s.candHH))
         if (na(s.runLow) || low < s.runLow) {
           s.runLow = low;
           s.runLowBodyLow = Math.min(open, close);
           s.runLowIdx = bar_index;
+          s.runLowT = time;
         }
 
       // Confirm HH
@@ -109,13 +117,16 @@ const PhaseEngine = (() => {
         s.pivP = s.candHH;
         s.lastLH = NA;
         let baseNew = NA,
+          baseNewT = NA,
           brkNew = s.lastLL;
         if (s.lastSwing === 1 && !na(s.runLowIdx)) {
           s.lastHL = s.runLow;
           baseNew = s.runLowBodyLow;
+          baseNewT = s.runLowT;
           brkNew = s.runLow;
-        } else if (s.lastSwing === -1 && !na(s.lastLLBodyLow)) baseNew = s.lastLLBodyLow; // BOS: fib from the HH wick to the LL body (rules 2026-12-05h)
-        else baseNew = !na(s.swLowBody) && s.swLowBody < s.candHH ? s.swLowBody : s.lastLLBodyLow;
+        } else if (s.lastSwing === -1 && !na(s.lastLLBodyLow)) [baseNew, baseNewT] = [s.lastLLBodyLow, s.lastLLBocT]; // BOS: fib from the HH wick to the LL body (rules 2026-12-05h)
+        else if (!na(s.swLowBody) && s.swLowBody < s.candHH) [baseNew, baseNewT] = [s.swLowBody, s.swLowBodyT];
+        else [baseNew, baseNewT] = [s.lastLLBodyLow, s.lastLLBocT];
         s.bos = s.lastSwing === -1 && s.trend === -1;
         s.hhStreak = s.lastSwing === 1 ? s.hhStreak + 1 : 1;
         s.llStreak = 0;
@@ -126,16 +137,18 @@ const PhaseEngine = (() => {
         s.lastHHBocT = s.candHHBocT;
         s.lastSwing = 1;
         s.candHH = NA;
-        s.runLow = s.runLowBodyLow = s.runLowIdx = NA;
+        s.runLow = s.runLowBodyLow = s.runLowIdx = s.runLowT = NA;
         if (close <= open) {
           s.runLow = low;
           s.runLowBodyLow = Math.min(open, close);
           s.runLowIdx = bar_index;
+          s.runLowT = time;
         }
         s.ext = s.lastHH;
         s.boc = s.lastHHBodyTop;
         s.bocT = s.lastHHBocT;
         s.base = baseNew;
+        s.baseT = baseNewT;
         s.brkLvl = brkNew;
         s.refDir = 1;
         newSwing = 1;
@@ -148,13 +161,16 @@ const PhaseEngine = (() => {
         s.pivP = s.candLL;
         s.lastHL = NA;
         let baseNew = NA,
+          baseNewT = NA,
           brkNew = s.lastHH;
         if (s.lastSwing === -1 && !na(s.runHighIdx)) {
           s.lastLH = s.runHigh;
           baseNew = s.runHighBodyTop;
+          baseNewT = s.runHighT;
           brkNew = s.runHigh;
-        } else if (s.lastSwing === 1 && !na(s.lastHHBodyTop)) baseNew = s.lastHHBodyTop; // BOS: fib from the LL wick to the HH body (rules 2026-12-05h)
-        else baseNew = !na(s.swHighBody) && s.swHighBody > s.candLL ? s.swHighBody : s.lastHHBodyTop;
+        } else if (s.lastSwing === 1 && !na(s.lastHHBodyTop)) [baseNew, baseNewT] = [s.lastHHBodyTop, s.lastHHBocT]; // BOS: fib from the LL wick to the HH body (rules 2026-12-05h)
+        else if (!na(s.swHighBody) && s.swHighBody > s.candLL) [baseNew, baseNewT] = [s.swHighBody, s.swHighBodyT];
+        else [baseNew, baseNewT] = [s.lastHHBodyTop, s.lastHHBocT];
         s.bos = s.lastSwing === 1 && s.trend === 1;
         s.llStreak = s.lastSwing === -1 ? s.llStreak + 1 : 1;
         s.hhStreak = 0;
@@ -165,16 +181,18 @@ const PhaseEngine = (() => {
         s.lastLLBocT = s.candLLBocT;
         s.lastSwing = -1;
         s.candLL = NA;
-        s.runHigh = s.runHighBodyTop = s.runHighIdx = NA;
+        s.runHigh = s.runHighBodyTop = s.runHighIdx = s.runHighT = NA;
         if (close >= open) {
           s.runHigh = high;
           s.runHighBodyTop = Math.max(open, close);
           s.runHighIdx = bar_index;
+          s.runHighT = time;
         }
         s.ext = s.lastLL;
         s.boc = s.lastLLBodyLow;
         s.bocT = s.lastLLBocT;
         s.base = baseNew;
+        s.baseT = baseNewT;
         s.brkLvl = brkNew;
         s.refDir = -1;
         newSwing = 1;
@@ -196,6 +214,7 @@ const PhaseEngine = (() => {
           oldLvl = na(s.base) ? NA : s.ext - od * o.fib * Math.abs(s.ext - s.base),
           backTo2 = ph0 === 3 && !na(oldLvl) && (od === 1 ? low <= oldLvl : high >= oldLvl);
         s.base = pb;
+        s.baseT = od === 1 ? s.lastHHBocT : s.lastLLBocT;
         s.brkLvl = s.ext;
         s.ext = od === 1 ? low : high;
         if (od === 1) {
@@ -324,12 +343,13 @@ const PhaseEngine = (() => {
         // phase 4 ends at the first against-colour candle (rules 2026-12-05f: no new extreme needed; a wick is not a
         // new HH / LL). Only when the run closed beyond the last swing do the fib and BOC move
         if ((!na(s.p4Ext) || phase0 === 4) && against) {
-          const newBase = d === 1 ? s.swLowBody : s.swHighBody;
+          const newBase = d === 1 ? s.swLowBody : s.swHighBody,
+            newBaseT = d === 1 ? s.swLowBodyT : s.swHighBodyT;
           if (closeBeyondExt && !na(s.p4Ext)) {
             s.ext = s.p4Ext;
             s.boc = bocCand;
             s.bocT = d === 1 ? nz(s.bullRunHighT, p ? p.t : NA) : nz(s.bearRunLowT, p ? p.t : NA);
-            if (!na(newBase) && (d === 1 ? newBase < s.ext : newBase > s.ext)) s.base = newBase;
+            if (!na(newBase) && (d === 1 ? newBase < s.ext : newBase > s.ext)) [s.base, s.baseT] = [newBase, newBaseT];
             lvl = s.ext - s.refDir * o.fib * Math.abs(s.ext - s.base);
           }
           s.phase = 1;
@@ -379,6 +399,7 @@ const PhaseEngine = (() => {
       bos: s.bos,
       ext: s.ext,
       base: s.base,
+      baseT: s.baseT, // time of the candle the 100 level (base body) comes from
       boc: s.boc,
       bocT: s.bocT,
       lvl,

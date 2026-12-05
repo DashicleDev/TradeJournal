@@ -197,3 +197,15 @@ test("rules 2026-12-05h: a BOS pulls the fib from the new extreme wick to the bo
   }
   assert.ok(flips > 10);
 });
+
+test("the 100 level (base) comes from a body edge of the candle at baseT", () => {
+  for (const seed of [5, 9, 13]) {
+    const B = walk(400, seed),
+      at = new Map(B.map(b => [b.t, b]));
+    E.run(B).forEach(o => {
+      if (Number.isNaN(o.base)) return;
+      const b = at.get(o.baseT);
+      assert.ok(b && (o.base === Math.min(b.o, b.c) || o.base === Math.max(b.o, b.c)));
+    });
+  }
+});
