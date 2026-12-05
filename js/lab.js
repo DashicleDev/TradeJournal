@@ -468,6 +468,89 @@ function labChartBind() {
 // indicator settings, the same as the Weekly Phase Detector inputs: behind the cog on the chart
 let labCog = false;
 // indicator settings, the same as the Pine indicator's: Style (what is drawn) and Rules (re-runs the engine)
+// its styles live here, not in app.css, so a cached stylesheet can never leave the panel unstyled
+(() => {
+  if (document.getElementById("labset-css")) return;
+  const st = document.createElement("style");
+  st.id = "labset-css";
+  st.textContent = `/* Lab: indicator settings panel (Style / Rules) */
+.labset {
+  position: absolute;
+  top: 0;
+  right: 72px;
+  z-index: 5;
+  width: 320px;
+  max-width: calc(100% - 16px);
+  max-height: min(70vh, 460px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  font-size: 13px;
+  color: var(--ink);
+}
+.labset .ls-top,
+.labset .ls-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+}
+.labset .ls-top { border-bottom: 1px solid var(--line); }
+.labset .ls-foot { border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.labset .ls-body { overflow: auto; padding: 4px 12px 10px; }
+.labset .ls-segs { gap: 4px; flex-wrap: nowrap; }
+.labset .ls-segs label.seg span { padding: 4px 10px; font-size: 13px; }
+.labset .ls-x {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+.labset .ls-x:hover { color: var(--ink); }
+.labset .ls-sec { padding: 8px 0 4px; }
+.labset .ls-sec + .ls-sec { border-top: 1px solid var(--line); }
+.labset .ls-h {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+.labset .ls-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+}
+.labset .ls-tog { display: flex; align-items: center; gap: 8px; cursor: pointer; flex: 1; }
+.labset .ls-tog input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.labset .ls-num { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
+.labset .ls-num input {
+  width: 56px;
+  padding: 3px 6px;
+  font-size: 13px;
+  text-align: right;
+}
+.labset .ls-sws { display: inline-flex; gap: 8px; }
+.labset .ls-sw { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); font-size: 12px; }
+.labset input[type="color"] {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: none;
+  cursor: pointer;
+}`;
+  document.head.appendChild(st);
+})();
 let labCogTab = "style";
 function labIndPanel() {
   const I = labInd(),
