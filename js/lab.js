@@ -214,10 +214,10 @@ function labChart(bars, out, i0, n) {
   const candles = B.map((b, i) => {
     const pc = i + s0 > 0 ? bars[i + s0 - 1].c : b.o,
       up = ind.pcColor ? b.c >= pc : b.c >= b.o,
-      c = up ? "#4a63ff" : "#e5484d",
+      c = up ? "#4b77ef" : "#e75f61", // TradingView chart colours: body blue / red, dark border and wick
       top = y(Math.max(b.o, b.c)),
       h = Math.max(1, y(Math.min(b.o, b.c)) - top);
-    return `<line x1="${x(i)}" x2="${x(i)}" y1="${y(b.h)}" y2="${y(b.l)}" stroke="${c}"/><rect x="${x(i) - bw / 2}" y="${top}" width="${bw}" height="${h}" fill="${c}" stroke="${c}"/>`;
+    return `<line x1="${x(i)}" x2="${x(i)}" y1="${y(b.h)}" y2="${y(b.l)}" stroke="#2e2e2e"/><rect x="${x(i) - bw / 2}" y="${top}" width="${bw}" height="${h}" fill="${c}" stroke="#2e2e2e"/>`;
   }).join("");
   const dots = O.map(
     (o, i) => `${ind.line === "dots" && o.phase ? `<circle cx="${x(i)}" cy="${y(B[i].c)}" r="${Math.min(4, Math.max(2, dx / 3))}" fill="${LAB_PH[o.phase]}" stroke="#000" stroke-width=".8"/>` : ""}${ind.labels && o.dot3 ? `<circle cx="${x(i)}" cy="${y(o.boc)}" r="2.5" fill="${LAB_PH[3]}" stroke="#000" stroke-width=".8"/>` : ""}`
