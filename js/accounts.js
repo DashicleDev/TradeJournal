@@ -192,8 +192,8 @@ async function acCtLink() {
   const code = new URLSearchParams(location.search).get("code");
   let mine = false;
   try {
-    mine = sessionStorage.getItem("tj-ctlink") === "1";
-    sessionStorage.removeItem("tj-ctlink");
+    mine = sessionStorage.getItem("tj-ctlink") === "1"; // "data": the Lab's data account (lab.js)
+    if (mine) sessionStorage.removeItem("tj-ctlink");
   } catch {}
   if (!code || !mine || !SB) return;
   history.replaceState(null, "", acCtBack()); // the code works once; keep it out of the address bar

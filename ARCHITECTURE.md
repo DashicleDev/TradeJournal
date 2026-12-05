@@ -117,6 +117,7 @@ A forex account can be linked to a cTrader account (`ctid` on the account docume
 | `start` / `exchange` | cTrader sign-in: builds the consent URL, then trades the returned `?code=` for tokens and stores the cTrader accounts in `td_accounts` |
 | `overview` | Balance (and open positions) per cTrader account: fills Current size |
 | `deals` | Read-only closed positions (fills, gross, commission, swap), fetched a week at a time and paced for cTrader's rate limit |
+| `bars` | Read-only historical candles (M1, H1, H4, D1, W1) for the Lab, in chunks paced for the history rate limit; the page calls again from `next` until the range is done |
 
 `deals` results are matched to live trades by pair, direction and open date, and stored on the trade as `ct[accountId]`. R uses 1% of the account's initial size, like the logged R. The redirect URI (the journal's URL, and `http://localhost:8080/` for local work) must be registered in the cTrader app.
 

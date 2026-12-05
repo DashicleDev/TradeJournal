@@ -235,3 +235,35 @@ create table public.td_tokens (
 alter table public.td_tokens enable row level security;
 revoke all on public.td_tokens from anon, authenticated;
 -- Other td_ tables (td_templates, td_orders, td_send_log, td_prefs) belong to Trade Desk and are unused by the journal.
+
+-- Lab data link (2026-12-05): one cTrader login, set by an admin, that fetches the Lab's candles for everyone.
+-- It must be a separate cTrader ID without prop-firm accounts: prop firms disable accounts over about 2000 requests
+-- a day, and a full candle download goes well past that. Candles are cached once for everyone in the private bucket lab-candles.
+-- No policies on either: only the Edge Function (service role) reads or writes them.
+create table public.lab_data_link (
+  id int primary key default 1 check (id = 1),
+  access_token text not null,
+  refresh_token text not null,
+  expires_at timestamptz not null,
+  ctid_account_id bigint not null,
+  is_live boolean not null,
+  broker text,
+  label text,
+  linked_by uuid references auth.users on delete set null,
+  linked_at timestamptz not null default now(),
+  day date not null default current_date,   -- cTrader requests made today (UTC), capped by the Edge Function
+  requests int not null default 0
+);
+alter table public.lab_data_link enable row level security;
+revoke all on public.lab_data_link from anon, authenticated;
+
+-- adds n requests to today's count, starting a new day when needed; returns today's total
+create function public.lab_data_spend(n int) returns int language sql security definer set search_path = '' as $$
+  update public.lab_data_link
+     set requests = case when day = current_date then requests else 0 end + n, day = current_date
+   where id = 1
+  returning requests;
+$$;
+revoke all on function public.lab_data_spend(int) from public, anon, authenticated;
+
+insert into storage.buckets (id, name, public) values ('lab-candles', 'lab-candles', false);
