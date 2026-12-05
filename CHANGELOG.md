@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0 — 2026-12-05
+
+- **The Lab tab** (for roles with the Lab feature, set in Admin). Phases shows the weekly phases detected from price history on a chart, with the indicator's settings. Strategies tests a strategy on all your pairs and opens the result as a test journal: the dashboard numbers with max drawdown, results per pair and every trade with its chart (W, D, 4H, 2H or 1H).
+- **First strategy type: the weekly fib.** Enter at the 61.8 or the 100 (whichever price reaches first, one trade per fib), with the stop, target and break-even set by R or on the fib levels, an optional phase filter and a phase lookback in weeks.
+- **Tests keep going after a refresh.** A run that was interrupted can be continued from the start screen, and candles already downloaded are kept in the browser.
+- **Candles come from one shared data account,** never from your own cTrader accounts, so prop-firm accounts can't be flagged for too many requests. Each candle is fetched once for everyone and only again after a new 4H close.
+
 ## 1.3.90 — 2026-12-01
 
 - **Chart buttons line up.** In the trades lists the chart button now sits against the right edge, like in Open positions.
