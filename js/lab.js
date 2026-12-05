@@ -177,7 +177,7 @@ function labChart(bars, out, i0, n) {
   const { W, H, L, R, T, Bm } = LAB_CH,
     ind0 = labInd(),
     fcOn = labFcOn(out),
-    lv = O.flatMap((o, i) => [o.lvl, o.boc, ...(ind0.fc && fcOn[s0 + i] ? [labFc(o, ind0.fcA), labFc(o, ind0.fcB)] : [])]).filter(v => !Number.isNaN(v));
+    lv = O.flatMap((o, i) => [o.lvl, o.boc, o.base, ...(ind0.fc && fcOn[s0 + i] ? [labFc(o, ind0.fcA), labFc(o, ind0.fcB)] : [])]).filter(v => !Number.isNaN(v));
   // price range: fitted to the visible bars once (new view, double-click), then fixed: zooming and moving
   // sideways keep it; dragging up/down moves it, dragging the price axis stretches it
   if (labWin.lo == null && B.length) {
@@ -281,9 +281,9 @@ function labChart(bars, out, i0, n) {
   ${years.map(([i, yr]) => `<line x1="${x(i) - dx / 2}" x2="${x(i) - dx / 2}" y1="${T}" y2="${H - Bm}" stroke="var(--line)" stroke-dasharray="2 3"/><text x="${x(i) - dx / 2 + 3}" y="${H - 6}" font-size="11" fill="var(--muted)">${yr}</text>`).join("")}
   <defs><clipPath id="labClip"><rect x="0" y="${T}" width="${W - R}" height="${H - T - Bm}"/></clipPath></defs>
   <g clip-path="url(#labClip)">${bg}${candles}
-  ${ind.levels ? `<path d="${step("lvl")}" fill="none" stroke="#4a63ff" stroke-opacity=".55" stroke-width="1"/>
+  ${ind.levels ? `<path d="${step("lvl")}${step("base")}" fill="none" stroke="#1f3fb8" stroke-width="1"/>
   <path d="${bocP}" fill="none" stroke="#000" stroke-width="2"/>` : ""}
-  ${ind.fc ? `<path d="${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcA) : NaN))}${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcB) : NaN))}" fill="none" stroke="#4a63ff" stroke-opacity=".55" stroke-width="1" stroke-dasharray="5 4"/>` : ""}
+  ${ind.fc ? `<path d="${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcA) : NaN))}${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcB) : NaN))}" fill="none" stroke="#1f3fb8" stroke-width="1" stroke-dasharray="5 4"/>` : ""}
   ${ms ? `<path d="${ms}" fill="none" stroke="${esc(ind.msColor)}" stroke-width="2" stroke-linejoin="round"/>` : ""}
   ${pline}${dots}${tags}${swl}</g>
   <line id="labCross" x1="-10" x2="-10" y1="${T}" y2="${H - Bm}" stroke="var(--muted)" stroke-dasharray="3 3" pointer-events="none"/>
@@ -336,7 +336,7 @@ function labWeekShort(i) {
     o = t.out[i],
     d = digitsOf(t.bars),
     sd = v => (v === 1 ? "↑" : v === -1 ? "↓" : "–");
-  return `${labIso(b.t)} · P${o.phase}${o.changes.length > 1 ? ` (${o.changes.join(">")})` : ""} · cycle ${sd(o.dir)} · MS ${sd(o.structure)} · trend ${sd(o.trend)}${o.swing ? ` · ${o.swing > 0 ? "HH" : "LL"}` : ""}${o.bos ? " · BOS" : ""} · 61.8 ${labFmt(o.lvl, d)} · BOC ${labFmt(o.boc, d)} · FC ${labFmt(labFc(o, labInd().fcA), d)} / ${labFmt(labFc(o, labInd().fcB), d)} · C ${labFmt(b.c, d)}`;
+  return `${labIso(b.t)} · P${o.phase}${o.changes.length > 1 ? ` (${o.changes.join(">")})` : ""} · cycle ${sd(o.dir)} · MS ${sd(o.structure)} · trend ${sd(o.trend)}${o.swing ? ` · ${o.swing > 0 ? "HH" : "LL"}` : ""}${o.bos ? " · BOS" : ""} · 61.8 ${labFmt(o.lvl, d)} · 100 ${labFmt(o.base, d)} · BOC ${labFmt(o.boc, d)} · FC ${labFmt(labFc(o, labInd().fcA), d)} / ${labFmt(labFc(o, labInd().fcB), d)} · C ${labFmt(b.c, d)}`;
 }
 function labChartBind() {
   const box = $("#labChartBox"),
@@ -453,7 +453,7 @@ function labIndPanel() {
     ${head("Display")}
     ${row("Line", `<select data-ind="line">${[["ms", "MS line (not yet)"], ["line", "Price line"], ["dots", "Price dots"], ["off", "Off"]].map(([v, l]) => `<option value="${v}" ${I.line === v ? "selected" : ""} ${v === "ms" ? "disabled" : ""}>${l}</option>`).join("")}</select>`)}
     ${chk("labels", "Phase labels (P1-P4)")}
-    ${chk("levels", "Levels (61.8 and BOC)")}
+    ${chk("levels", "Levels (61.8, 100 and BOC)")}
     ${chk("bg", "Background shading")}
     ${head("Fib completions")}
     ${chk("fc", "Fib completions")}
@@ -505,7 +505,7 @@ function labView() {
     <div class="row" style="margin-top:8px;gap:10px;flex-wrap:wrap;align-items:center">
       <span class="btn small" style="background:${LAB_PH[cur.phase]};color:#fff;border-color:transparent">Phase ${LAB_PHN[cur.phase]}</span>
       <span>Structure <b>${struct(cur.structure)}</b></span><span>Trend <b>${struct(cur.trend)}</b></span>${cur.bos ? "<span><b>BOS</b></span>" : ""}${cur.prov ? `<span class="hint" style="margin:0">provisional swing</span>` : ""}
-      <span class="hint" style="margin:0">61.8 ${labFmt(cur.lvl, d)} · BOC ${labFmt(cur.boc, d)}${labInd().fc && labFcOn(o).at(-1) ? ` · ${labFcName(labInd().fcA)} ${labFmt(labFc(cur, labInd().fcA), d)} · ${labFcName(labInd().fcB)} ${labFmt(labFc(cur, labInd().fcB), d)}` : ""}</span>
+      <span class="hint" style="margin:0">61.8 ${labFmt(cur.lvl, d)} · 100 ${labFmt(cur.base, d)} · BOC ${labFmt(cur.boc, d)}${labInd().fc && labFcOn(o).at(-1) ? ` · ${labFcName(labInd().fcA)} ${labFmt(labFc(cur, labInd().fcA), d)} · ${labFcName(labInd().fcB)} ${labFmt(labFc(cur, labInd().fcB), d)}` : ""}</span>
     </div>
     <p class="hint">Week of ${labDate(cur.t)}${cur.closed ? "" : " (still open: phase 4 only counts at the weekly close)"} · ${closedN} closed weeks from ${labIso(r.bars[0].t)} · engine rules ${esc(PhaseEngine.RULES)}</p></div>
   <div class="panel" ${labFull ? `style="position:fixed;inset:0;z-index:100;margin:0;border-radius:0;overflow:auto"` : ""}><div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><span class="eyebrow">Weekly chart${labFull ? ` · ${esc(r.pair)}` : ""}</span>
@@ -521,7 +521,7 @@ function labView() {
       <div id="labInfo" class="hint num" style="position:absolute;top:0;left:8px;right:72px;margin:0;font-size:12px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;background:var(--paper);opacity:.92;padding:2px 6px;border-radius:6px">Scroll to zoom · drag to move · double-click to reset · click a week to copy its details</div>
       <div id="labChartBox" style="touch-action:none;cursor:crosshair;user-select:none">${labChartNow()}</div>
     </div>
-    <p class="hint" ${labFull ? "hidden" : ""}>Dots: phase at the weekly close (${[1, 2, 3, 4].map(p => `<span style="color:${LAB_PH[p]}">●</span> ${p}`).join(" ")}). Blue line: 61.8 level, black: BOC, blue dashed: fib completions, small yellow dot: BOC touched on the way to phase 4.</p></div>
+    <p class="hint" ${labFull ? "hidden" : ""}>Dots: phase at the weekly close (${[1, 2, 3, 4].map(p => `<span style="color:${LAB_PH[p]}">●</span> ${p}`).join(" ")}). Blue lines: 61.8 and 100 levels, black: BOC, blue dashed: fib completions, small yellow dot: BOC touched on the way to phase 4.</p></div>
   <div class="panel"><span class="eyebrow">Phase changes · ${closedN} closed weeks</span>
     <div class="tbl"><table><thead><tr><th style="text-align:left">From \\ to</th><th class="r">1</th><th class="r">2</th><th class="r">3</th><th class="r">4</th><th class="r">Total</th></tr></thead><tbody>${[1, 2, 3, 4].map(row).join("")}</tbody></table></div>
     <p class="hint">Every change counts, also several inside one week (2 → 3 → 4). Percentages are of all changes out of that phase. A new swing that restarts phase 1 while already in phase 1 is not a change.</p></div>`;
