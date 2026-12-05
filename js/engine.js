@@ -33,7 +33,7 @@ const PhaseEngine = (() => {
       runLow: NA, runLowBodyLow: NA, runLowIdx: NA,
       candHH: NA, candHHBodyTop: NA, candHHIdx: NA,
       candLL: NA, candLLBodyLow: NA, candLLIdx: NA,
-      swLowBody: NA, swHighBody: NA, swLowBodyT: NA, swHighBodyT: NA, runLowT: NA, runHighT: NA, baseT: NA,
+      swLowBody: NA, swHighBody: NA, swLowBodyT: NA, swHighBodyT: NA, runLowT: NA, runHighT: NA, baseT: NA, baseBos: false,
       lastDir: 0,
       bearRunLow: NA, bullRunHigh: NA, bearRunLowT: NA, bullRunHighT: NA,
       candHHBocT: NA, candLLBocT: NA, lastHHBocT: NA, lastLLBocT: NA, bocT: NA,
@@ -118,13 +118,14 @@ const PhaseEngine = (() => {
         s.lastLH = NA;
         let baseNew = NA,
           baseNewT = NA,
+          baseNewBos = false,
           brkNew = s.lastLL;
         if (s.lastSwing === 1 && !na(s.runLowIdx)) {
           s.lastHL = s.runLow;
           baseNew = s.runLowBodyLow;
           baseNewT = s.runLowT;
           brkNew = s.runLow;
-        } else if (s.lastSwing === -1 && !na(s.lastLLBodyLow)) [baseNew, baseNewT] = [s.lastLLBodyLow, s.lastLLBocT]; // BOS: fib from the HH wick to the LL body (rules 2026-12-05h)
+        } else if (s.lastSwing === -1 && !na(s.lastLLBodyLow)) [baseNew, baseNewT, baseNewBos] = [s.lastLLBodyLow, s.lastLLBocT, true]; // BOS: fib from the HH wick to the LL body (rules 2026-12-05h)
         else if (!na(s.swLowBody) && s.swLowBody < s.candHH) [baseNew, baseNewT] = [s.swLowBody, s.swLowBodyT];
         else [baseNew, baseNewT] = [s.lastLLBodyLow, s.lastLLBocT];
         s.bos = s.lastSwing === -1 && s.trend === -1;
@@ -149,6 +150,7 @@ const PhaseEngine = (() => {
         s.bocT = s.lastHHBocT;
         s.base = baseNew;
         s.baseT = baseNewT;
+        s.baseBos = baseNewBos;
         s.brkLvl = brkNew;
         s.refDir = 1;
         newSwing = 1;
@@ -162,13 +164,14 @@ const PhaseEngine = (() => {
         s.lastHL = NA;
         let baseNew = NA,
           baseNewT = NA,
+          baseNewBos = false,
           brkNew = s.lastHH;
         if (s.lastSwing === -1 && !na(s.runHighIdx)) {
           s.lastLH = s.runHigh;
           baseNew = s.runHighBodyTop;
           baseNewT = s.runHighT;
           brkNew = s.runHigh;
-        } else if (s.lastSwing === 1 && !na(s.lastHHBodyTop)) [baseNew, baseNewT] = [s.lastHHBodyTop, s.lastHHBocT]; // BOS: fib from the LL wick to the HH body (rules 2026-12-05h)
+        } else if (s.lastSwing === 1 && !na(s.lastHHBodyTop)) [baseNew, baseNewT, baseNewBos] = [s.lastHHBodyTop, s.lastHHBocT, true]; // BOS: fib from the LL wick to the HH body (rules 2026-12-05h)
         else if (!na(s.swHighBody) && s.swHighBody > s.candLL) [baseNew, baseNewT] = [s.swHighBody, s.swHighBodyT];
         else [baseNew, baseNewT] = [s.lastHHBodyTop, s.lastHHBocT];
         s.bos = s.lastSwing === 1 && s.trend === 1;
@@ -193,6 +196,7 @@ const PhaseEngine = (() => {
         s.bocT = s.lastLLBocT;
         s.base = baseNew;
         s.baseT = baseNewT;
+        s.baseBos = baseNewBos;
         s.brkLvl = brkNew;
         s.refDir = -1;
         newSwing = 1;
@@ -215,6 +219,7 @@ const PhaseEngine = (() => {
           backTo2 = ph0 === 3 && !na(oldLvl) && (od === 1 ? low <= oldLvl : high >= oldLvl);
         s.base = pb;
         s.baseT = od === 1 ? s.lastHHBocT : s.lastLLBocT;
+        s.baseBos = true;
         s.brkLvl = s.ext;
         s.ext = od === 1 ? low : high;
         if (od === 1) {
@@ -349,7 +354,7 @@ const PhaseEngine = (() => {
             s.ext = s.p4Ext;
             s.boc = bocCand;
             s.bocT = d === 1 ? nz(s.bullRunHighT, p ? p.t : NA) : nz(s.bearRunLowT, p ? p.t : NA);
-            if (!na(newBase) && (d === 1 ? newBase < s.ext : newBase > s.ext)) [s.base, s.baseT] = [newBase, newBaseT];
+            if (!na(newBase) && (d === 1 ? newBase < s.ext : newBase > s.ext)) [s.base, s.baseT, s.baseBos] = [newBase, newBaseT, false];
             lvl = s.ext - s.refDir * o.fib * Math.abs(s.ext - s.base);
           }
           s.phase = 1;
@@ -400,6 +405,7 @@ const PhaseEngine = (() => {
       ext: s.ext,
       base: s.base,
       baseT: s.baseT, // time of the candle the 100 level (base body) comes from
+      baseBos: s.baseBos, // the base is the swing a BOS broke away from (no 100 level drawn then)
       boc: s.boc,
       bocT: s.bocT,
       lvl,

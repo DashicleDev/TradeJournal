@@ -270,7 +270,7 @@ function labChart(bars, out, i0, n) {
   // BOC like the indicator: one horizontal line per BOC, from the candle it comes from to where the next BOC
   // starts; not drawn while the leg is provisional (the BOC then still follows the close)
   // The 100 level the same way, from the HL / LH (or BOS swing) candle its body comes from
-  const fromCandle = (vk, tk, skipProv, tag) => {
+  const fromCandle = (vk, tk, skipProv, tag, skip) => {
     let d = "";
     const at = new Map(bars.map((b, i) => [b.t, i])),
       X = gi => x(gi - s0).toFixed(1);
@@ -283,7 +283,7 @@ function labChart(bars, out, i0, n) {
       cur = null;
     };
     out.forEach((o, gi) => {
-      if (Number.isNaN(o[vk]) || (skipProv && o.prov)) return end(cur ? cur.last : gi);
+      if (Number.isNaN(o[vk]) || (skipProv && o.prov) || (skip && skip(o))) return end(cur ? cur.last : gi);
       if (cur && cur.v === o[vk] && cur.t === o[tk]) return (cur.last = gi);
       end(gi);
       cur = { v: o[vk], t: o[tk], a: at.has(o[tk]) ? Math.min(at.get(o[tk]), gi) : gi, last: gi };
@@ -292,7 +292,7 @@ function labChart(bars, out, i0, n) {
     return d;
   };
   const bocP = ind.levels ? fromCandle("boc", "bocT", true) : "",
-    b100P = ind.levels ? fromCandle("base", "baseT", false, "100") : "";
+    b100P = ind.levels ? fromCandle("base", "baseT", false, "100", o => o.baseBos) : "";
   const yt = [0, 0.25, 0.5, 0.75, 1].map(f => lo + (hi - lo) * f);
   const years = B.map((b, i) => [i, new Date(b.t).getUTCFullYear()]).filter(([i, yr], k, a) => k && yr !== a[k - 1][1]);
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Weekly candles of ${esc(labRes.pair)} with the phase of each week" style="display:block;background:#9c9c9c;border-radius:6px;--line:rgba(0,0,0,.14);--muted:#2b2b2b">
@@ -532,7 +532,7 @@ function labView() {
     <div class="row" style="margin-top:8px;gap:10px;flex-wrap:wrap;align-items:center">
       <span class="btn small" style="background:${LAB_PH[cur.phase]};color:#fff;border-color:transparent">Phase ${LAB_PHN[cur.phase]}</span>
       <span>Structure <b>${struct(cur.structure)}</b></span><span>Trend <b>${struct(cur.trend)}</b></span>${cur.bos ? "<span><b>BOS</b></span>" : ""}${cur.prov ? `<span class="hint" style="margin:0">provisional swing</span>` : ""}
-      <span class="hint" style="margin:0">61.8 ${labFmt(cur.lvl, d)} · 100 ${labFmt(cur.base, d)} · BOC ${labFmt(cur.boc, d)}${labInd().fc && labFcOn(o).at(-1) ? ` · ${labFcName(labInd().fcA)} ${labFmt(labFc(cur, labInd().fcA), d)} · ${labFcName(labInd().fcB)} ${labFmt(labFc(cur, labInd().fcB), d)}` : ""}</span>
+      <span class="hint" style="margin:0">61.8 ${labFmt(cur.lvl, d)}${cur.baseBos ? "" : ` · 100 ${labFmt(cur.base, d)}`} · BOC ${labFmt(cur.boc, d)}${labInd().fc && labFcOn(o).at(-1) ? ` · ${labFcName(labInd().fcA)} ${labFmt(labFc(cur, labInd().fcA), d)} · ${labFcName(labInd().fcB)} ${labFmt(labFc(cur, labInd().fcB), d)}` : ""}</span>
     </div>
     <p class="hint">Week of ${labDate(cur.t)}${cur.closed ? "" : " (still open: phase 4 only counts at the weekly close)"} · ${closedN} closed weeks from ${labIso(r.bars[0].t)} · engine rules ${esc(PhaseEngine.RULES)}</p></div>
   <div class="panel" ${labFull ? `style="position:fixed;inset:0;z-index:100;margin:0;border-radius:0;overflow:auto"` : ""}><div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><span class="eyebrow">Weekly chart${labFull ? ` · ${esc(r.pair)}` : ""}</span>

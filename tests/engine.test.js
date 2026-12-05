@@ -209,3 +209,18 @@ test("the 100 level (base) comes from a body edge of the candle at baseT", () =>
     });
   }
 });
+
+test("baseBos: set on a BOS swing, cleared on a swing in the same direction", () => {
+  let bos = 0,
+    cont = 0;
+  for (const seed of [3, 7, 11]) {
+    let prev = 0;
+    E.run(walk(500, seed)).forEach(x => {
+      if (!x.swing) return;
+      if (prev && x.swing !== prev) (bos++, assert.equal(x.baseBos, true));
+      if (prev && x.swing === prev && !Number.isNaN(x.base)) (cont++, assert.equal(x.baseBos, false));
+      prev = x.swing;
+    });
+  }
+  assert.ok(bos > 5 && cont > 5);
+});
