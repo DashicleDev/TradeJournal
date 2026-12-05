@@ -3,15 +3,15 @@
 const LAB_FROM = { W1: Date.parse("2012-01-01"), H1: Date.parse("2020-04-01") }; // broker history starts (see HANDOFF)
 const LAB_PH = ["#9aa0b4", "#4a63ff", "#5aad5a", "#f5c242", "#e5484d"]; // phase 0-4, same colours as the Pine indicator
 // the indicator's settings (same names and defaults as weekly_phase_detector.pine): keep the two in step
-const LAB_IND = { startWeeks: 50, line: "dots", labels: true, bg: false, levels: true, fc: true, fc1: 0.27, fc2: 0.68, msLine: true, swings: true, msColor: "#787b86", pcColor: true, avgLen: 10, bodyMult: 1.0, distMult: 0.5, c1: "#4a63ff", c2: "#5aad5a", c3: "#f5c242", c4: "#e5484d" };
+const LAB_IND = { startWeeks: 50, line: "dots", labels: true, bg: false, levels: true, fc: true, fcA: 27, fcB: 68, msLine: true, swings: true, msColor: "#787b86", pcColor: true, avgLen: 10, bodyMult: 1.0, distMult: 0.5, c1: "#4a63ff", c2: "#5aad5a", c3: "#f5c242", c4: "#e5484d" };
 const labInd = () => ({ ...LAB_IND, ...(labSel.ind || {}) });
 const labEngOpts = () => {
   const s = labInd();
   return { pcColor: s.pcColor, avgLen: s.avgLen, bodyMult: s.bodyMult, distMult: s.distMult };
 };
-// fib completions: extensions past the cycle's extreme wick (0 = extreme wick, 1 = base body), like the Pine "FC" lines
-const labFc = (o, r) => (Number.isNaN(o.ext) || Number.isNaN(o.base) || !o.dir ? NaN : o.ext + o.dir * r * Math.abs(o.ext - o.base));
-const labFcName = r => `-${+(r * 100).toFixed(1)} FC`;
+// fib completions: extensions past the cycle's extreme wick (0 = extreme wick, 100 = base body), in percent, like the Pine "FC" lines
+const labFc = (o, r) => (Number.isNaN(o.ext) || Number.isNaN(o.base) || !o.dir ? NaN : o.ext + (o.dir * r / 100) * Math.abs(o.ext - o.base));
+const labFcName = r => `-${r} FC`;
 const labPhCol = () => {
   const s = labInd();
   [s.c1, s.c2, s.c3, s.c4].forEach((c, k) => (LAB_PH[k + 1] = c));
@@ -165,7 +165,7 @@ function labChart(bars, out, i0, n) {
     off = s0 - i0;
   const { W, H, L, R, T, Bm } = LAB_CH,
     ind0 = labInd(),
-    lv = O.flatMap(o => [o.lvl, o.boc, ...(ind0.fc ? [labFc(o, ind0.fc1), labFc(o, ind0.fc2)] : [])]).filter(v => !Number.isNaN(v));
+    lv = O.flatMap(o => [o.lvl, o.boc, ...(ind0.fc ? [labFc(o, ind0.fcA), labFc(o, ind0.fcB)] : [])]).filter(v => !Number.isNaN(v));
   // price range: fitted to the visible bars once (new view, double-click), then fixed: zooming and moving
   // sideways keep it; dragging up/down moves it, dragging the price axis stretches it
   if (labWin.lo == null && B.length) {
@@ -269,7 +269,7 @@ function labChart(bars, out, i0, n) {
   <g clip-path="url(#labClip)">${bg}${candles}
   ${ind.levels ? `<path d="${step("lvl")}" fill="none" stroke="#4a63ff" stroke-opacity=".55" stroke-width="1.5"/>
   <path d="${bocP}" fill="none" stroke="#8e44ad" stroke-opacity=".8" stroke-width="2"/>` : ""}
-  ${ind.fc ? `<path d="${step(o => labFc(o, ind.fc1))}${step(o => labFc(o, ind.fc2))}" fill="none" stroke="#089981" stroke-opacity=".7" stroke-width="1.5"/>` : ""}
+  ${ind.fc ? `<path d="${step(o => labFc(o, ind.fcA))}${step(o => labFc(o, ind.fcB))}" fill="none" stroke="#089981" stroke-opacity=".7" stroke-width="1.5"/>` : ""}
   ${ms ? `<path d="${ms}" fill="none" stroke="${esc(ind.msColor)}" stroke-width="2" stroke-linejoin="round"/>` : ""}
   ${pline}${dots}${tags}${swl}</g>
   <line id="labCross" x1="-10" x2="-10" y1="${T}" y2="${H - Bm}" stroke="var(--muted)" stroke-dasharray="3 3" pointer-events="none"/>
@@ -313,7 +313,7 @@ function labWeekLine(i) {
     o = t.out[i],
     d = digitsOf(t.bars),
     sd = v => (v === 1 ? "bullish" : v === -1 ? "bearish" : "none");
-  return `${labRes.pair} week ${labIso(b.t)}: O ${labFmt(b.o, d)} H ${labFmt(b.h, d)} L ${labFmt(b.l, d)} C ${labFmt(b.c, d)} · phase ${o.phase}${o.changes.length ? ` (changes ${o.changes.join(" > ")})` : ""} · cycle ${o.dir > 0 ? "bullish" : o.dir < 0 ? "bearish" : "none"} · structure ${sd(o.structure)} · trend ${sd(o.trend)}${o.swing ? ` · new ${o.swing > 0 ? "HH" : "LL"}` : ""}${o.bos ? " · BOS" : ""} · 61.8 ${labFmt(o.lvl, d)} · BOC ${labFmt(o.boc, d)} · ${labFcName(labInd().fc1)} ${labFmt(labFc(o, labInd().fc1), d)} · ${labFcName(labInd().fc2)} ${labFmt(labFc(o, labInd().fc2), d)}${o.dot3 ? " · BOC touched" : ""}${o.prov ? " · provisional" : ""}${o.closed ? "" : " · open week"} · test from ${t.from} · rules ${PhaseEngine.RULES}`;
+  return `${labRes.pair} week ${labIso(b.t)}: O ${labFmt(b.o, d)} H ${labFmt(b.h, d)} L ${labFmt(b.l, d)} C ${labFmt(b.c, d)} · phase ${o.phase}${o.changes.length ? ` (changes ${o.changes.join(" > ")})` : ""} · cycle ${o.dir > 0 ? "bullish" : o.dir < 0 ? "bearish" : "none"} · structure ${sd(o.structure)} · trend ${sd(o.trend)}${o.swing ? ` · new ${o.swing > 0 ? "HH" : "LL"}` : ""}${o.bos ? " · BOS" : ""} · 61.8 ${labFmt(o.lvl, d)} · BOC ${labFmt(o.boc, d)} · ${labFcName(labInd().fcA)} ${labFmt(labFc(o, labInd().fcA), d)} · ${labFcName(labInd().fcB)} ${labFmt(labFc(o, labInd().fcB), d)}${o.dot3 ? " · BOC touched" : ""}${o.prov ? " · provisional" : ""}${o.closed ? "" : " · open week"} · test from ${t.from} · rules ${PhaseEngine.RULES}`;
 }
 // short version for hovering: one line, so the chart never moves
 function labWeekShort(i) {
@@ -322,7 +322,7 @@ function labWeekShort(i) {
     o = t.out[i],
     d = digitsOf(t.bars),
     sd = v => (v === 1 ? "↑" : v === -1 ? "↓" : "–");
-  return `${labIso(b.t)} · P${o.phase}${o.changes.length > 1 ? ` (${o.changes.join(">")})` : ""} · cycle ${sd(o.dir)} · MS ${sd(o.structure)} · trend ${sd(o.trend)}${o.swing ? ` · ${o.swing > 0 ? "HH" : "LL"}` : ""}${o.bos ? " · BOS" : ""} · 61.8 ${labFmt(o.lvl, d)} · BOC ${labFmt(o.boc, d)} · FC ${labFmt(labFc(o, labInd().fc1), d)} / ${labFmt(labFc(o, labInd().fc2), d)} · C ${labFmt(b.c, d)}`;
+  return `${labIso(b.t)} · P${o.phase}${o.changes.length > 1 ? ` (${o.changes.join(">")})` : ""} · cycle ${sd(o.dir)} · MS ${sd(o.structure)} · trend ${sd(o.trend)}${o.swing ? ` · ${o.swing > 0 ? "HH" : "LL"}` : ""}${o.bos ? " · BOS" : ""} · 61.8 ${labFmt(o.lvl, d)} · BOC ${labFmt(o.boc, d)} · FC ${labFmt(labFc(o, labInd().fcA), d)} / ${labFmt(labFc(o, labInd().fcB), d)} · C ${labFmt(b.c, d)}`;
 }
 function labChartBind() {
   const box = $("#labChartBox"),
@@ -443,8 +443,8 @@ function labIndPanel() {
     ${chk("bg", "Background shading")}
     ${head("Fib completions")}
     ${chk("fc", "Fib completions")}
-    ${num("fc1", "FC 1 (-)", 0.01, 0)}
-    ${num("fc2", "FC 2 (-)", 0.01, 0)}
+    ${num("fcA", "FC 1 (% past the wick)", 1, 0)}
+    ${num("fcB", "FC 2 (% past the wick)", 1, 0)}
     ${head("Market structure")}
     ${chk("msLine", "MS line")}
     ${chk("swings", "Swing labels (HH / HL / LL / LH)")}
@@ -491,7 +491,7 @@ function labView() {
     <div class="row" style="margin-top:8px;gap:10px;flex-wrap:wrap;align-items:center">
       <span class="btn small" style="background:${LAB_PH[cur.phase]};color:#fff;border-color:transparent">Phase ${LAB_PHN[cur.phase]}</span>
       <span>Structure <b>${struct(cur.structure)}</b></span><span>Trend <b>${struct(cur.trend)}</b></span>${cur.bos ? "<span><b>BOS</b></span>" : ""}${cur.prov ? `<span class="hint" style="margin:0">provisional swing</span>` : ""}
-      <span class="hint" style="margin:0">61.8 ${labFmt(cur.lvl, d)} · BOC ${labFmt(cur.boc, d)}${labInd().fc ? ` · ${labFcName(labInd().fc1)} ${labFmt(labFc(cur, labInd().fc1), d)} · ${labFcName(labInd().fc2)} ${labFmt(labFc(cur, labInd().fc2), d)}` : ""}</span>
+      <span class="hint" style="margin:0">61.8 ${labFmt(cur.lvl, d)} · BOC ${labFmt(cur.boc, d)}${labInd().fc ? ` · ${labFcName(labInd().fcA)} ${labFmt(labFc(cur, labInd().fcA), d)} · ${labFcName(labInd().fcB)} ${labFmt(labFc(cur, labInd().fcB), d)}` : ""}</span>
     </div>
     <p class="hint">Week of ${labDate(cur.t)}${cur.closed ? "" : " (still open: phase 4 only counts at the weekly close)"} · ${closedN} closed weeks from ${labIso(r.bars[0].t)} · engine rules ${esc(PhaseEngine.RULES)}</p></div>
   <div class="panel" ${labFull ? `style="position:fixed;inset:0;z-index:100;margin:0;border-radius:0;overflow:auto"` : ""}><div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><span class="eyebrow">Weekly chart${labFull ? ` · ${esc(r.pair)}` : ""}</span>
