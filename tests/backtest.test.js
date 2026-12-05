@@ -128,6 +128,24 @@ test("fib model: one trade per fib, entry at 61.8 or 100, target on the FC at ex
   assert.ok(all.some(t => t.dir === -1) && all.some(t => t.dir === 1), "longs and shorts");
 });
 
+test("period: only entries in the ticked years and part of the year; the rest unchanged", () => {
+  const h1 = h1walk(260, 7, Date.UTC(2021, 0, 3, 22)),
+    card = { pairs: ["X"], from: "", to: "", side: "phase", steps: [{ tf: "W1", phase: [] }], entry: { tf: "W1", trigger: "fib", levels: [61.8, 100] }, exit: { fc: 27, rr: 3, be: null } },
+    all = [7, 11, 13].flatMap(s => B.run(card, { h1: h1walk(260, s, Date.UTC(2021, 0, 3, 22)) }).trades);
+  assert.ok(all.length > 0);
+  for (const [years, sub] of [[[2021, 2023], ""], [[2022, 2024], "h2"], [[2023], "q1"]]) {
+    const [a, b] = B.subMonths(sub),
+      keep = t => years.includes(new Date(t.t).getUTCFullYear()) && new Date(t.t).getUTCMonth() >= a && new Date(t.t).getUTCMonth() < b,
+      got = [7, 11, 13].flatMap(s => B.run({ ...card, period: { years, sub } }, { h1: h1walk(260, s, Date.UTC(2021, 0, 3, 22)) }).trades);
+    assert.ok(got.every(keep), "no entry outside the period");
+    assert.ok(got.length > 0 || !all.some(keep), years + " " + sub);
+  }
+  assert.deepEqual(B.subMonths("h2"), [6, 12]);
+  assert.deepEqual(B.subMonths("q3"), [6, 9]);
+  assert.deepEqual(B.subMonths("10"), [10, 11]);
+  assert.deepEqual(B.subMonths(""), [0, 12]);
+});
+
 test("phase lookback: no look-ahead, and a lookback longer than the history equals no lookback", () => {
   const h1 = h1walk(200, 11);
   const card = { pairs: ["X"], from: "", to: "", side: "phase", steps: [{ tf: "W1", phase: [] }], entry: { tf: "W1", trigger: "fib", levels: [61.8, 100] }, exit: { fc: 27, rr: 3, be: null } };
@@ -169,4 +187,109 @@ test("fib model: no 100 level (entry or stop) while the base comes from a BOS", 
     }
     assert.ok(skipped.noStop >= 0);
   }
+});
+
+test("level lifecycle: waiting, active on a touch, done on a BOC touch, active again; a new fib starts again", () => {
+  const L = { boc: 1.2, 61.8: 1.1, 100: 1.05, fc1: 1.3, fc2: 1.4 },
+    m = { key: null, st: {} },
+    st = () => Object.fromEntries(Object.entries(m.st).map(([k, x]) => [k, x.s])),
+    bar = (o, h, l, c) => [0, o, h, l, c];
+  B.levelStep(m, "a", L, bar(1.16, 1.17, 1.15, 1.155), 1.16);
+  assert.deepEqual(st(), { 61.8: "waiting", 100: "waiting", boc: "waiting", fc1: "waiting", fc2: "waiting" });
+  B.levelStep(m, "a", L, bar(1.15, 1.15, 1.09, 1.12), 1.155);
+  assert.equal(st()["61.8"], "active");
+  assert.equal(st()["100"], "waiting");
+  B.levelStep(m, "a", L, bar(1.12, 1.21, 1.12, 1.19), 1.12);
+  assert.equal(st()["61.8"], "done", "BOC touched after the 61.8");
+  assert.equal(st().boc, "active");
+  B.levelStep(m, "a", L, bar(1.19, 1.19, 1.1, 1.11), 1.19);
+  assert.equal(st()["61.8"], "active", "a new touch");
+  // both in one bar: an up bar goes low first (61.8, then BOC = done), a down bar high first (BOC, then 61.8 = active)
+  const one = b => (B.levelStep(m, "b", L, b, 1.15), m.st["61.8"].s);
+  assert.equal(one(bar(1.15, 1.21, 1.09, 1.2)), "done");
+  B.levelStep(m, "c", L, bar(1.15, 1.21, 1.09, 1.1), 1.15);
+  assert.equal(m.st["61.8"].s, "active");
+  B.levelStep(m, "d", null, bar(1.15, 1.16, 1.14, 1.15), 1.15);
+  assert.equal(m.st["61.8"].s, "none", "no cycle: no levels");
+  B.levelStep(m, "e", { ...L, 100: NaN }, bar(1.15, 1.16, 1.14, 1.15), 1.15);
+  assert.equal(m.st["100"].s, "none");
+  assert.equal(m.st["61.8"].s, "waiting", "a new fib starts as waiting");
+});
+
+test("criteria: only trades whose Blueprint facts meet the conditions; switched off = no filter; no look-ahead", () => {
+  const card = { pairs: ["X"], from: "", to: "", side: "phase", steps: [{ tf: "W1", phase: [] }], entry: { tf: "W1", trigger: "fib", levels: [61.8, 100] }, exit: { fc: 27, rr: 3, be: null } },
+    seeds = [7, 11, 13, 21, 33],
+    runAll = c => seeds.flatMap(s => B.run(c, { h1: h1walk(260, s) }).trades),
+    base = runAll(card);
+  assert.deepEqual(runAll({ ...card, crit: [{ type: "blueprint", on: false, when: { phase: [1] } }] }), base);
+  const any = runAll({ ...card, crit: [{ type: "blueprint", on: true, when: {} }] });
+  assert.equal(any.length, base.length, "no conditions = same trades");
+  assert.ok(any.every(t => t.ctx[0].lv && t.ctx[0].lv["61.8"]), "level states recorded");
+  for (const when of [{ phase: [3, 4] }, { 61.8: "active" }, { fc1: "inactive" }, { 61.8: "inactive", 100: "active" }]) {
+    const got = runAll({ ...card, crit: [{ type: "blueprint", on: true, when }] });
+    assert.ok(B.meets && got.every(t => B.meets("blueprint", when, { phase: t.ctx[0].phase, ...t.ctx[0].lv })), JSON.stringify(when));
+    assert.ok(got.length <= base.length);
+  }
+  const c2 = { ...card, crit: [{ type: "blueprint", on: true, when: { boc: "waiting" } }] },
+    h1 = h1walk(260, 11),
+    full = B.run(c2, { h1 }).trades,
+    T = h1[15000][0],
+    part = B.run(c2, { h1: h1.slice(0, 15000) }).trades;
+  const before = L => L.filter(t => t.exitT != null && t.exitT < T - 7 * 24 * H);
+  assert.deepEqual(before(part), before(full));
+});
+
+test("entry against the cycle at an FC, and market entries when the criteria hold", () => {
+  const base = { pairs: ["X"], from: "", to: "", side: "phase", steps: [{ tf: "W1", phase: [] }], stop: { kind: "pips", pips: 30 }, exit: { target: "r", r: 2, beMode: "off" }, ind: { fcA: 27, fcB: 68 } },
+    seeds = [7, 11, 13, 21, 33],
+    runAll = c => seeds.flatMap(s => B.run(c, { h1: h1walk(260, s) }).trades);
+  // fade the −27 FC: a short in a bullish cycle, a long in a bearish one, filled at the FC (or a better open)
+  const fade = runAll({ ...base, entry: { tf: "W1", trigger: "fib", type: "level", side: "against", levels: ["fc1"] } });
+  assert.ok(fade.length > 0, "some FC fades");
+  for (const t of fade) {
+    assert.equal(t.dir, -t.ctx[0].dir);
+    assert.equal(t.level, "fc1");
+    assert.ok(t.dir > 0 ? t.entry <= t.fc1 + 1e-9 : t.entry >= t.fc1 - 1e-9);
+  }
+  // with the cycle, an FC limit only exists when price is already beyond the FC (a pullback to it)
+  for (const t of runAll({ ...base, entry: { tf: "W1", trigger: "fib", side: "with", levels: ["fc1"] } })) {
+    assert.equal(t.dir, t.ctx[0].dir);
+    assert.ok(t.dir > 0 ? t.entry <= t.fc1 + 1e-9 : t.entry >= t.fc1 - 1e-9);
+  }
+  // market: entry at an H1 open, only when the criteria held at the close before, at most one per fib
+  const when = { phase: [2], 61.8: "active" },
+    mk = { ...base, entry: { tf: "W1", trigger: "fib", type: "market" }, crit: [{ type: "blueprint", on: true, when }] };
+  for (const s of seeds) {
+    const h1 = h1walk(260, s),
+      ts = B.run(mk, { h1 }).trades;
+    for (const t of ts) {
+      assert.equal(t.level, "market");
+      assert.equal(t.entry, h1.find(r => r[0] === t.t)[1], "filled at the bar's open");
+      assert.ok(B.meets("blueprint", when, { phase: t.ctx[0].phase, ...t.ctx[0].lv }));
+    }
+    const fibs = ts.map(t => `${t.ctx[0].dir}|${t.ext}|${t.l100}`);
+    assert.equal(new Set(fibs).size, fibs.length, "one trade per fib");
+  }
+  assert.ok(seeds.some(s => B.run(mk, { h1: h1walk(260, s) }).trades.length > 0), "some market trades");
+});
+
+test("a take profit on a level sets the direction: towards it from the entry; the direction setting only counts in R", () => {
+  const base = { pairs: ["X"], from: "", to: "", side: "phase", steps: [{ tf: "W1", phase: [] }], stop: { kind: "rr" }, ind: { fcA: 27, fcB: 68 } },
+    seeds = [7, 11, 13, 21, 33],
+    runAll = c => seeds.flatMap(s => B.run(c, { h1: h1walk(260, s) }).trades);
+  // fade: entry at the −27 FC, take profit at the 61.8 = against the cycle, whatever the direction setting says
+  const fade = runAll({ ...base, entry: { tf: "W1", trigger: "fib", side: "with", levels: ["fc1"] }, exit: { target: 61.8, rr: 2, beMode: "off" } });
+  assert.ok(fade.length > 0);
+  for (const t of fade) {
+    assert.equal(t.dir, -t.ctx[0].dir);
+    assert.ok(t.dir * (t.target - t.entry) > 0, "take profit ahead");
+  }
+  // pullback to the 61.8 / 100 with take profit at the −27 FC = with the cycle; "against" is ignored
+  const a = runAll({ ...base, entry: { tf: "W1", trigger: "fib", side: "with", levels: [61.8, 100] }, exit: { target: "fc1", rr: 3, beMode: "off" } }),
+    b = runAll({ ...base, entry: { tf: "W1", trigger: "fib", side: "against", levels: [61.8, 100] }, exit: { target: "fc1", rr: 3, beMode: "off" } });
+  assert.deepEqual(b, a);
+  assert.ok(a.length > 0 && a.every(t => t.dir === t.ctx[0].dir));
+  // market with a take profit on a level: towards it from the open
+  const m = runAll({ ...base, entry: { tf: "W1", trigger: "fib", type: "market" }, exit: { target: "boc", rr: 2, beMode: "off" }, crit: [{ type: "blueprint", on: true, when: { 61.8: "active" } }] });
+  assert.ok(m.length > 0 && m.every(t => t.dir * (t.target - t.entry) > 0));
 });

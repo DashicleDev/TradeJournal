@@ -10,6 +10,11 @@ const Backtest = (() => {
   const PE = typeof PhaseEngine !== "undefined" ? PhaseEngine : require("./engine.js");
   const H = 36e5,
     D = 24 * H;
+  // months [first, end) of a part of the year: "" whole year, "h1".."h2", "q1".."q4", "0".."11" one month
+  const subMonths = m => {
+    const n = +String(m).slice(1);
+    return !m ? [0, 12] : m[0] === "h" ? [(n - 1) * 6, n * 6] : m[0] === "q" ? [(n - 1) * 3, n * 3] : [+m, +m + 1];
+  };
 
   // ---- New York time (US DST: second Sunday of March to first Sunday of November, 2:00 local)
   const dstCache = new Map();
@@ -107,6 +112,81 @@ const Backtest = (() => {
     pips: (o, dir, entry, s) => entry - dir * (s.pips || 0) * pipOf(entry),
   };
 
+  // ---- indicators. Every indicator declares its filters and its key levels:
+  //  filters: facts with a fixed set of values (vals; none ticked = any), e.g. the phase;
+  //  levels:  prices that entries, stops, targets and break-even can use, and that are filters too: "active" or
+  //           "inactive" (= any other LEVEL_STATES state); "any" or unset = any.
+  // A strategy turns indicators on and sets conditions: card.crit = [{ type, on, when: { key: value } }], all must hold.
+  const LEVEL_STATES = ["none", "waiting", "active", "done"];
+  const IND = {
+    blueprint: {
+      name: "Blueprint",
+      tf: "W1",
+      filters: [{ k: "phase", label: "Phase", vals: [1, 2, 3, 4] }],
+      levels: [
+        { k: "61.8", label: "61.8" },
+        { k: "100", label: "100" },
+        { k: "boc", label: "BOC" },
+        { k: "fc1", label: "−27 FC" },
+        { k: "fc2", label: "−68 FC" },
+      ],
+    },
+  };
+  // the Blueprint's levels for one state: boc, 61.8, 100 (none while the base comes from a BOS), ext (0 = extreme wick),
+  // fc1 / fc2 (I.fcA / I.fcB percent past the extreme wick); none at all without a confirmed cycle
+  function levelsOf(o, I = {}) {
+    if (!o || !o.dir || o.prov || Number.isNaN(o.ext) || Number.isNaN(o.base)) return null;
+    const fc = p => o.ext + ((o.dir * p) / 100) * Math.abs(o.ext - o.base);
+    return { boc: o.boc, 61.8: o.lvl, 100: o.baseBos ? NaN : o.base, ext: o.ext, fc1: fc(I.fcA ?? 27), fc2: fc(I.fcB ?? 68) };
+  }
+  // Level lifecycle (user, 2026-12-05), the same for every level: waiting until price touches it, then active until
+  // price touches the BOC; a later touch makes it active again. A BOS moves the fib: its levels start again as waiting.
+  // The BOC itself stays active once touched. One H1 bar [t, o, h, l, c] through the levels as they stood before it (L);
+  // inside the bar the path is assumed prev close, open, low, high, close (up bar) or open, high, low (down bar).
+  function levelStep(mem, key, L, bar, prevC) {
+    if (key !== mem.key) (mem.key = key), (mem.st = {});
+    const [, op, hi, lo, cl] = bar,
+      path = [prevC ?? op, op, ...(cl >= op ? [lo, hi] : [hi, lo]), cl],
+      at = p => {
+        if (!Number.isFinite(p)) return -1;
+        for (let k = 0; k + 1 < path.length; k++) if (Math.min(path[k], path[k + 1]) <= p && p <= Math.max(path[k], path[k + 1])) return k;
+        return -1;
+      },
+      tB = L ? at(L.boc) : -1;
+    for (const { k } of IND.blueprint.levels) {
+      const v = L ? L[k] : NaN;
+      if (!Number.isFinite(v)) {
+        mem.st[k] = { v: NaN, s: "none" };
+        continue;
+      }
+      let x = mem.st[k];
+      if (!x || x.v !== v) x = mem.st[k] = { v, s: "waiting" };
+      const tv = at(v);
+      if (k === "boc") tv >= 0 && (x.s = "active");
+      else if (tv >= 0) x.s = tB >= tv ? "done" : "active"; // touched, then the BOC in the same bar (or same leg): done
+      else if (tB >= 0 && x.s === "active") x.s = "done";
+    }
+    return mem;
+  }
+  const bpKey = o => (o && o.dir ? `${o.dir}|${o.ext}|${o.base}` : null);
+  // the level states for state o: from mem when it tracks o's fib, else o's fib is new (nothing touched yet)
+  function levelStates(mem, o, I) {
+    if (mem.key === bpKey(o) && mem.st) return Object.fromEntries(Object.entries(mem.st).map(([k, x]) => [k, x.s]));
+    const L = levelsOf(o, I);
+    return Object.fromEntries(IND.blueprint.levels.map(({ k }) => [k, L && Number.isFinite(L[k]) ? "waiting" : "none"]));
+  }
+  // do the facts meet one indicator's conditions?
+  function meets(type, when, facts) {
+    const w = when || {};
+    for (const f of IND[type].filters) if (w[f.k] && w[f.k].length && !w[f.k].includes(facts[f.k])) return false;
+    for (const l of IND[type].levels) {
+      const v = w[l.k],
+        f = facts[l.k] || "none";
+      if (v && v !== "any" && (v === "inactive" ? f === "active" : f !== v)) return false;
+    }
+    return true;
+  }
+
   // run one card on one pair. data = { h1: rows, w1: rows }. Returns { trades, skipped }
   function run(card, data, opts = {}) {
     const h1 = data.h1,
@@ -114,7 +194,9 @@ const Backtest = (() => {
       eOpts = { ...(opts.engine || {}), ...Object.fromEntries(["pcColor", "avgLen", "bodyMult", "distMult"].filter(k => ind[k] != null).map(k => [k, ind[k]])) },
       lookback = ind.lookback > 0 ? ind.lookback : card.lookback > 0 ? card.lookback : 0;
     if (!h1 || h1.length < 50) return { trades: [], skipped: { noData: 1 } };
-    const tfs = [...new Set([...card.steps.map(s => s.tf), card.entry.tf])];
+    const crit = (card.crit || []).filter(c => c.on !== false && IND[c.type]),
+      bpOn = crit.some(c => c.type === "blueprint"),
+      tfs = [...new Set([...card.steps.map(s => s.tf), card.entry.tf, ...crit.map(c => c.tf || IND[c.type].tf)])];
     const st = {};
     for (const tf of tfs) {
       const { bars, bucket } = tf === "H1" ? { bars: h1.map(r => ({ t: r[0], o: r[1], h: r[2], l: r[3], c: r[4] })), bucket: h1.map((_, i) => i) } : resample(h1, tf);
@@ -127,15 +209,28 @@ const Backtest = (() => {
       st[tf] = { bars, bucket, e, first, last: null, part: null, pre };
     }
     const from = card.from ? Date.parse(card.from) : -Infinity,
-      to = card.to ? Date.parse(card.to) + D : Infinity;
+      to = card.to ? Date.parse(card.to) + D : Infinity,
+      P = card.period && card.period.years && card.period.years.length ? card.period : null,
+      [mA, mB] = P ? subMonths(P.sub) : [0, 12],
+      // outside From / To, or (with a period) outside its ticked years and months
+      out = t => {
+        if (t < from || t >= to) return true;
+        if (!P) return false;
+        const d = new Date(t),
+          mo = d.getUTCMonth();
+        return !P.years.includes(d.getUTCFullYear()) || mo < mA || mo >= mB;
+      };
     const trades = [],
       skipped = { open: 0, noStop: 0, badStop: 0, filtered: 0, lowR: 0 };
     let busyUntil = -1; // index of the H1 bar where the open position ends (one position at a time)
-    const fib = card.entry.trigger === "fib" ? { key: null, levels: [], done: false, o: null } : null;
+    const fib = card.entry.trigger === "fib" ? { key: null, levels: [], done: false, o: null, used: new Set() } : null; // used: fibs that had their trade
+    const lv = { key: null, st: {} }; // the Blueprint's level lifecycle, up to the last H1 close
+    let bp = null; // the Blueprint's state at the last H1 close
 
     for (let i = 0; i < h1.length; i++) {
       const r = h1[i];
       if (fib && i > 0) fibBar(i, r); // limit orders on the fib as it stood at the previous H1 close
+      if (bpOn && i > 0) levelStep(lv, bpKey(bp), levelsOf(bp, card.ind), r, h1[i - 1][4]);
       // advance every timeframe with this H1 bar
       for (const tf of tfs) {
         const s = st[tf];
@@ -152,16 +247,15 @@ const Backtest = (() => {
           else s.last = s.e.step(bar);
         }
       }
-      if (fib) {
-        fib.o = i + 1 < h1.length && st[card.entry.tf].part ? stateAt(st[card.entry.tf]) : null;
-        continue;
-      }
+      if (fib) fib.o = i + 1 < h1.length && st[card.entry.tf].part ? stateAt(st[card.entry.tf]) : null;
+      if (bpOn) bp = fib && card.entry.tf === "W1" ? fib.o : i + 1 < h1.length && st.W1.part ? stateAt(st.W1) : null;
+      if (fib) continue;
       const en = st[card.entry.tf];
       if (!en.justClosed || !en.last || i + 1 >= h1.length) continue;
       let dir = TRIGGER[card.entry.trigger] ? TRIGGER[card.entry.trigger](en.last) : 0;
       if (!dir) continue;
       const tEntry = h1[i + 1][0];
-      if (tEntry < from || tEntry >= to) continue;
+      if (out(tEntry)) continue;
       // direction rule
       const s0 = card.steps[0] ? stateAt(st[card.steps[0].tf]) : null;
       const want = card.side === "long" ? 1 : card.side === "short" ? -1 : card.side === "phase" ? s0 && s0.dir : card.side === "against" ? s0 && -s0.dir : dir;
@@ -171,7 +265,7 @@ const Backtest = (() => {
       }
       // conditions of every step, at this moment
       const ctx = card.steps.map(s => stateAt(st[s.tf]));
-      if (ctx.some(o => !o) || !card.steps.every((s, k) => Object.keys(COND).every(c => COND[c](ctx[k], s[c], dir)))) {
+      if (ctx.some(o => !o) || !card.steps.every((s, k) => Object.keys(COND).every(c => COND[c](ctx[k], s[c], dir))) || !critOk(bp)) {
         skipped.filtered++;
         continue;
       }
@@ -192,53 +286,78 @@ const Backtest = (() => {
       const target = entry + dir * card.exit.r * Math.abs(entry - stop);
       const x = simulate(h1, i + 1, dir, entry, stop, target, card.exit.be ? entry + dir * card.exit.be * Math.abs(entry - stop) : null);
       busyUntil = x.j;
-      trades.push({ t: tEntry, dir, entry, stop, target, ...x, ctx: ctx.map(o => ({ phase: o.phase, dir: o.dir, structure: o.structure, trend: o.trend })) });
+      trades.push({ t: tEntry, dir, entry, stop, target, ...x, ctx: ctx.map(o => ({ phase: o.phase, dir: o.dir, structure: o.structure, trend: o.trend })), ...(bpOn ? { lv: levelStates(lv, bp, card.ind) } : {}) });
     }
     return { trades, skipped };
 
-    // Fib model: the weekly indicator's levels decide every part of the trade. Levels of the fib at that moment:
-    // boc, 61.8 (the engine's fib level), 100 (base body; none while it comes from a BOS), ext (0 = extreme wick), fc1 / fc2 (card.ind.fcA / fcB
-    // percent past the extreme wick).
-    // Entry: one trade per fib, a limit at the first of the chosen levels that price reaches, in the cycle direction;
-    // levels price had already passed when the fib appeared get no order; a gap through a level fills at the open.
-    // Phase filter: the weekly phase before the touching candle. Stop: sized so the target is exit.rr R ("rr"),
+    // every switched-on indicator's conditions, on its state now (o: the Blueprint) and the level lifecycle
+    function critOk(o) {
+      if (!crit.length) return true;
+      if (!o) return false;
+      return crit.every(c => meets(c.type, c.when, { phase: o.phase, ...levelStates(lv, o, card.ind) }));
+    }
+
+    // Fib model: the Blueprint's levels decide every part of the trade. Levels of the fib at that moment:
+    // boc, 61.8 (the engine's fib level), 100 (base body; none while it comes from a BOS), ext (0 = extreme wick), fc1 / fc2 (−27 / −68 FC).
+    // Direction: with the take profit on a level, towards it (per entry level: a take profit above the entry is a long);
+    // with a take profit in R, card.entry.side "with" the cycle (default) or "against" it.
+    // Entry, card.entry.type:
+    //  "level" (default): one trade per fib, a limit at the first of the chosen levels that price reaches: below price for a
+    //     long, above it for a short; levels already on the wrong side when the fib appeared get no order; a gap fills at the open;
+    //     two levels reached in one bar: the one nearer the previous close counts;
+    //  "market": one trade per fib, at the open of the first H1 bar after a close where every criterion holds.
+    // Criteria: the Blueprint as it stood at the previous H1 close. Stop: sized so the target is exit.rr R ("rr"),
     // beyond a level plus buffer pips ("level") or fixed pips ("pips"). Target: a level, or exit.r R ("r").
     // Break-even: off, at exit.be R, or when price reaches a level (exit.beLevel) between entry and target.
     // Stop touched in the entry bar = loss (flagged when the target is touched too); a target in the entry bar is not counted.
     function fibLevels(o) {
-      const I = card.ind || {},
-        fc = p => o.ext + ((o.dir * p) / 100) * Math.abs(o.ext - o.base);
-      // no 100 level while the base is the swing a BOS broke away from (the chart and the Pine draw none then)
-      return { boc: o.boc, 61.8: o.lvl, 100: o.baseBos ? NaN : o.base, ext: o.ext, fc1: fc(I.fcA ?? 27), fc2: fc(I.fcB ?? 68) };
+      return levelsOf(o, card.ind); // no 100 level while the base is the swing a BOS broke away from
     }
     function fibBar(i, r) {
       const o = fib.o;
       if (!o || !o.dir || o.prov || Number.isNaN(o.ext) || Number.isNaN(o.base) || Number.isNaN(o.lvl)) return;
-      const dir = o.dir,
-        key = `${dir}|${o.ext}|${o.base}`;
+      const market = card.entry.type === "market",
+        key = `${o.dir}|${o.ext}|${o.base}`,
+        tpLvl = card.exit.target && card.exit.target !== "r" ? card.exit.target : null, // a take profit on a level sets the direction
+        sideDir = card.entry.side === "against" ? -o.dir : o.dir,
+        dirTo = (from, L) => (tpLvl ? Math.sign(L[tpLvl] - from) || 0 : sideDir); // NaN take profit: 0, no trade
       if (key !== fib.key) {
         const L = fibLevels(o);
         fib.key = key;
-        fib.done = false;
-        // only levels still ahead of price (below it for a long, above for a short)
-        fib.levels = (card.entry.levels || [61.8, 100])
-          .map(k => ({ k, v: L[k] }))
-          .filter(x => Number.isFinite(x.v) && dir * (r[1] - x.v) > 0)
-          .sort((a, b) => dir * (b.v - a.v));
+        fib.done = fib.used.has(key); // the live week can change the fib and change it back: still one trade per fib
+        // limits only where they can sit: below price for a long, above it for a short
+        fib.levels = market
+          ? []
+          : (card.entry.levels || [61.8, 100])
+              .map(k => ({ k, v: L[k], d: Number.isFinite(L[k]) ? dirTo(L[k], L) : 0 }))
+              .filter(x => Number.isFinite(x.v) && x.d && x.d * (r[1] - x.v) > 0);
       }
-      if (fib.done || !fib.levels.length) return;
-      const { k: level, v: lvl } = fib.levels[0];
-      if (!(dir > 0 ? r[3] <= lvl : r[2] >= lvl)) return;
-      fib.done = true;
-      if (r[0] < from || r[0] >= to) return;
       const ph = (card.steps[0] && card.steps[0].phase) || [];
-      if (ph.length && !ph.includes(o.phase)) return void skipped.filtered++;
-      if (i < busyUntil) return void skipped.open++;
+      let level, entry, dir;
+      if (market) {
+        // waits (no count) until the criteria hold and no position is open
+        if (fib.done || out(r[0]) || (ph.length && !ph.includes(o.phase)) || !critOk(o) || i < busyUntil) return;
+        dir = dirTo(r[1], fibLevels(o));
+        if (!dir) return;
+        fib.done = true;
+        fib.used.add(key);
+        (level = "market"), (entry = r[1]);
+      } else {
+        if (fib.done || !fib.levels.length) return;
+        const prevC = i > 0 ? h1[i - 1][4] : r[1],
+          hit = fib.levels.filter(x => (x.d > 0 ? r[3] <= x.v : r[2] >= x.v)).sort((a, b) => Math.abs(prevC - a.v) - Math.abs(prevC - b.v))[0];
+        if (!hit) return;
+        fib.done = true;
+        fib.used.add(key);
+        if (out(r[0])) return;
+        if ((ph.length && !ph.includes(o.phase)) || !critOk(o)) return void skipped.filtered++;
+        if (i < busyUntil) return void skipped.open++;
+        (dir = hit.d), (level = hit.k), (entry = dir > 0 ? Math.min(r[1], hit.v) : Math.max(r[1], hit.v));
+      }
       const L = fibLevels(o),
         X = card.exit,
         S = card.stop || {},
-        pip = pipOf(lvl),
-        entry = dir > 0 ? Math.min(r[1], lvl) : Math.max(r[1], lvl);
+        pip = pipOf(entry);
       let target = X.target === "r" ? null : L[X.target || "fc1"],
         stop;
       if ((S.kind || "rr") === "rr") stop = Number.isFinite(target) ? entry - (target - entry) / (X.rr || 3) : NaN; // target - entry already carries the direction
@@ -253,7 +372,7 @@ const Backtest = (() => {
       const mode = X.beMode || (X.be != null ? "r" : "off");
       let beLvl = mode === "r" && X.be > 0 ? entry + dir * X.be * risk : mode === "level" ? L[X.beLevel || "boc"] : null;
       if (!Number.isFinite(beLvl) || dir * (beLvl - entry) <= 0 || dir * (target - beLvl) <= 0) beLvl = null;
-      const ctx = [{ phase: o.phase, dir: o.dir, structure: o.structure, trend: o.trend }],
+      const ctx = [{ phase: o.phase, dir: o.dir, structure: o.structure, trend: o.trend, ...(bpOn ? { lv: levelStates(lv, o, card.ind) } : {}) }],
         fibAt = { level, l618: o.lvl, l100: L[100], boc: o.boc, ext: o.ext, fc1: L.fc1, fc2: L.fc2, beLvl, reward };
       if (dir > 0 ? r[3] <= stop : r[2] >= stop) {
         busyUntil = i + 1;
@@ -316,6 +435,6 @@ const Backtest = (() => {
     };
   }
 
-  return { TFS, KEY, nyOffset, resample, simulate, run, summary, COND, TRIGGER, STOP, pipOf };
+  return { TFS, KEY, IND, LEVEL_STATES, levelsOf, levelStep, meets, subMonths, nyOffset, resample, simulate, run, summary, COND, TRIGGER, STOP, pipOf };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = Backtest;

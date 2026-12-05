@@ -65,7 +65,7 @@ const FEATS = [
   [
     "lab",
     "Lab",
-    "The Lab tab: weekly phases detected from price history, phase statistics and strategy tests.",
+    "The Lab tab: the Blueprint indicator on price history, phase statistics and strategy tests.",
   ],
   [
     "ctrader",

@@ -1,4 +1,4 @@
-/* Weekly phase engine: port of f_core() in weekly_phase_detector.pine (Pine v6).
+/* Blueprint engine (weekly phases): port of f_core() in weekly_phase_detector.pine (Pine v6).
    Pure and deterministic, fed one candle at a time, no look-ahead. Runs in the browser
    (global PhaseEngine) and in Node (module.exports) for tests.
    Bars: {t (ms), o, h, l, c}. Pine's na is NaN here: comparisons with NaN are false, as in Pine.

@@ -281,8 +281,9 @@ async function runOrder(uid: string, orderId: string, mode: "review" | "send", e
 // prop firms disable accounts over about 2000 requests a day, and a full candle download goes well past that.
 const PROP = /ftmo|funding\s*pips|funded|the\s*5ers|\be8\b|fxify|topstep|alpha\s*capital|blue\s*guardian|fintokei|maven|\bprop/i;
 const isProp = (broker: unknown) => PROP.test(String(broker ?? ""));
-const DATA_CAP = 5000; // cTrader requests a day through the data link (UTC day): a guard against a runaway loop; the data
-// account is a plain broker demo (cTrader itself only limits requests per second), and a first full download is ~100 per pair
+const DATA_CAP: number | null = null; // cTrader requests a day through the data link (UTC day); null = no cap (off for now,
+// for the first full downloads). Was 5000 as a runaway guard; the data account is a plain broker demo (cTrader itself
+// only limits requests per second), and a first full download is ~100 per pair
 const LAB_START: Record<string, number> = { W1: Date.UTC(2012, 0, 1), H1: Date.UTC(2020, 3, 1) }; // same as the page's LAB_FROM
 // Candles are only fetched again after a new 4H close (4H candles close every 4 hours from 17:00 New York; none over the
 // weekend: after Friday 17:00 New York the next is Sunday 21:00), the same boundaries as the page's resampling (backtest.js).
@@ -336,7 +337,7 @@ async function labCandles(sym: string, period: string, from: number, to: number)
   let limited = false;
   const close = last4hClose(now);
   if (k.upto < close) {
-    const left = DATA_CAP - usedToday(a) - 4; // 4: app and account sign-in, symbol lookup
+    const left = DATA_CAP == null ? Infinity : DATA_CAP - usedToday(a) - 4; // 4: app and account sign-in, symbol lookup
     if (left <= 0) limited = true;
     else {
       const last = k.rows.length ? k.rows[k.rows.length - 1][0] : k.start;
