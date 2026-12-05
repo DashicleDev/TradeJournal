@@ -321,7 +321,11 @@ function labFullSet(on) {
   labRender();
 }
 document.addEventListener("fullscreenchange", () => !document.fullscreenElement && labFull && labFullSet(false));
-document.addEventListener("keydown", e => e.key === "Escape" && labFull && labFullSet(false));
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  if (labCog && document.getElementById("labIndPanel")) return (labCog = false), labRender(); // Esc closes the settings first, then full screen
+  if (labFull) labFullSet(false);
+});
 window.addEventListener("resize", () => {
   const box = labFull && document.getElementById("labChartBox");
   if (box) box.innerHTML = labChartNow();
@@ -463,36 +467,42 @@ function labChartBind() {
 
 // indicator settings, the same as the Weekly Phase Detector inputs: behind the cog on the chart
 let labCog = false;
+// indicator settings, the same as the Pine indicator's: Style (what is drawn) and Rules (re-runs the engine)
+let labCogTab = "style";
 function labIndPanel() {
   const I = labInd(),
-    row = (l, c) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:6px"><span>${l}</span>${c}</div>`,
-    chk = (k, l) => row(`<label for="labI-${k}">${l}</label>`, `<input type="checkbox" id="labI-${k}" data-ind="${k}" ${I[k] ? "checked" : ""}>`),
-    num = (k, l, st, mn) => row(l, `<input type="number" data-ind="${k}" value="${I[k]}" step="${st}" min="${mn}" style="width:64px">`),
-    head = t => `<div class="eyebrow" style="margin-top:12px">${t}</div>`;
-  return `<div id="labIndPanel" class="hint" style="position:absolute;top:0;right:72px;z-index:5;width:300px;max-width:calc(100% - 80px);max-height:320px;overflow:auto;background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:4px 12px 12px;box-shadow:0 8px 24px rgba(0,0,0,.35);margin:0">
-    ${head("Calculation")}
-    ${num("startWeeks", "Start structure N weeks back", 1, 5)}
-    <div style="text-align:right;margin-top:4px"><button type="button" class="btn small ghost" id="labStartN">Apply as From</button></div>
-    ${num("avgLen", "Impulsive close: average body (weeks)", 1, 1)}
-    ${num("bodyMult", "Min body (x average)", 0.1, 0)}
-    ${num("distMult", "Min close past BOC (x average)", 0.1, 0)}
-    ${chk("pcColor", "Candle colour vs previous close")}
-    ${head("Display")}
-    ${row("Line", `<select data-ind="line">${[["ms", "MS line (not yet)"], ["line", "Price line"], ["dots", "Price dots"], ["off", "Off"]].map(([v, l]) => `<option value="${v}" ${I.line === v ? "selected" : ""} ${v === "ms" ? "disabled" : ""}>${l}</option>`).join("")}</select>`)}
-    ${chk("labels", "Phase labels (P1-P4)")}
-    ${chk("levels", "Levels (61.8, 100 and BOC)")}
-    ${chk("bg", "Background shading")}
-    ${head("Fib completions")}
-    ${chk("fc", "Fib completions")}
-    ${num("fcA", "FC 1 (% past the wick)", 1, 0)}
-    ${num("fcB", "FC 2 (% past the wick)", 1, 0)}
-    ${head("Market structure")}
-    ${chk("msLine", "MS line")}
-    ${chk("swings", "Swing labels (HH / HL / LL / LH)")}
-    ${row("MS line colour", `<input type="color" data-ind="msColor" value="${I.msColor}" style="width:32px;height:22px;padding:0;border:0;background:none">`)}
-    ${head("Phase colours")}
-    ${[["c1", "1 Corrective"], ["c2", "2 Impulsive"], ["c3", "3 Pause / reversal"], ["c4", "4 Extensive"]].map(([k, l]) => row(l, `<input type="color" data-ind="${k}" value="${I[k]}" style="width:32px;height:22px;padding:0;border:0;background:none">`)).join("")}
-    <div style="text-align:right;margin-top:10px"><button type="button" class="btn small ghost" id="labIndReset">Defaults</button></div>
+    sw = (k, t) => `<input type="color" data-ind="${k}" value="${I[k]}" title="${t}" aria-label="${t}">`,
+    tog = (k, l, extra = "") => `<div class="ls-row"><label class="ls-tog"><input type="checkbox" data-ind="${k}" ${I[k] ? "checked" : ""}><span>${l}</span></label>${extra}</div>`,
+    num = (k, l, st, mn, unit = "", hint = "") =>
+      `<div class="ls-row"><label for="labI-${k}" ${hint ? `title="${hint}"` : ""}>${l}</label><span class="ls-num"><input type="number" id="labI-${k}" data-ind="${k}" value="${I[k]}" step="${st}" min="${mn}">${unit}</span></div>`,
+    sec = (t, body) => `<div class="ls-sec"><div class="ls-h">${t}</div>${body}</div>`;
+  const style = `
+    ${sec("Phases", `
+      <div class="ls-row"><span>Line</span><div class="segs ls-segs" role="radiogroup" aria-label="Line">${[["dots", "Dots"], ["line", "Line"], ["off", "Off"]]
+        .map(([v, l]) => `<label class="seg"><input type="radio" name="labI-line" data-ind="line" value="${v}" ${I.line === v ? "checked" : ""}><span>${l}</span></label>`).join("")}</div></div>
+      ${tog("labels", "Phase labels P1–P4")}
+      ${tog("bg", "Background shading")}
+      <div class="ls-row"><span>Colours</span><span class="ls-sws">${[1, 2, 3, 4].map(n => `<span class="ls-sw">${n}${sw("c" + n, ["", "1 Corrective", "2 Impulsive", "3 Pause / reversal", "4 Extensive"][n])}</span>`).join("")}</span></div>`)}
+    ${sec("Levels", `
+      ${tog("levels", "61.8 · 100 · BOC")}
+      ${tog("fc", "Fib completions", `<span class="ls-num">−<input type="number" data-ind="fcA" value="${I.fcA}" step="1" min="0" aria-label="FC 1 percent">−<input type="number" data-ind="fcB" value="${I.fcB}" step="1" min="0" aria-label="FC 2 percent"></span>`)}`)}
+    ${sec("Market structure", `
+      ${tog("msLine", "MS line", sw("msColor", "MS line colour"))}
+      ${tog("swings", "Swing labels HH · HL · LL · LH")}`)}`;
+  const rules = `
+    ${sec("History", `
+      <div class="ls-row"><label for="labI-startWeeks">Start N weeks back</label><span class="ls-num"><input type="number" id="labI-startWeeks" data-ind="startWeeks" value="${I.startWeeks}" step="1" min="5"><button type="button" class="btn small ghost" id="labStartN" title="Set the range start to N weeks before now, like the indicator">Apply</button></span></div>
+      ${tog("pcColor", "Candle colour vs previous close")}`)}
+    ${sec("Impulsive close (phase 4)", `
+      ${num("avgLen", "Average body over", 1, 1, "wk")}
+      ${num("bodyMult", "Min body", 0.1, 0, "× avg")}
+      ${num("distMult", "Min close past BOC", 0.1, 0, "× avg")}`)}`;
+  return `<div id="labIndPanel" class="labset" role="dialog" aria-label="Indicator settings">
+    <div class="ls-top"><div class="segs ls-segs" role="tablist">${[["style", "Style"], ["rules", "Rules"]]
+      .map(([v, l]) => `<label class="seg"><input type="radio" name="labCogTab" value="${v}" data-cogtab ${labCogTab === v ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>
+      <button type="button" class="ls-x" id="labCogX" aria-label="Close settings">×</button></div>
+    <div class="ls-body">${labCogTab === "style" ? style : rules}</div>
+    <div class="ls-foot">${labCogTab === "rules" ? `<span>Changes here re-run the phases</span>` : "<span></span>"}<button type="button" class="btn small ghost" id="labIndReset">Reset all</button></div>
   </div>`;
 }
 
@@ -654,6 +664,9 @@ function labRender() {
       labRun();
       labRender();
     };
+  v.querySelectorAll("[data-cogtab]").forEach(el => (el.onchange = () => ((labCogTab = el.value), labRender())));
+  const cx = $("#labCogX");
+  if (cx) cx.onclick = () => ((labCog = false), labRender());
   const ir = $("#labIndReset");
   if (ir)
     ir.onclick = () => {
