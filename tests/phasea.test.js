@@ -18,6 +18,43 @@ test("MS filters narrow a period to the times every filtered timeframe matches",
   assert.deepEqual(A.narrow([p], m, { W: -1 }).map(x => [x.from, x.to, x.why]), [[0, 20, "W MS turned bullish"]]);
 });
 
+test("room: the closest structure above price in the last N legs counts; tapped means no room", () => {
+  // peak 30, trough 25, top 45, trough 36, peak 38, low 20, then up (wicks 1 past the close)
+  const bars = cs => cs.map((c, i) => ({ t: i, o: i ? cs[i - 1] : c, h: c + 1, l: c - 1, c }));
+  const up = [10, 20, 30, 25, 35, 45, 40, 36, 38, 30, 20, 22],
+    last = (cs, legs) => A.counter(bars(cs), legs).at(-1);
+  // the structure is the swing candle's body close
+  assert.deepEqual(last(up, 2), { cs: { p: 38, t: 8, tapped: false }, room: true }, "2 legs: the small peak");
+  assert.deepEqual(last(up, 3).cs.p, 36, "3 legs: the small trough is closer");
+  assert.deepEqual(last(up, 1), { cs: null, room: true }, "1 leg: only the low, below price");
+  assert.equal(last([...up, 34], 3).room, true, "a wick to 35 stays under the trough's close");
+  const tap = [...up, 35]; // its wick reaches the trough's close at 36
+  assert.equal(last(tap, 3).room, false);
+  assert.equal(last(tap, 2).room, true, "2 legs: the peak at 38 is the closest, untapped");
+  // the chop around a structure before the leg leaves it is no tap: a low close at 30, a dip under it and a wick to
+  // 40, then the leg down to 20 and a bounce
+  const chop = [
+    { t: 0, o: 40, h: 41, l: 39, c: 40 },
+    { t: 1, o: 40, h: 40, l: 35, c: 35 },
+    { t: 2, o: 35, h: 35, l: 30, c: 30 },
+    { t: 3, o: 30, h: 34, l: 29, c: 33 },
+    { t: 4, o: 33, h: 40, l: 30, c: 31 },
+    { t: 5, o: 31, h: 31, l: 19, c: 20 },
+    { t: 6, o: 20, h: 25, l: 20, c: 24 },
+  ];
+  assert.deepEqual(A.counter(chop, 3).at(-1), { cs: { p: 30, t: 2, tapped: false }, room: true });
+  // a tap of the 30, then price trades under the 19 before it: room again
+  const re = [...chop, { t: 7, o: 24, h: 31, l: 24, c: 30.5 }, { t: 8, o: 30.5, h: 30.5, l: 24, c: 25 }];
+  assert.deepEqual(A.counter(re, 4).at(-1), { cs: { p: 30, t: 2, tapped: true }, room: false }, "tapped, the low before it (19) holds");
+  re.push({ t: 9, o: 25, h: 25, l: 18, c: 21 }); // a wick under 19, the close above the 20 (else that's closer)
+  assert.deepEqual(A.counter(re, 4).at(-1), { cs: { p: 30, t: 2, tapped: false }, room: true }, "a new low under 19: room again");
+  // traced from the leg's lowest point, not the price now: a structure price trades into counts (TMUS, 2026-12)
+  assert.deepEqual(last([40, 30, 35, 20, 33], 3), { cs: { p: 30, t: 1, tapped: true }, room: false });
+  // the running candle's wick taps (the CS still from the closed ones)
+  assert.deepEqual(A.counter(chop, 3, { t: 7, o: 24, h: 30, l: 23, c: 29 }).live, { cs: { p: 30, t: 2, tapped: true }, room: false });
+  assert.equal(A.counter(chop, 3, { t: 7, o: 24, h: 28, l: 23, c: 27 }).live.room, true, "no touch: room");
+});
+
 test("months: n-month candles keep their end, the running one is left out", () => {
   const mo = Array.from({ length: 30 }, (_, i) => ({ t: Date.UTC(2020, i, 1), o: i, h: i + 1, l: i - 1, c: i + 0.5 }));
   const q = A.months(mo, 3);

@@ -10,6 +10,12 @@ if (!Array.isArray(invSel.sixLvl)) invSel.sixLvl = invSel.sixLvl ? [invSel.sixLv
 if (!invSel.ms || typeof invSel.ms !== "object") invSel.ms = {};
 const INV_MS_TF = [["12M", "12 Monthly"], ["6M", "6 Monthly"], ["3M", "3 Monthly"], ["M", "Monthly"], ["W", "Weekly"]];
 const invMsOn = () => INV_MS_TF.some(([tf]) => invSel.ms[tf]);
+// room filters (3M, M): { "3M": true, ... } and how many legs back each looks (1-12)
+if (!invSel.room || typeof invSel.room !== "object") invSel.room = {};
+if (!invSel.legs || typeof invSel.legs !== "object") invSel.legs = {};
+const INV_ROOM_TF = ["3M", "M"],
+  invLegs = tf => Math.min(12, Math.max(1, Math.round(invSel.legs[tf]) || 4)),
+  invRoomOn = () => INV_ROOM_TF.some(tf => invSel.room[tf]);
 const invData = {}; // ticker -> { wk, mo, name, cur, err, loading, res: { six: PhaseA result } }
 // signals grouped per week: [{ t, what: { IHS: ["outer", "inner"], BM: [...] } }]
 const invWeeks = hits => {
@@ -23,7 +29,7 @@ const invWeeks = hits => {
 const invDay = t => (t === Infinity ? "now" : Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : "–");
 const invSave = () => {
   try {
-    localStorage.setItem("tj-invlab", JSON.stringify({ t: invSel.t, six: invSel.six, tf: invSel.tf, phase: invSel.phase, sixBM: invSel.sixBM, sixLvl: invSel.sixLvl, view: invSel.view, mkts: invSel.mkts, ms: invSel.ms }));
+    localStorage.setItem("tj-invlab", JSON.stringify({ t: invSel.t, six: invSel.six, tf: invSel.tf, phase: invSel.phase, sixBM: invSel.sixBM, sixLvl: invSel.sixLvl, view: invSel.view, mkts: invSel.mkts, ms: invSel.ms, room: invSel.room, legs: invSel.legs, noGap: invSel.noGap }));
   } catch {}
 };
 
@@ -92,12 +98,15 @@ async function invScanLoad() {
 function invScanHits() {
   const out = [],
     lvls = invSel.sixLvl;
-  if (!invSel.sixBM && !invMsOn()) return out;
+  if (!invFilterOn()) return out;
+  // room now per legs back: periods.room[tf][legs - 1] = since when (ms), null = no room
+  const roomFrom = (r, tf) => r.periods?.room?.[tf]?.[invLegs(tf) - 1];
   for (const r of invScan?.rows || []) {
     // the MS now must match every timeframe filtered on (a row scanned before MS was stored has none: left out)
     if (invMsOn() && INV_MS_TF.some(([tf]) => invSel.ms[tf] && r.periods?.ms?.[tf] !== invSel.ms[tf])) continue;
+    if (INV_ROOM_TF.some(tf => invSel.room[tf] && roomFrom(r, tf) == null)) continue;
     if (!invSel.sixBM) {
-      const since = Math.max(...INV_MS_TF.filter(([tf]) => invSel.ms[tf]).map(([tf]) => r.periods.msFrom?.[tf] ?? -Infinity));
+      const since = Math.max(...INV_MS_TF.filter(([tf]) => invSel.ms[tf]).map(([tf]) => r.periods.msFrom?.[tf] ?? -Infinity), ...INV_ROOM_TF.filter(tf => invSel.room[tf]).map(tf => roomFrom(r, tf)));
       out.push({ t: r.ticker, name: r.name, close: r.close, cur: r.cur, ps: [{ key: "MS", lvl: "MS", price: null, from: since }], since });
       continue;
     }
@@ -142,7 +151,7 @@ function invScanPaint() {
           ? `<p class="hint">Could not load the scan: ${esc(S.err)}</p>`
           : !done.length
             ? `<p class="hint">No scan yet: the server scans all ${rows.length} tickers every Saturday.</p>`
-            : !invSel.sixBM && !invMsOn()
+            : !invFilterOn()
               ? `<p class="hint">Turn on a filter above to find stocks.</p>`
               : !hits.length
                 ? `<p class="hint">No ticker in a valid period now (${done.length} scanned).</p>`
@@ -287,8 +296,10 @@ function invPlot(d, w) {
   const candles = B.map((b, i) => {
     const pc = i + s0 > 0 ? bars[i + s0 - 1].c : b.o,
       c = b.c >= pc ? "#4b77ef" : "#e75f61", // colour from the previous close, as in the Patterns indicator
-      top = y(Math.max(b.o, b.c));
-    return `<line x1="${x(i)}" x2="${x(i)}" y1="${y(b.h)}" y2="${y(b.l)}" stroke="#2e2e2e"/><rect x="${x(i) - bw / 2}" y="${top}" width="${bw}" height="${Math.max(1, y(Math.min(b.o, b.c)) - top)}" fill="${c}" stroke="#2e2e2e"/>`;
+      // no gaps: each candle opens at the previous close, its wick stretched to reach it (drawing only)
+      o = invSel.noGap ? pc : b.o,
+      top = y(Math.max(o, b.c));
+    return `<line x1="${x(i)}" x2="${x(i)}" y1="${y(Math.max(b.h, o))}" y2="${y(Math.min(b.l, o))}" stroke="#2e2e2e"/><rect x="${x(i) - bw / 2}" y="${top}" width="${bw}" height="${Math.max(1, y(Math.min(o, b.c)) - top)}" fill="${c}" stroke="#2e2e2e"/>`;
   }).join("");
   // only the selected period: a band from its start to its end (a valid one to the last candle), its BM drawn below
   const span = p => [Math.max(0, bars.findLastIndex(b => b.t <= p.from)), p.to === Infinity ? len - 1 : bars.findLastIndex(b => b.t < p.to)],
@@ -296,7 +307,7 @@ function invPlot(d, w) {
       .map(p => {
         const [i, j] = span(p);
         if (i < 0 || j < i) return "";
-        return `<rect x="${x(i - s0) - dx / 2}" y="${T}" width="${(j - i + 1) * dx}" height="${H - T - Bm}" fill="${p.lvl === "MS" ? "#fff" : INV_LVL_COL[p.lvl]}" fill-opacity="${p.lvl === "MS" ? 0.3 : 0.22}"><title>${p.lvl === "MS" ? "MS filters match" : p.price == null ? "6M BM" : `6M BM valid at the ${p.lvl} (${p.price.toFixed(invDig(bars))})`}: ${invDay(p.from)} to ${p.to === Infinity ? "now" : `${invDay(p.to)}, ${p.why}`}</title></rect>`;
+        return `<rect x="${x(i - s0) - dx / 2}" y="${T}" width="${(j - i + 1) * dx}" height="${H - T - Bm}" fill="${p.lvl === "MS" ? "#fff" : INV_LVL_COL[p.lvl]}" fill-opacity="${p.lvl === "MS" ? 0.3 : 0.22}"><title>${p.lvl === "MS" ? "Filters match" : p.price == null ? "6M BM" : `6M BM valid at the ${p.lvl} (${p.price.toFixed(invDig(bars))})`}: ${invDay(p.from)} to ${p.to === Infinity ? "now" : `${invDay(p.to)}, ${p.why}`}</title></rect>`;
       })
       .join("");
   let bmLeg = "", // under the candles
@@ -345,12 +356,27 @@ function invPlot(d, w) {
       th = f * 1.45,
       ty = P[3][1] - th - px(4);
     // the BOC (body top of the BM's top 6M candle), from that candle on, on every timeframe: the period ends at a touch
-    const yBoc = y(w.bm.boc);
+    const yBoc = y(w.bm.boc),
+      iBoc = ix[3];
     bmSvg = `<path d="M${X(ix[1]) - dx / 2},${yFs}H${a}" stroke="${col}" stroke-width="2"/><path d="M${X(ix[2]) - dx / 2},${y100}H${a}" stroke="${col}" stroke-width="1" stroke-dasharray="4 3"/>
-      <path d="M${X(ix[3]) - dx / 2},${yBoc}H${a}" stroke="#000" stroke-width="1.5"/>
+      <path d="M${X(iBoc) - dx / 2},${yBoc}H${a}" stroke="#000" stroke-width="1.5"/>
       <text x="${a + px(3)}" y="${yFs + f / 3}" style="font-size:${f}px" fill="${col}">FS</text><text x="${a + px(3)}" y="${y100 + f / 3}" style="font-size:${f}px" fill="${col}">100</text><text x="${a + px(3)}" y="${yBoc + f / 3}" style="font-size:${f}px" fill="#000">BOC</text>
       ${on6 ? `<rect x="${P[3][0] - tw / 2}" y="${ty}" width="${tw}" height="${th}" rx="${px(3)}" fill="${col}"/><text x="${P[3][0]}" y="${ty + th * 0.74}" text-anchor="middle" style="font-size:${f}px" fill="#fff">BM</text>` : ""}`;
     if (yl > T && yl < H - Bm) axTag = `<rect x="${W - R + 1}" y="${yl - px(9)}" width="${R - 2}" height="${px(18)}" rx="${px(3)}" fill="${col}"/><text x="${W - R + px(6)}" y="${yl + px(4)}" style="font-size:${f}px" fill="#fff">${lvl.toFixed(dg)}</text>`;
+  }
+  // the counter structure now, on every timeframe: of the room filters on (3M, M), the closest one; dashed from its
+  // candle, "CS" with its timeframe (red when tapped: no room)
+  const csNow = INV_ROOM_TF.filter(tf => invSel.room[tf])
+    .map(tf => ({ tf, ...invRoom(d, tf).now?.cs }))
+    .filter(c => c.p != null)
+    .reduce((m, c) => (!m || c.p < m.p ? c : m), null);
+  if (csNow && B.length) {
+    const k = bars.findLastIndex(b => b.t <= csNow.t + 5 * 864e5), // Yahoo's monthly times can sit hours past the 1st
+      yc = y(csNow.p),
+      a = x(len - 1 - s0) + dx / 2,
+      f = px(11),
+      cc = csNow.tapped ? "#e75f61" : "#111";
+    if (k >= 0) bmSvg += `<path d="M${x(k - s0) - dx / 2},${yc}H${a}" stroke="${cc}" stroke-width="1.5" stroke-dasharray="6 3"><title>${csNow.tf} counter structure ${csNow.p.toFixed(dg)}: ${csNow.tapped ? "tapped, no room" : "not tapped, room"}</title></path><text x="${a + px(3)}" y="${yc + f / 3}" style="font-size:${f}px" fill="${cc}">${csNow.tf} CS</text>`;
   }
   // round prices, at least 55 screen pixels apart, never on the plot's edges. Linear: one step (1, 2 or 5 x 10^n);
   // log: round numbers per decade, skipping those too close to the last one
@@ -479,14 +505,20 @@ document.addEventListener("keydown", e => e.key === "Escape" && $("#invMkts")?.o
 // the times the market structure matches the MS filters
 // the 6M BM off: the MS filters alone, from all of time ("MS" periods, no BM on the chart)
 function invValid(d, lvls) {
-  const memo = `${invSel.six}:${invSel.sixBM}:${lvls.join(",")}:${JSON.stringify(invSel.ms)}`;
+  const roomSel = Object.fromEntries(INV_ROOM_TF.filter(tf => invSel.room[tf]).map(tf => [tf, 1])),
+    memo = `${invSel.six}:${invSel.sixBM}:${lvls.join(",")}:${JSON.stringify(invSel.ms)}:${INV_ROOM_TF.map(tf => (invSel.room[tf] ? invLegs(tf) : 0))}`;
   if (d.valid?.memo !== memo) {
-    const base = invSel.sixBM ? PhaseA.periods(d.wk, d.mo, { inner: invSel.six === "inner", lvls }) : [{ key: "MS", lvl: "MS", price: null, from: -Infinity, to: Infinity, why: "" }];
-    d.valid = { memo, list: PhaseA.narrow(base, (d.ms ||= PhaseA.ms(d.wk, d.mo)), invSel.ms) };
+    const base = invSel.sixBM ? PhaseA.periods(d.wk, d.mo, { inner: invSel.six === "inner", lvls }) : [{ key: "MS", lvl: "MS", price: null, from: -Infinity, to: Infinity, why: "" }],
+      ms = PhaseA.narrow(base, (d.ms ||= PhaseA.ms(d.wk, d.mo)), invSel.ms),
+      // room per timeframe with its own legs back
+      rm = Object.fromEntries(Object.keys(roomSel).map(tf => [tf, invRoom(d, tf).spans]));
+    d.valid = { memo, list: PhaseA.narrow(ms, rm, roomSel, tf => `${tf} counter structure tapped`) };
   }
   return d.valid.list;
 }
-const invFilterOn = () => invSel.sixBM || invMsOn();
+// room on one timeframe at its legs back (PhaseA.room), cached per legs
+const invRoom = (d, tf) => ((d.room ||= {})[invLegs(tf)] ||= PhaseA.room(d.wk, d.mo, invLegs(tf)))[tf];
+const invFilterOn = () => invSel.sixBM || invMsOn() || invRoomOn();
 function invValidHtml(d) {
   if (!invFilterOn()) return "";
   if (!d || d.loading || d.err) return `<p class="hint">Load a ticker to see its periods.</p>`;
@@ -513,7 +545,8 @@ function invRender() {
       <button type="button" class="btn small ${invFull ? "" : "ghost"}" id="invFull" title="${invFull ? "Exit full screen (Esc)" : "Full screen"}" aria-label="Full screen" aria-pressed="${invFull}">⛶</button>${invSel.view === "scan" && !invFull ? `<button type="button" class="btn small ghost" id="invChartX" title="Close the chart" aria-label="Close the chart">✕</button>` : ""}</div>
       <p id="invInfo" class="hint num">Scroll to zoom · drag to move · drag the prices to stretch · double-click to reset</p>
       <div style="position:relative"><div id="invChartBox" style="touch-action:none;cursor:crosshair;user-select:none"></div>
-      <label class="seg" style="position:absolute;right:6px;bottom:6px" title="Logarithmic price scale"><input type="checkbox" id="invLog" ${invSel.log ? "checked" : ""}/><span style="padding:3px 10px;font-size:12px">Log</span></label></div>
+      <div style="position:absolute;right:6px;bottom:6px;display:flex;gap:4px"><label class="seg" title="Each candle opens at the previous close"><input type="checkbox" id="invNoGap" ${invSel.noGap ? "checked" : ""}/><span style="padding:3px 10px;font-size:12px">No gaps</span></label>
+      <label class="seg" title="Logarithmic price scale"><input type="checkbox" id="invLog" ${invSel.log ? "checked" : ""}/><span style="padding:3px 10px;font-size:12px">Log</span></label></div></div>
 </div>`;
   }
   const status = !d ? "" : d.loading ? `Loading ${esc(invSel.t)}…` : d.err ? `<span style="color:var(--bad)">${esc(d.err)}</span>` : esc(d.name || invSel.t);
@@ -531,10 +564,16 @@ function invRender() {
     ]
       .map(([dv, a, c, l]) => `<label class="seg"><input type="checkbox" name="invMs" data-tf="${tf}" value="${dv}" ${invSel.ms[tf] === dv ? "checked" : ""}/><span><b style="color:${c};font-size:.8em;margin-right:5px" aria-hidden="true">${a}</b>${l}</span></label>`)
       .join("")}</div></div>`;
+  // room (3M, M): the closest structure against us within the legs back not tapped
+  const roomField = tf =>
+    `<div class="f"><span>Room</span><div class="segs"><label class="seg" title="The closest structure above price in the last legs is not tapped"><input type="checkbox" name="invRoom" data-tf="${tf}" ${invSel.room[tf] ? "checked" : ""}/><span>Room</span></label></div></div>
+    ${invSel.room[tf] ? `<div class="f"><span>Legs back</span><input type="number" name="invLegs" data-tf="${tf}" min="1" max="12" step="1" value="${invLegs(tf)}" style="width:5em" aria-label="${tf} legs back"/></div>` : ""}`;
   const msSec = tf => {
     const was = v.querySelector(`#invMs${tf}`),
-      on = invSel.ms[tf] || 0;
-    return `<details class="subsec" id="invMs${tf}"${(was ? was.open : on) ? " open" : ""}><summary><span>${INV_MS_TF.find(x => x[0] === tf)[1]}</span><span class="sumval">${on ? (on === 1 ? "MS bullish" : "MS bearish") : ""}</span></summary><div class="wgrp"><div class="fields">${msField(tf)}</div></div></details>`;
+      on = invSel.ms[tf] || 0,
+      rm = INV_ROOM_TF.includes(tf),
+      sum = [on ? (on === 1 ? "MS bullish" : "MS bearish") : "", rm && invSel.room[tf] ? `room, ${invLegs(tf)} legs` : ""].filter(Boolean).join(" · ");
+    return `<details class="subsec" id="invMs${tf}"${(was ? was.open : sum) ? " open" : ""}><summary><span>${INV_MS_TF.find(x => x[0] === tf)[1]}</span><span class="sumval">${sum}</span></summary><div class="wgrp"><div class="fields">${msField(tf)}${rm ? roomField(tf) : ""}</div></div></details>`;
   };
   v.innerHTML =`<nav class="invnav" role="tablist" aria-label="Invest lab">${[
     ["bt", "Backtest"],
@@ -572,6 +611,8 @@ function invRender() {
   $("#invSixBM").onchange = e => ((invSel.sixBM = e.target.checked), invSave(), invRender());
   v.querySelectorAll('input[name="invSixLvl"]').forEach(i => (i.onchange = () => ((invSel.sixLvl = [...v.querySelectorAll('input[name="invSixLvl"]:checked')].map(x => x.value)), invSave(), invRender())));
   v.querySelectorAll('input[name="invMs"]').forEach(i => (i.onchange = () => ((invSel.ms[i.dataset.tf] = i.checked ? +i.value : 0), invSave(), invRender())));
+  v.querySelectorAll('input[name="invRoom"]').forEach(i => (i.onchange = () => ((invSel.room[i.dataset.tf] = i.checked), invSave(), invRender())));
+  v.querySelectorAll('input[name="invLegs"]').forEach(i => (i.onchange = () => ((invSel.legs[i.dataset.tf] = +i.value), invSave(), invRender())));
   const cb = $("#invChartBox");
   // the selected period, highlighted on the chart (with its BM; an MS-only period has none)
   // (a Screener row whose period the MS filters cut has another key here: its piece valid now)
@@ -589,6 +630,8 @@ function invRender() {
   if (au) au.onclick = () => ((invView = null), invRender());
   const lg = $("#invLog");
   if (lg) lg.onchange = () => ((invSel.log = lg.checked), invView && (invView.lo = invView.hi = null), invSave(), invRender());
+  const ng = $("#invNoGap");
+  if (ng) ng.onchange = () => ((invSel.noGap = ng.checked), invSave(), invRender());
   const fb = $("#invFull");
   if (fb) fb.onclick = () => invFullSet(!invFull);
   // Screener: the chart goes away, the list is full width again

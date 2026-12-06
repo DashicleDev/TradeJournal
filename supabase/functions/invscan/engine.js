@@ -342,7 +342,7 @@ if (typeof module !== "undefined") module.exports = PatternsEngine;
 
 /* Phase A (Invest) recogniser, basic version (user, 2026-12-06). Uses PatternsEngine (patterns.js).
  *   6M  - a BM whose FS (then 100) price touches
- *   3M / M - room to the next structure: not defined yet, not checked
+ *   3M / M - room: the closest structure against us in the last N legs not tapped (room(), a filter; run() skips it)
  *   W   - a BM or an IHS appears (inner or outer swings) while Phase A is open
  * Phase A opens at the first weekly touch of the 6M FS. A 6M close below the FS closes it until the 100 is touched (then
  * it opens again). It closes for good on a 6M close below the 100, a weekly touch of the BOC (body top of the BM's H2
@@ -369,7 +369,7 @@ const PhaseA = (() => {
       else out.push({ key, t: at(key * n), end: at((key + 1) * n), o: b.o, h: b.h, l: b.l, c: b.c, n: 1 });
     }
     const last = out[out.length - 1];
-    if (last && (last.n < n || last.end > Date.now())) out.pop();
+    if (last && (last.n < n || last.end > Date.now())) out.live = out.pop(); // the running one, for whoever needs it
     return out;
   }
   const sixMonths = mo => months(mo, 6);
@@ -396,24 +396,101 @@ const PhaseA = (() => {
     }
     return out;
   }
+  // Room (user, 2026-12-06), checked on 3M and M, for a long: trace the legs back from now and mark every structure
+  // against us (a swing point above where the current leg up starts: the lowest close since the last swing low, so a
+  // structure price is trading into still counts); the closest one counts (the counter structure, CS). Room = that CS has not
+  // been tapped. legs: how many legs back to look. Legs and swing points from the line chart (closes; the structure is
+  // the swing candle's body close), so a one-candle pause in a leg is a structure too. Tapped: price reached the level again (a wick
+  // counts) after a close under it on this timeframe (a structure can only be retested after a close beyond it). Room is back after a tap once price
+  // trades lower than its low before the tap (a new action). No structure above in those legs: room.
+  // counter(bars, legs) -> per closed candle { cs: { p, t (its candle's time), tapped } | null, room: true | false }
+  // live: the running candle, if any: its wick taps (no close needed), the CS still comes from the closed ones; its
+  // result is out.live
+  function counter(bars, legs, live) {
+    const pv = [],
+      out = [];
+    let run = 0,
+      ref = Infinity; // where the current leg up starts: the lowest close since the last swing low
+    const pick = () =>
+      pv
+        .slice(-legs)
+        .filter(q => q.p > ref)
+        .reduce((m, q) => (!m || q.p < m.p ? q : m), null);
+    bars.forEach((b, i) => {
+      const p = bars[i - 1],
+        dd = p ? Math.sign(b.c - p.c) : 0;
+      if (dd) {
+        if (run && dd !== run) {
+          pv.push({ p: p.c, t: p.t, away: false, tapped: false });
+          if (run === -1) ref = p.c;
+        }
+        run = dd;
+      }
+      ref = Math.min(ref, b.c);
+      // tapped: no room until price trades lower than its low before the tap (a new action), then the room is back
+      for (const q of pv) {
+        if (q.away) {
+          if (q.tapped && b.l < q.low) q.tapped = false;
+          q.low = Math.min(q.low, b.l);
+          if (!q.tapped && b.h >= q.p) q.tapped = true;
+        } else if (b.c < q.p) (q.away = true), (q.low = b.l); // a close under it: retests count from the next candle
+      }
+      const cs = pick();
+      out.push({ cs: cs && { p: cs.p, t: cs.t, tapped: cs.tapped }, room: !cs || !cs.tapped });
+    });
+    if (live && bars.length) {
+      const cs = pick();
+      let tapped = cs?.tapped;
+      if (cs?.away) tapped = (tapped && !(live.l < cs.low)) || live.h >= cs.p;
+      out.live = { cs: cs && { p: cs.p, t: cs.t, tapped: !!tapped }, room: !cs || !tapped };
+    }
+    return out;
+  }
+  const ROOM_TF = { "3M": MS_TF["3M"], M: MS_TF.M };
+  // room(weekly, monthly, legs) -> { "3M" | "M": { spans: [{ dir (1 room, -1 none), from, to }], now: counter's last } }
+  function room(wk, mo, legs) {
+    const out = {};
+    for (const [tf, get] of Object.entries(ROOM_TF)) {
+      const bars = get(mo, wk),
+        cs = counter(bars, legs, bars.live),
+        spans = [];
+      const put = (dir, t) => {
+        const cur = spans[spans.length - 1];
+        if (cur?.dir === dir) return;
+        if (cur) cur.to = t;
+        spans.push({ dir, from: t, to: Infinity });
+      };
+      bars.forEach((b, i) => put(cs[i].room ? 1 : -1, b.end));
+      // the running candle (a tap in it counts now): from its start
+      if (cs.live) put(cs.live.room ? 1 : -1, bars.live.t);
+      out[tf] = { spans, now: cs.live || cs[cs.length - 1] || null };
+    }
+    return out;
+  }
   // the MS per timeframe now: { "12M": 1 | -1 | 0, ... }
   const msNow = m => Object.fromEntries(Object.entries(m).map(([tf, s]) => [tf, s.length && s[s.length - 1].to === Infinity ? s[s.length - 1].dir : 0]));
   // narrow periods down to the times the MS matches sel ({ "12M": 1 (bullish) | -1 (bearish) | 0 (any), ... }); a
   // period the MS cuts becomes several, the later ones keyed key#1, #2, ...
-  function narrow(ps, m, sel) {
-    const tfs = Object.keys(MS_TF).filter(tf => sel?.[tf]);
+  // (any spans { dir, from, to } per key work: whyOf(key, dir) names the cut, room's spans too)
+  const msWhy = (tf, d) => `${tf} MS turned ${d === 1 ? "bearish" : "bullish"}`;
+  function narrow(ps, m, sel, whyOf = msWhy) {
+    const tfs = Object.keys(m).filter(tf => sel?.[tf]);
     if (!tfs.length) return ps;
     const out = [];
     for (const p of ps) {
       let segs = [[p.from, p.to, p.why]];
       for (const tf of tfs) {
         const ok = m[tf].filter(s => s.dir === sel[tf]);
-        segs = segs.flatMap(([a, b, why]) => ok.map(s => [Math.max(a, s.from), Math.min(b, s.to), s.to < b ? `${tf} MS turned ${sel[tf] === 1 ? "bearish" : "bullish"}` : why])).filter(([a, b]) => a < b);
+        segs = segs.flatMap(([a, b, why]) => ok.map(s => [Math.max(a, s.from), Math.min(b, s.to), s.to < b ? whyOf(tf, sel[tf]) : why])).filter(([a, b]) => a < b);
       }
       segs.sort((x, y) => x[0] - y[0]).forEach(([from, to, why], i) => out.push({ ...p, key: i ? `${p.key}#${i}` : p.key, from, to, why }));
     }
     return out.sort((a, b) => b.from - a.from);
   }
+
+  // BOC (user, 2026-12-06): the body top of the BM's top candle, its open taken as the close of the candle before it
+  // (before a potential gap), as the No gaps chart draws it
+  const bocOf = (bars, k) => Math.max(k > 0 ? bars[k - 1].c : bars[k].o, bars[k].c);
 
   function signals(wk) {
     const sig = [];
@@ -437,7 +514,7 @@ const PhaseA = (() => {
       if (p.dir !== 1) continue;
       // pts: the BM's leg on the 6M candles: start (low), H1 (high), L1 (100), top (high), as [6M candle time, price]
       const pts = [[p.st, p.sw], [p.h1, p.h1w], [p.l1, p.p100], [p.topT, p.top]].map(([k, v]) => [six[k].t, v]);
-      const bm = { h1T: six[p.h1].t, seenT: endOf(p.at), fs: p.fs, p100: p.p100, boc: Math.max(six[p.topT].o, six[p.topT].c), pts };
+      const bm = { h1T: six[p.h1].t, seenT: endOf(p.at), fs: p.fs, p100: p.p100, boc: bocOf(six, p.topT), pts };
       let state = "wait", // wait (for the FS) -> fs -> wait100 -> at100 -> done
         open = null;
       const stop = (t, why) => {
@@ -482,7 +559,7 @@ const PhaseA = (() => {
       out = [];
     for (const p of [...r.live, ...r.ended]) {
       if (p.dir !== 1) continue;
-      const boc = Math.max(six[p.topT].o, six[p.topT].c),
+      const boc = bocOf(six, p.topT),
         seen = endOf(p.at),
         // the BM ends (the user's rule, not the engine's): at the close of the first 6M candle after it that closes
         // below L1 (BOS), of the one that confirms a new HH after its top, or of the one where the next BM forms from
@@ -502,12 +579,16 @@ const PhaseA = (() => {
         const price = lvl === "FS" ? p.fs : p.p100;
         let from = null,
           to = Infinity,
-          why = "";
+          why = "",
+          // a structure can only be retested after a close beyond it on its own timeframe: the BOC after a 6M close
+          // under it (after its top candle)
+          kUnder = six.findIndex((b, k) => k > p.topT && b.c < boc);
+        const retest = kUnder < 0 ? Infinity : endOf(kUnder);
         for (const w of wk) {
           if (w.t < seen) continue;
           if (from == null) {
             if (w.l <= price) from = w.t;
-          } else if (w.h >= boc) {
+          } else if (w.t >= retest && w.h >= boc) {
             (to = w.t), (why = "BOC touch");
             break;
           }
@@ -525,7 +606,7 @@ const PhaseA = (() => {
     return out.sort((a, b) => b.from - a.from);
   }
 
-  return { run, sixMonths, months, periods, ms, msNow, narrow };
+  return { run, sixMonths, months, periods, ms, msNow, narrow, counter, room };
 })();
 if (typeof module !== "undefined") module.exports = PhaseA;
 
