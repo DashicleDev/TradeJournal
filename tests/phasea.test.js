@@ -53,6 +53,12 @@ test("room: the closest structure above price in the last N legs counts; tapped 
   // the running candle's wick taps (the CS still from the closed ones)
   assert.deepEqual(A.counter(chop, 3, { t: 7, o: 24, h: 30, l: 23, c: 29 }).live, { cs: { p: 30, t: 2, tapped: true }, room: false });
   assert.equal(A.counter(chop, 3, { t: 7, o: 24, h: 28, l: 23, c: 27 }).live.room, true, "no touch: room");
+  // a tap and a new low in one candle: its weeks give the order (low before the tap: 19)
+  const big = { t: 7, o: 24, h: 31, l: 17, c: 22 },
+    up1 = { t: 7, o: 24, h: 31, l: 24, c: 28 },
+    dn1 = { t: 8, o: 28, h: 28, l: 17, c: 22 };
+  assert.equal(A.counter(chop, 3, big, Object.assign([], { live: [up1, dn1] })).live.room, true, "tap, then a new low: room again");
+  assert.equal(A.counter(chop, 3, big, Object.assign([], { live: [{ ...dn1, t: 7 }, { ...up1, t: 8 }] })).live.room, false, "a new low, then the tap: no room");
 });
 
 test("months: n-month candles keep their end, the running one is left out", () => {

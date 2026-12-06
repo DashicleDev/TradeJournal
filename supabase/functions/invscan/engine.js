@@ -406,7 +406,15 @@ const PhaseA = (() => {
   // counter(bars, legs) -> per closed candle { cs: { p, t (its candle's time), tapped } | null, room: true | false }
   // live: the running candle, if any: its wick taps (no close needed), the CS still comes from the closed ones; its
   // result is out.live
-  function counter(bars, legs, live) {
+  // subs: the weekly candles inside each candle (subs[i], subs.live), so a tap and a new low in one candle go in their
+  // real order; without them the candle itself
+  function counter(bars, legs, live, subs) {
+    // a tapped CS gets its room back on a new low under its low before the tap
+    const step = (q, s) => {
+      if (q.tapped && s.l < q.low) q.tapped = false;
+      q.low = Math.min(q.low, s.l);
+      if (!q.tapped && s.h >= q.p) q.tapped = true;
+    };
     const pv = [],
       out = [];
     let run = 0,
@@ -429,20 +437,18 @@ const PhaseA = (() => {
       ref = Math.min(ref, b.c);
       // tapped: no room until price trades lower than its low before the tap (a new action), then the room is back
       for (const q of pv) {
-        if (q.away) {
-          if (q.tapped && b.l < q.low) q.tapped = false;
-          q.low = Math.min(q.low, b.l);
-          if (!q.tapped && b.h >= q.p) q.tapped = true;
-        } else if (b.c < q.p) (q.away = true), (q.low = b.l); // a close under it: retests count from the next candle
+        if (q.away) for (const s of subs?.[i]?.length ? subs[i] : [b]) step(q, s);
+        else if (b.c < q.p) (q.away = true), (q.low = b.l); // a close under it: retests count from the next candle
       }
       const cs = pick();
       out.push({ cs: cs && { p: cs.p, t: cs.t, tapped: cs.tapped }, room: !cs || !cs.tapped });
     });
     if (live && bars.length) {
-      const cs = pick();
-      let tapped = cs?.tapped;
-      if (cs?.away) tapped = (tapped && !(live.l < cs.low)) || live.h >= cs.p;
-      out.live = { cs: cs && { p: cs.p, t: cs.t, tapped: !!tapped }, room: !cs || !tapped };
+      const cs = pick(),
+        q = cs && { ...cs };
+      if (q?.away) for (const s of subs?.live?.length ? subs.live : [live]) step(q, s);
+      const tapped = !!q?.tapped;
+      out.live = { cs: cs && { p: cs.p, t: cs.t, tapped }, room: !cs || !tapped };
     }
     return out;
   }
@@ -452,7 +458,15 @@ const PhaseA = (() => {
     const out = {};
     for (const [tf, get] of Object.entries(ROOM_TF)) {
       const bars = get(mo, wk),
-        cs = counter(bars, legs, bars.live),
+        // the weekly candles inside each candle (the running week too), in one pass
+        subs = bars.map(() => []);
+      let j = 0;
+      bars.forEach((b, i) => {
+        while (j < wk.length && wk[j].t < b.t) j++;
+        while (j < wk.length && wk[j].t < b.end) subs[i].push(wk[j++]);
+      });
+      subs.live = bars.live ? wk.filter(w => w.t >= bars.live.t) : [];
+      const cs = counter(bars, legs, bars.live, subs),
         spans = [];
       const put = (dir, t) => {
         const cur = spans[spans.length - 1];

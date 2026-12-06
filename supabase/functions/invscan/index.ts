@@ -4,6 +4,7 @@
 // The Screener reads only inv_scan, so a scan costs no outgoing traffic. No user JWT: the caller sends the key kept in
 // inv_scan_cfg (readable by the service role and the cron job only).
 // engine.js is generated: node scripts/build_invscan.mjs. scan.js is shared with scripts/screener_check.mjs.
+// action "import": rows from a local scan, sent by scripts/screener_upload.mjs (same key), so a push needs no rescan.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { PhaseA } from "./engine.js";
 import { euronext, nasdaq, scanOne } from "./scan.js";
@@ -34,7 +35,24 @@ Deno.serve(async (req) => {
   try {
     const { data: cfg } = await admin.from("inv_scan_cfg").select("key").single();
     if (!cfg?.key || req.headers.get("x-scan-key") !== cfg.key) return json({ error: "no" }, 401);
-    if ((await req.json().catch(() => ({}))).action === "markets") return json(await markets());
+    const body = await req.json().catch(() => ({}));
+    if (body.action === "markets") return json(await markets());
+    // a local scan (scripts/screener_upload.mjs, from dev/scan.json): its rows as they are, marked scanned now
+    if (body.action === "import") {
+      const rows = (body.rows || []) as { ticker: string; close: number; cur: string; periods: unknown; err: string | null }[];
+      const at = new Date().toISOString();
+      let k = 0,
+        bad = 0;
+      const worker = async () => {
+        while (k < rows.length) {
+          const { ticker, close, cur, periods, err } = rows[k++];
+          const { error } = await admin.from("inv_scan").update({ close, cur, periods, err, scanned_at: at }).eq("ticker", ticker);
+          if (error) bad++;
+        }
+      };
+      await Promise.all(Array.from({ length: 10 }, worker));
+      return json({ imported: rows.length - bad, bad });
+    }
     const { data: todo, error } = await admin
       .from("inv_scan")
       .select("ticker")
