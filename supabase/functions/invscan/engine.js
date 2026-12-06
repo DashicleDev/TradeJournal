@@ -422,8 +422,8 @@ const PhaseA = (() => {
   }
 
   // Periods marked out by the 6M filters (user, 2026-12-06); every filter narrows the period down.
-  //   BM: each 6M BM (closed 6M candles) from leg 1 to leg 5: its start until it ends (its BOS or the next HH replacing
-  //   it; the end of that 6M candle), open while it is live.
+  //   BM: each 6M BM (closed 6M candles) from leg 1 to leg 5: its start until it ends (its BOS, the next HH replacing
+  //   it, or the next BM forming from its top; the end of that 6M candle), open while it is live.
   //   + a variant (FS, 100), each on its own: within the BM, from the first weekly touch of that level after the BM is
   //   seen, until a 6M close under the level or a weekly touch of the BOC (body top of the BM's top 6M candle; after the
   //   touch only, the top is still forming before it), or the BM's end.
@@ -443,12 +443,14 @@ const PhaseA = (() => {
       const boc = Math.max(six[p.topT].o, six[p.topT].c),
         seen = endOf(p.at),
         // the BM ends (the user's rule, not the engine's): at the close of the first 6M candle after it that closes
-        // below L1 (BOS), or of the one that confirms a new HH after its top
+        // below L1 (BOS), of the one that confirms a new HH after its top, or of the one where the next BM forms from
+        // its top (that BM's H1 is this top: the same leg under a new name)
         bos = six.findIndex((b, k) => k > p.at && b.c < p.brk),
         hh = r.hhs.find(h => h.t > p.topT && h.at > p.at),
-        endK = Math.min(bos < 0 ? Infinity : bos, hh ? hh.at : Infinity),
+        next = [...r.live, ...r.ended].filter(q => q.dir === 1 && q.h1 === p.topT && q.at > p.at).sort((a, b) => a.at - b.at)[0],
+        endK = Math.min(bos < 0 ? Infinity : bos, hh ? hh.at : Infinity, next ? next.at : Infinity),
         bmEnd = endK === Infinity ? Infinity : endOf(endK),
-        endWhy = endK === Infinity ? "" : endK === bos ? "BOS" : "new HH",
+        endWhy = endK === Infinity ? "" : endK === bos ? "BOS" : next && endK === next.at ? "next BM" : "new HH",
         // bm: what the chart draws (swing points as [6M candle time, price]: start, H1, L1, top)
         pts = [[p.st, p.sw], [p.h1, p.h1w], [p.l1, p.p100], [p.topT, p.top]].map(([k, v]) => [six[k].t, v]),
         bm = { pts, fs: p.fs, p100: p.p100, seenT: seen, boc, endT: bmEnd, bos: endWhy === "BOS" },

@@ -268,7 +268,7 @@ revoke all on function public.lab_data_spend(int) from public, anon, authenticat
 
 insert into storage.buckets (id, name, public) values ('lab-candles', 'lab-candles', false);
 
--- Invest Lab Screener: a weekly scan on the server (Edge Function invscan, called by pg_cron every minute on Saturdays)
+-- Invest Lab Screener: a weekly scan on the server (Edge Function invscan, called by pg_cron on Saturdays; see below)
 -- stores each ticker's periods valid now, so the Screener reads one small table instead of every ticker's candles.
 -- Tickers: the S&P 500 list in js/sp500.js (more can be added as rows).
 create table public.inv_scan (
@@ -327,4 +327,21 @@ select cron.schedule('inv-markets', '0 0 * * 6', $$
     headers := jsonb_build_object('Content-Type', 'application/json', 'x-scan-key', (select key from public.inv_scan_cfg)),
     body := '{"action":"markets"}'::jsonb,
     timeout_milliseconds := 120000)
+$$);
+
+-- faster scan (2026-12-06): every 10 s, only while a ticker is due (never scanned, or a Saturday and not scanned in
+-- 20 h), so a full scan takes ~30 min and idle runs make no function calls. A rescan: set scanned_at to null.
+-- The cron log is cut to 2 days (10 s runs add ~8,600 rows a day).
+select cron.unschedule('inv-scan');
+select cron.schedule('inv-scan', '10 seconds', $$
+  select net.http_post(
+    url := 'https://hmkikstwphyiwxtjlejt.supabase.co/functions/v1/invscan',
+    headers := jsonb_build_object('Content-Type', 'application/json', 'x-scan-key', (select key from public.inv_scan_cfg)),
+    body := '{}'::jsonb,
+    timeout_milliseconds := 120000)
+  where exists (select 1 from public.inv_scan where scanned_at is null
+                or (extract(dow from now()) = 6 and scanned_at < now() - interval '20 hours'))
+$$);
+select cron.schedule('cron-log-cleanup', '30 3 * * *', $$
+  delete from cron.job_run_details where end_time < now() - interval '2 days'
 $$);

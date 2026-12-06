@@ -58,6 +58,16 @@ async function invScanLoad() {
   const mkt = invSel.mkts.join();
   invScan = { mkt, loading: true };
   invScanPaint();
+  // on localhost: dev/scan.json (scripts/screener_check.mjs, the local code's scan) instead of the live one, if there
+  if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
+    const f = await fetch("dev/scan.json", { cache: "no-store" }).catch(() => null);
+    if (f?.ok) {
+      const all = await f.json();
+      if (invSel.mkts.join() !== mkt) return;
+      invScan = { mkt, local: true, rows: all.filter(r => r.markets.includes("TEST") || r.markets.some(m => invSel.mkts.includes(m))) };
+      return invScanPaint();
+    }
+  }
   // the API returns at most 1000 rows per request
   const rows = [];
   let error = null;
@@ -110,7 +120,7 @@ function invScanPaint() {
       return `<button type="button" class="fpi ${on ? "on" : ""}" data-invmkt="${k}" aria-pressed="${on}"><span class="fpck">${on ? "✓" : ""}</span><b>${l}</b></button>`;
     })
     .join("")}</div></details>
-      ${last ? `<span class="hint">Scanned ${last.slice(0, 10)} &middot; weekly, on Saturdays</span>` : ""}</div>
+      ${S.local ? `<span class="hint"><b>Local data</b> (dev/scan.json) &middot; scanned ${last.slice(0, 16).replace("T", " ")}</span>` : last ? `<span class="hint">Scanned ${last.slice(0, 10)} &middot; weekly, on Saturdays</span>` : ""}</div>
     ${errs.length ? `<p class="hint">Not scanned (${errs.length}): ${errs.slice(0, 20).map(r => esc(r.ticker)).join(", ")}${errs.length > 20 ? "…" : ""}</p>` : ""}
     ${
       S.loading
@@ -471,7 +481,7 @@ function invRender() {
     chart = `<div class="panel" ${invFull ? `style="position:fixed;inset:0;z-index:100;margin:0;border-radius:0;overflow:auto"` : ""}><div class="invtools"><span class="eyebrow">${esc(invSel.t)}${d.name && d.name !== invSel.t ? ` · ${esc(d.name)}` : ""}${d.cur ? ` · ${esc(d.cur)}` : ""}</span>
       <div class="segs" role="radiogroup" aria-label="Candles">${Object.entries(INV_TF).map(([k, l]) => `<label class="seg"><input type="radio" name="invtf" value="${k}" ${invSel.tf === k ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>
       ${spans.length > 1 ? `<div class="segs" role="radiogroup" aria-label="Span">${spans.map(([n, l]) => `<label class="seg"><input type="radio" name="invspan" value="${n}" ${invSpan()[0] === n ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>` : ""}
-      <button type="button" class="btn small ${invFull ? "" : "ghost"}" id="invFull" title="${invFull ? "Exit full screen (Esc)" : "Full screen"}" aria-label="Full screen" aria-pressed="${invFull}">⛶</button></div>
+      <button type="button" class="btn small ${invFull ? "" : "ghost"}" id="invFull" title="${invFull ? "Exit full screen (Esc)" : "Full screen"}" aria-label="Full screen" aria-pressed="${invFull}">⛶</button>${invSel.view === "scan" && !invFull ? `<button type="button" class="btn small ghost" id="invChartX" title="Close the chart" aria-label="Close the chart">✕</button>` : ""}</div>
       <p id="invInfo" class="hint num">Scroll to zoom · drag to move · drag the prices to stretch · double-click to reset</p>
       <div style="position:relative"><div id="invChartBox" style="touch-action:none;cursor:crosshair;user-select:none"></div>
       <label class="seg" style="position:absolute;right:6px;bottom:6px" title="Logarithmic price scale"><input type="checkbox" id="invLog" ${invSel.log ? "checked" : ""}/><span style="padding:3px 10px;font-size:12px">Log</span></label></div>
@@ -530,6 +540,9 @@ function invRender() {
   if (lg) lg.onchange = () => ((invSel.log = lg.checked), invView && (invView.lo = invView.hi = null), invSave(), invRender());
   const fb = $("#invFull");
   if (fb) fb.onclick = () => invFullSet(!invFull);
+  // Screener: the chart goes away, the list is full width again
+  const cx = $("#invChartX");
+  if (cx) cx.onclick = () => ((invScanPick = false), invRender());
   const form = $("#invForm");
   if (form)
     form.onsubmit = e => {
