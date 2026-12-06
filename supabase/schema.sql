@@ -267,3 +267,64 @@ $$;
 revoke all on function public.lab_data_spend(int) from public, anon, authenticated;
 
 insert into storage.buckets (id, name, public) values ('lab-candles', 'lab-candles', false);
+
+-- Invest Lab Screener: a weekly scan on the server (Edge Function invscan, called by pg_cron every minute on Saturdays)
+-- stores each ticker's periods valid now, so the Screener reads one small table instead of every ticker's candles.
+-- Tickers: the S&P 500 list in js/sp500.js (more can be added as rows).
+create table public.inv_scan (
+  ticker text primary key,
+  name text not null,
+  close double precision,
+  cur text,
+  periods jsonb,               -- { outer: [{ lvl, price, from }], inner: [...] }, from in ms
+  err text,
+  scanned_at timestamptz
+);
+alter table public.inv_scan enable row level security;
+create policy "Approved users read the scan" on public.inv_scan for select to authenticated using ((select public.is_approved()));
+
+-- the key the cron job sends to invscan; no policies, so only the service role and the cron job read it
+create table public.inv_scan_cfg (
+  id int primary key default 1 check (id = 1),
+  key text not null default replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '')
+);
+alter table public.inv_scan_cfg enable row level security;
+revoke all on public.inv_scan_cfg from anon, authenticated;
+insert into public.inv_scan_cfg default values;
+
+create extension if not exists pg_cron;
+create extension if not exists pg_net;
+select cron.schedule('inv-scan', '* * * * 6', $$
+  select net.http_post(
+    url := 'https://hmkikstwphyiwxtjlejt.supabase.co/functions/v1/invscan',
+    headers := jsonb_build_object('Content-Type', 'application/json', 'x-scan-key', (select key from public.inv_scan_cfg)),
+    body := '{}'::jsonb,
+    timeout_milliseconds := 120000)
+$$);
+
+-- Screener markets: SP500 (fixed list, js/sp500.js), NASDAQ and EURONEXT (lists fetched by invscan every Saturday 00:00)
+alter table public.inv_scan add column markets text[] not null default '{}';
+create index inv_scan_markets on public.inv_scan using gin (markets);
+
+-- puts market m on exactly the tickers in list ([{ t, n }]): adds new ones, drops m from the rest, deletes tickers in no market
+create function public.inv_set_market(m text, list jsonb) returns int language plpgsql security definer set search_path = '' as $$
+declare n int;
+begin
+  insert into public.inv_scan (ticker, name, markets)
+  select distinct on (x->>'t') x->>'t', x->>'n', array[m] from jsonb_array_elements(list) x
+  on conflict (ticker) do update set markets = case when m = any(public.inv_scan.markets) then public.inv_scan.markets else public.inv_scan.markets || m end;
+  update public.inv_scan set markets = array_remove(markets, m)
+   where m = any(markets) and ticker not in (select x->>'t' from jsonb_array_elements(list) x);
+  delete from public.inv_scan where markets = '{}';
+  select count(*) into n from public.inv_scan where m = any(markets);
+  return n;
+end $$;
+revoke all on function public.inv_set_market(text, jsonb) from public, anon, authenticated;
+
+select cron.schedule('inv-markets', '0 0 * * 6', $$
+  select net.http_post(
+    url := 'https://hmkikstwphyiwxtjlejt.supabase.co/functions/v1/invscan',
+    headers := jsonb_build_object('Content-Type', 'application/json', 'x-scan-key', (select key from public.inv_scan_cfg)),
+    body := '{"action":"markets"}'::jsonb,
+    timeout_milliseconds := 120000)
+$$);

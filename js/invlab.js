@@ -1,0 +1,546 @@
+/* Invest Lab (flask toggle with Invest selected, feat "lab"): Phase A on one stock (phasea.js), with the weekly chart.
+   Candles come from the stocks function (Yahoo, cached in lab-candles). */
+let invSel = { t: "ADP", six: "outer", win: -1, phase: "A" };
+try {
+  Object.assign(invSel, JSON.parse(localStorage.getItem("tj-invlab") || "{}"), { win: -1 });
+} catch {}
+// 6M BM variants: the ones checked count as FS OR 100
+if (!Array.isArray(invSel.sixLvl)) invSel.sixLvl = invSel.sixLvl ? [invSel.sixLvl] : [];
+const invData = {}; // ticker -> { wk, mo, name, cur, err, loading, res: { six: PhaseA result } }
+// signals grouped per week: [{ t, what: { IHS: ["outer", "inner"], BM: [...] } }]
+const invWeeks = hits => {
+  const m = new Map();
+  for (const s of hits) {
+    const g = m.get(s.t) || (m.set(s.t, { t: s.t, what: {} }), m.get(s.t));
+    (g.what[s.what] ||= []).push(s.mode);
+  }
+  return [...m.values()];
+};
+const invDay = t => (t === Infinity ? "now" : new Date(t).toISOString().slice(0, 10));
+const invSave = () => {
+  try {
+    localStorage.setItem("tj-invlab", JSON.stringify({ t: invSel.t, six: invSel.six, tf: invSel.tf, phase: invSel.phase, sixBM: invSel.sixBM, sixLvl: invSel.sixLvl, view: invSel.view, mkts: invSel.mkts }));
+  } catch {}
+};
+
+// weekly and monthly candles of one ticker from the stocks function
+async function invFetch(t) {
+  const get = async iv => {
+    const { data, error } = await SB.functions.invoke("stocks", { body: { action: "bars", ticker: t, iv } });
+    if (error || data?.error) throw new Error(data?.error || error.message);
+    return data;
+  };
+  const [w, m] = await Promise.all([get("1wk"), get("1mo")]);
+  const rows = k => k.rows.map(([t, o, h, l, c]) => ({ t, o, h, l, c }));
+  return { wk: rows(w), mo: rows(m), name: w.name, cur: w.currency, res: {} };
+}
+async function invLoad(t) {
+  const d = (invData[t] = { loading: true });
+  invRender();
+  try {
+    Object.assign(d, await invFetch(t));
+  } catch (e) {
+    d.err = String(e.message || e);
+  }
+  d.loading = false;
+  if (tab === "invlab") invRender();
+}
+
+// Screener (user, 2026-12-06): the server scans every ticker weekly (Edge Function invscan, Saturdays) and stores the
+// periods valid now in inv_scan; this lists the ones that match the filters in Analysis. One market at a time (the
+// server refreshes the Nasdaq and Euronext lists every Saturday), loaded once per visit.
+// several markets at once: their tickers together (a ticker in two of them once)
+const INV_MKT = { SP500: "S&P 500", NASDAQ: "Nasdaq", EURONEXT: "Euronext" };
+invSel.mkts = (Array.isArray(invSel.mkts) ? invSel.mkts : [invSel.mkt]).filter(k => INV_MKT[k]);
+if (!invSel.mkts.length) invSel.mkts = ["SP500"];
+let invScan = null; // { mkt (the markets, joined), rows, err, loading }
+async function invScanLoad() {
+  const mkt = invSel.mkts.join();
+  invScan = { mkt, loading: true };
+  invScanPaint();
+  // the API returns at most 1000 rows per request
+  const rows = [];
+  let error = null;
+  for (let a = 0; !error; a += 1000) {
+    const r = await SB.from("inv_scan").select("ticker, name, close, cur, periods, err, scanned_at").overlaps("markets", invSel.mkts).order("ticker").range(a, a + 999);
+    error = r.error;
+    rows.push(...(r.data || []));
+    if ((r.data || []).length < 1000) break;
+  }
+  if (invSel.mkts.join() !== mkt) return; // changed the markets while loading
+  invScan = error ? { mkt, err: error.message } : { mkt, rows };
+  invScanPaint();
+}
+// the tickers with a period valid now, one each: [{ t, name, close, cur, ps: [{ key, lvl, price, from }] (newest first),
+// since (the oldest one's start) }], newest first. FS and 100 both valid: it counts as a 100 (as the journal classes it)
+function invScanHits() {
+  const out = [],
+    lvls = invSel.sixLvl;
+  if (!invSel.sixBM) return out;
+  for (const r of invScan?.rows || []) {
+    let ps = (r.periods?.[invSel.six] || [])
+      .filter(p => (lvls.length ? lvls.includes(p.lvl) : p.lvl === "BM"))
+      .map(p => ({ ...p, key: `${p.lvl}@${p.from}` }))
+      .sort((a, b) => b.from - a.from);
+    if (ps.some(p => p.lvl === "100")) ps = ps.filter(p => p.lvl !== "FS");
+    if (ps.length) out.push({ t: r.ticker, name: r.name, close: r.close, cur: r.cur, ps, since: ps[ps.length - 1].from });
+  }
+  return out.sort((a, b) => b.since - a.since);
+}
+// a row picks its stock: its chart (period framed) above the list, staying in the Screener; arrow keys step through
+let invScanPick = false, // a row was picked this visit (the chart shows only then)
+  invScanTop = 0, // the list's own scroll, kept over repaints
+  invScanRefocus = false; // a row had focus before a repaint: focus the picked one again
+function invScanPaint() {
+  const el = $("#invScan");
+  if (!el) return;
+  if (invScan?.mkt !== invSel.mkts.join()) return invScanLoad();
+  const refocus = invScanRefocus || !!document.activeElement?.closest?.("#invScan tr[data-scan]");
+  invScanRefocus = false;
+  const S = invScan,
+    rows = S.rows || [],
+    done = rows.filter(r => r.scanned_at && !r.err),
+    errs = rows.filter(r => r.err),
+    last = done.reduce((m, r) => (r.scanned_at > m ? r.scanned_at : m), ""),
+    hits = invScanHits();
+  const ddOpen = $("#invMkts")?.open;
+  el.innerHTML = `<div class="invtools"><details class="invdd" id="invMkts" style="margin-right:auto"${ddOpen ? " open" : ""}><summary>${invSel.mkts.map(k => INV_MKT[k]).join(", ")}</summary><div class="invddp fpopts">${Object.entries(INV_MKT)
+    .map(([k, l]) => {
+      const on = invSel.mkts.includes(k);
+      return `<button type="button" class="fpi ${on ? "on" : ""}" data-invmkt="${k}" aria-pressed="${on}"><span class="fpck">${on ? "✓" : ""}</span><b>${l}</b></button>`;
+    })
+    .join("")}</div></details>
+      ${last ? `<span class="hint">Scanned ${last.slice(0, 10)} &middot; weekly, on Saturdays</span>` : ""}</div>
+    ${errs.length ? `<p class="hint">Not scanned (${errs.length}): ${errs.slice(0, 20).map(r => esc(r.ticker)).join(", ")}${errs.length > 20 ? "…" : ""}</p>` : ""}
+    ${
+      S.loading
+        ? `<p class="hint">Loading the scan…</p>`
+        : S.err
+          ? `<p class="hint">Could not load the scan: ${esc(S.err)}</p>`
+          : !done.length
+            ? `<p class="hint">No scan yet: the server scans all ${rows.length} tickers every Saturday.</p>`
+            : !invSel.sixBM
+              ? `<p class="hint">Turn on a pattern above to find periods.</p>`
+              : !hits.length
+                ? `<p class="hint">No ticker in a valid period now (${done.length} scanned).</p>`
+                : `<p class="hint">${hits.length} valid now, of ${done.length} scanned.</p>
+      <div class="invscanlist"><table class="invtab"><thead><tr><th>Ticker</th><th>Company</th><th>Variant</th><th class="c-x">Level</th><th class="c-x">Close</th><th class="c-x">Valid since</th></tr></thead><tbody>
+      ${hits
+        .map(
+          // a ticker with more than one period (two BMs): one line each in Variant and Level; the row opens the newest
+          h =>
+            `<tr class="clickrow${h.t === invSel.t && h.ps.some(p => p.key === invSel.per) ? " sel" : ""}" data-scan="${esc(h.t)}" data-sper="${h.ps[0].key}" tabindex="0"><td><b>${esc(h.t)}</b></td><td class="c-name" title="${esc(h.name)}">${esc(h.name)}</td><td>${h.ps.map(p => `<i style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;background:${INV_LVL_COL[p.lvl]}"></i>${p.lvl}`).join("<br>")}</td><td class="num c-x">${h.ps.map(p => (p.price == null ? "–" : `${p.price.toFixed(2)} <small class="hint">${((h.close / p.price - 1) * 100).toFixed(1)}%</small>`)).join("<br>")}</td><td class="num c-x">${h.close.toFixed(2)}${h.cur && h.cur !== "USD" ? ` <small class="hint">${esc(h.cur)}</small>` : ""}</td><td class="c-x">${invDay(h.since)}</td></tr>`
+        )
+        .join("")}</tbody></table></div>`
+    }`;
+  // the last market ticked stays ticked
+  el.querySelectorAll("[data-invmkt]").forEach(
+    b =>
+      (b.onclick = () => {
+        const k = b.dataset.invmkt,
+          on = invSel.mkts.includes(k);
+        if (on && invSel.mkts.length === 1) return;
+        invSel.mkts = Object.keys(INV_MKT).filter(m => (m === k ? !on : invSel.mkts.includes(m)));
+        invSave();
+        invScanPaint();
+      })
+  );
+  const list = el.querySelector(".invscanlist");
+  if (list) {
+    list.scrollTop = invScanTop;
+    list.onscroll = () => (invScanTop = list.scrollTop);
+  }
+  const sel = el.querySelector("tr.sel");
+  if (refocus && sel) sel.focus({ preventScroll: true }), sel.scrollIntoView({ block: "nearest" });
+  // a row shows its stock in the chart above, its period selected (History shows the same stock)
+  const pick = tr => {
+    if (!tr?.dataset.scan) return;
+    invSel.t = tr.dataset.scan;
+    invSel.per = tr.dataset.sper;
+    invScanPick = true;
+    invScanRefocus = true;
+    invView = null;
+    invSave();
+    invRender();
+    // the chart and the list in view, under the sticky header (narrow: the chart is above the list)
+    const top = $(".invsplit")?.getBoundingClientRect().top,
+      head = document.querySelector("header")?.offsetHeight || 0;
+    if (top != null && (top < head || top > innerHeight / 3)) window.scrollBy({ top: top - head - 12 });
+  };
+  el.querySelectorAll("[data-scan]").forEach(tr => {
+    tr.onclick = () => pick(tr);
+    tr.onkeydown = e => {
+      const to = e.key === "ArrowDown" ? tr.nextElementSibling : e.key === "ArrowUp" ? tr.previousElementSibling : e.key === "Enter" || e.key === " " ? tr : null;
+      if (to) e.preventDefault(), pick(to);
+    };
+  });
+}
+
+function invResult(d) {
+  return (d.res[invSel.six] ||= PhaseA.run(d.wk, d.mo, { six: invSel.six }));
+}
+
+// The chart: plain candles like the Forex Lab chart (scroll to zoom, drag to move, drag the price column to stretch,
+// double-click to reset). Candles only for now.
+const INV_TF = { W: "W", M: "M", "3M": "3M", "6M": "6M", "12M": "12M" };
+const INV_SPAN = { W: [[52, "1Y"], [156, "3Y"], [520, "10Y"], [1e9, "All"]], M: [[60, "5Y"], [120, "10Y"], [1e9, "All"]], "3M": [[40, "10Y"], [1e9, "All"]], "6M": [[1e9, "All"]], "12M": [[1e9, "All"]] };
+const INV_BULL = "#2962ff"; // bullish patterns are always blue (bearish always red), as the user has the Patterns indicator
+const INV_LVL_COL = { BM: INV_BULL, FS: "#f5c518", 100: "#ff7a2f" };
+let invView = null, // { i0, n, lo, hi }: bars in view and the price range
+  invFull = false,
+  invK = 1; // chart units per screen pixel
+invSel.tf ||= "W";
+// m-month candles from the monthly (3M: quarters, 6M: Jan-Jun / Jul-Dec, 12M: years), the running one included
+function invGroup(mo, m) {
+  const per = 12 / m,
+    out = [];
+  for (const b of mo) {
+    const d = new Date(b.t),
+      key = d.getUTCFullYear() * per + Math.floor(d.getUTCMonth() / m),
+      last = out[out.length - 1];
+    if (last && last.key === key) (last.h = Math.max(last.h, b.h)), (last.l = Math.min(last.l, b.l)), (last.c = b.c);
+    else out.push({ key, t: Date.UTC(Math.floor(key / per), (key % per) * m, 1), o: b.o, h: b.h, l: b.l, c: b.c });
+  }
+  return out;
+}
+const INV_MONTHS = { "3M": 3, "6M": 6, "12M": 12 };
+const invBars = d => (invSel.tf === "W" ? d.wk : invSel.tf === "M" ? d.mo : ((d.grp ||= {})[invSel.tf] ||= invGroup(d.mo, INV_MONTHS[invSel.tf])));
+const invDig = B => (B.length && B[B.length - 1].c < 2 ? 4 : 2);
+const INV_DEF = { W: 1, M: 1, "3M": 1, "6M": 0, "12M": 0 }; // default span: 3Y weekly, 10Y monthly, all from 3M up
+const invSpan = () => INV_SPAN[invSel.tf].find(s => s[0] === invSel.span) || INV_SPAN[invSel.tf][INV_DEF[invSel.tf]];
+invSel.log = true; // log price scale (stocks over decades): on at every start, switching it off is not kept
+const invS = p => (invSel.log ? Math.log(Math.max(p, 1e-9)) : p), // price -> scale units
+  invSi = u => (invSel.log ? Math.exp(u) : u);
+// w: the selected Phase A window, drawn as its 6M BM (the leg) and the level that was hit (FS or 100)
+function invPlot(d, w) {
+  const bars = invBars(d),
+    len = bars.length,
+    W = 1000,
+    box = document.getElementById("invChartBox"),
+    boxW = invFull ? innerWidth - 40 : box?.clientWidth || ($("#view-invlab")?.clientWidth || W) - 36;
+  invK = W / Math.max(200, boxW);
+  const px = n => +(n * invK).toFixed(1),
+    H = invFull ? Math.max(340, Math.round(invK * (innerHeight - 90))) : Math.round((W * 9) / 16), // 16:9, like a standard monitor
+    L = 0,
+    R = Math.round(60 * invK),
+    T = Math.round(10 * invK),
+    Bm = Math.round(20 * invK);
+  if (!invView) {
+    const n = Math.min(len, invSpan()[0]);
+    invView = { i0: len - n, n };
+    if (w) {
+      // the BM (from its start) to the period's end in the middle, a fifth of that as room on each side; the right side
+      // may run past the last candle, so the FS / 100 names stay clear of the price column
+      const a = Math.max(0, bars.findIndex(b => b.t >= w.bm.pts[0][0])),
+        z = w.to === Infinity ? len - 1 : Math.max(a, bars.findLastIndex(b => b.t < w.to)),
+        core = z - a + 1,
+        pad = Math.max(3, Math.round(core * 0.2));
+      invView = { i0: a - pad, n: core + 2 * pad };
+    }
+  }
+  const v = invView;
+  v.n = Math.max(Math.min(len, 8), Math.min(len * 2, v.n));
+  v.i0 = Math.max(Math.min(3, len) - v.n, Math.min(len - Math.min(3, len), v.i0));
+  const s0 = Math.max(0, Math.ceil(v.i0 - 0.5)),
+    B = bars.slice(s0, Math.max(s0, Math.floor(v.i0 + v.n + 0.5))),
+    off = s0 - v.i0;
+  // lo / hi are in scale units (log prices on the log scale)
+  if (v.lo == null && B.length) {
+    // the candles in view and the selected BM's points, with more room on top for the BM tag
+    const lv = w ? [...w.bm.pts.map(p => p[1]), w.bm.fs, w.bm.p100] : [],
+      a0 = invS(Math.min(...B.map(b => b.l), ...lv)),
+      a1 = invS(Math.max(...B.map(b => b.h), ...lv)),
+      r = a1 - a0 || 0.01;
+    v.lo = a0 - r * 0.05;
+    v.hi = a1 + r * 0.12;
+  }
+  const { lo, hi } = v,
+    y = p => T + ((hi - invS(p)) / (hi - lo)) * (H - T - Bm),
+    dx = (W - L - R) / v.n,
+    x = i => L + dx * (i + off + 0.5),
+    bw = Math.max(1, dx * 0.6),
+    dg = invDig(bars);
+  Object.assign(invPlot, { W, H, L, R, T, Bm, px });
+  const candles = B.map((b, i) => {
+    const pc = i + s0 > 0 ? bars[i + s0 - 1].c : b.o,
+      c = b.c >= pc ? "#4b77ef" : "#e75f61", // colour from the previous close, as in the Patterns indicator
+      top = y(Math.max(b.o, b.c));
+    return `<line x1="${x(i)}" x2="${x(i)}" y1="${y(b.h)}" y2="${y(b.l)}" stroke="#2e2e2e"/><rect x="${x(i) - bw / 2}" y="${top}" width="${bw}" height="${Math.max(1, y(Math.min(b.o, b.c)) - top)}" fill="${c}" stroke="#2e2e2e"/>`;
+  }).join("");
+  // only the selected period: a band from its start to its end (a valid one to the last candle), its BM drawn below
+  const span = p => [Math.max(0, bars.findLastIndex(b => b.t <= p.from)), p.to === Infinity ? len - 1 : bars.findLastIndex(b => b.t < p.to)],
+    bands = (w ? [w] : [])
+      .map(p => {
+        const [i, j] = span(p);
+        if (i < 0 || j < i) return "";
+        return `<rect x="${x(i - s0) - dx / 2}" y="${T}" width="${(j - i + 1) * dx}" height="${H - T - Bm}" fill="${INV_LVL_COL[p.lvl]}" fill-opacity=".22"><title>${p.price == null ? "6M BM" : `6M BM valid at the ${p.lvl} (${p.price.toFixed(invDig(bars))})`}:${invDay(p.from)} to ${p.to === Infinity ? "now" : `${invDay(p.to)}, ${p.why}`}</title></rect>`;
+      })
+      .join("");
+  let bmLeg = "", // under the candles
+    bmSvg = "", // over them
+    axTag = ""; // in the price column
+  if (w && B.length) {
+    const col = INV_BULL,
+      sixEnd = t => {
+        const d = new Date(t);
+        return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 6, 1); // the half year's end, exactly
+      },
+      // a 6M point on this timeframe: the candle inside that half year with the high (or low)
+      at = (t, hi) => {
+        let k = -1;
+        for (let i = 0; i < len && bars[i].t < sixEnd(t); i++) if (bars[i].t >= t - 864e5 * 3 && (k < 0 || (hi ? bars[i].h > bars[k].h : bars[i].l < bars[k].l))) k = i;
+        return k < 0 ? bars.findLastIndex(b => b.t <= t) : k;
+      },
+      X = i => x(i - s0),
+      [st, h1, l1, top] = w.bm.pts,
+      ix = [at(st[0], false), at(h1[0], true), at(l1[0], false), at(top[0], true)],
+      lvl = w.price, // the variant's level (none for the BM alone)
+      end = w.to === Infinity ? len - 1 : Math.max(ix[2], bars.findLastIndex(b => b.t < w.to)),
+      a = X(end) + dx / 2, // the drawing's right end: the window's end
+      z0 = X(Math.max(0, bars.findIndex(b => b.t >= w.bm.seenT))) - dx / 2, // the zone starts when the BM is known
+      f = px(11),
+      yFs = y(w.bm.fs),
+      y100 = y(w.bm.p100),
+      yl = lvl == null ? NaN : y(lvl),
+      P = [st, h1, l1, top].map(([, v], k) => [X(ix[k]), y(v)]);
+    // as the Patterns indicator draws a BM: the legs, FS (solid, from H1) and 100 (dashed, from L1) to the right end
+    // with their names there, the zone between them, a "BM" tag on the top. Legs and tag on the 6M candles only.
+    const on6 = invSel.tf === "6M";
+    bmLeg = `<rect x="${z0}" y="${Math.min(yFs, y100)}" width="${Math.max(0, a - z0)}" height="${Math.abs(y100 - yFs)}" fill="${col}" fill-opacity=".12"/>`;
+    if (on6) {
+      bmLeg += `<path d="M${P.map(p => p.join(",")).join("L")}" fill="none" stroke="${col}" stroke-width="2"/>`;
+      // leg 4 (the top to the lowest low after it) and, once price turned up from there, leg 5 (to the highest high
+      // since; none when the BM ended on a BOS), both within the BM's life; dashed, they are still forming
+      const last = w.bm.endT === Infinity ? len - 1 : bars.findLastIndex(b => b.t < w.bm.endT);
+      let k4 = -1,
+        k5 = -1;
+      for (let k = ix[3] + 1; k <= last; k++) if (k4 < 0 || bars[k].l < bars[k4].l) k4 = k;
+      for (let k = k4 + 1; k4 >= 0 && !w.bm.bos && k <= last; k++) if (k5 < 0 || bars[k].h > bars[k5].h) k5 = k;
+      if (k4 >= 0) bmLeg += `<path d="M${P[3].join(",")}L${X(k4)},${y(bars[k4].l)}${k5 >= 0 ? `L${X(k5)},${y(bars[k5].h)}` : ""}" fill="none" stroke="${col}" stroke-width="2" stroke-dasharray="6 4"/>`;
+    }
+    const tw = f * 2.2,
+      th = f * 1.45,
+      ty = P[3][1] - th - px(4);
+    bmSvg = `<path d="M${X(ix[1]) - dx / 2},${yFs}H${a}" stroke="${col}" stroke-width="2"/><path d="M${X(ix[2]) - dx / 2},${y100}H${a}" stroke="${col}" stroke-width="1" stroke-dasharray="4 3"/>
+      <text x="${a + px(3)}" y="${yFs + f / 3}" style="font-size:${f}px" fill="${col}">FS</text><text x="${a + px(3)}" y="${y100 + f / 3}" style="font-size:${f}px" fill="${col}">100</text>
+      ${on6 ? `<rect x="${P[3][0] - tw / 2}" y="${ty}" width="${tw}" height="${th}" rx="${px(3)}" fill="${col}"/><text x="${P[3][0]}" y="${ty + th * 0.74}" text-anchor="middle" style="font-size:${f}px" fill="#fff">BM</text>` : ""}`;
+    if (yl > T && yl < H - Bm) axTag = `<rect x="${W - R + 1}" y="${yl - px(9)}" width="${R - 2}" height="${px(18)}" rx="${px(3)}" fill="${col}"/><text x="${W - R + px(6)}" y="${yl + px(4)}" style="font-size:${f}px" fill="#fff">${lvl.toFixed(dg)}</text>`;
+  }
+  // round prices, at least 55 screen pixels apart, never on the plot's edges. Linear: one step (1, 2 or 5 x 10^n);
+  // log: round numbers per decade, skipping those too close to the last one
+  const yt = [],
+    pLo = invSi(lo),
+    pHi = invSi(hi),
+    ok = p => y(p) > T + px(8) && y(p) < H - Bm - px(20); // clear of the Log button in the bottom-right corner
+  if (!invSel.log) {
+    const raw = ((pHi - pLo) * px(55)) / (H - T - Bm),
+      e = 10 ** Math.floor(Math.log10(raw)),
+      st = [1, 2, 5, 10].map(m => m * e).find(s => s >= raw);
+    for (let p = Math.ceil(pLo / st) * st; p < pHi; p += st) ok(p) && yt.push(p);
+  } else
+    for (let e = 10 ** Math.floor(Math.log10(Math.max(pLo, 1e-6))); e < pHi; e *= 10)
+      for (const m of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 9]) {
+        const p = +(m * e).toPrecision(3);
+        if (p > pLo && p < pHi && ok(p) && (!yt.length || y(yt[yt.length - 1]) - y(p) >= px(55))) yt.push(p);
+      }
+  const
+    every = Math.max(1, Math.ceil((px(40) / dx) * (invSel.tf === "W" ? 1 / 52 : invSel.tf === "M" ? 1 / 12 : INV_MONTHS[invSel.tf] / 12))),
+    years = B.map((b, i) => [i, new Date(b.t).getUTCFullYear()]).filter(([, yr], k, a) => k && yr !== a[k - 1][1] && yr % every === 0);
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${INV_TF[invSel.tf]} candles of ${esc(invSel.t)}" style="display:block;background:#9c9c9c;border-radius:6px;--line:rgba(0,0,0,.14);--muted:#2b2b2b">
+  <style>#invChartBox line,#invChartBox rect{vector-effect:non-scaling-stroke}</style>
+  ${yt.map(p => `<line x1="${L}" x2="${W - R}" y1="${y(p)}" y2="${y(p)}" stroke="var(--line)"/><text x="${W - R + px(6)}" y="${y(p) + px(4)}" style="font-size:${px(11)}px" fill="var(--muted)">${p.toFixed(dg)}</text>`).join("")}
+  ${years.map(([i, yr]) => `<line x1="${x(i) - dx / 2}" x2="${x(i) - dx / 2}" y1="${T}" y2="${H - Bm}" stroke="var(--line)" stroke-dasharray="2 3"/><text x="${x(i) - dx / 2 + px(3)}" y="${H - px(6)}" style="font-size:${px(11)}px" fill="var(--muted)">${yr}</text>`).join("")}
+  <defs><clipPath id="invClip"><rect x="0" y="${T}" width="${W - R}" height="${H - T - Bm}"/></clipPath></defs>
+  <g clip-path="url(#invClip)">${bands}${bmLeg}${candles}${bmSvg}</g>${axTag}
+  <line id="invCross" x1="-10" x2="-10" y1="${T}" y2="${H - Bm}" stroke="var(--muted)" stroke-dasharray="3 3" pointer-events="none"/>
+  <g id="invCrossY" visibility="hidden" pointer-events="none"><line x1="${L}" x2="${W - R}" y1="0" y2="0" stroke="var(--muted)" stroke-dasharray="3 3"/><rect x="${W - R + 1}" y="${-px(9)}" width="${R - 2}" height="${px(18)}" rx="${px(3)}" fill="#d1d4dc"/><text x="${W - R + px(6)}" y="${px(4)}" style="font-size:${px(11)}px" fill="#131722"></text></g></svg>`;
+}
+function invPlotBind(d, w) {
+  const box = $("#invChartBox"),
+    info = $("#invInfo");
+  if (!box) return;
+  const bars = invBars(d),
+    dg = invDig(bars),
+    redraw = () => (box.innerHTML = invPlot(d, w));
+  const at = e => {
+    const { W, L, R } = invPlot,
+      r = box.getBoundingClientRect(),
+      u = (((e.clientX - r.left) / r.width) * W - L) / (W - L - R),
+      i = Math.floor(invView.i0 + u * invView.n);
+    return { u, i, r, ok: u >= 0 && u < 1 && i >= 0 && i < bars.length };
+  };
+  box.onwheel = e => {
+    e.preventDefault();
+    const { u } = at(e),
+      n = invView.n * (e.deltaY > 0 ? 1.15 : 1 / 1.15);
+    Object.assign(invView, { i0: invView.i0 + u * invView.n - u * n, n });
+    redraw();
+  };
+  let drag = null;
+  box.onpointerdown = e => {
+    drag = { x: e.clientX, y: e.clientY, i0: invView.i0, lo: invView.lo, hi: invView.hi, axis: at(e).u >= 1, moved: false };
+    box.setPointerCapture(e.pointerId);
+  };
+  box.onpointermove = e => {
+    const { W, H, L, R, T, Bm } = invPlot,
+      a = at(e);
+    if (drag) {
+      const dy = e.clientY - drag.y;
+      if (Math.abs(e.clientX - drag.x) > 3 || Math.abs(dy) > 3) drag.moved = true;
+      if (!drag.moved) return;
+      if (drag.axis) {
+        const mid = (drag.lo + drag.hi) / 2,
+          half = ((drag.hi - drag.lo) / 2) * Math.exp(dy * 0.006);
+        Object.assign(invView, { lo: mid - half, hi: mid + half });
+      } else {
+        const shift = (dy / ((a.r.height * (H - T - Bm)) / H)) * (drag.hi - drag.lo);
+        invView.i0 = drag.i0 - ((e.clientX - drag.x) / a.r.width) * (W / (W - L - R)) * invView.n;
+        Object.assign(invView, { lo: drag.lo + shift, hi: drag.hi + shift });
+      }
+      box.style.cursor = "grabbing";
+      return redraw();
+    }
+    const cy = $("#invCrossY"),
+      fy = ((e.clientY - a.r.top) / a.r.height) * H,
+      inY = fy >= T && fy <= H - Bm;
+    if (cy) {
+      cy.setAttribute("visibility", inY && a.u >= 0 && a.u < 1 ? "visible" : "hidden");
+      cy.setAttribute("transform", `translate(0,${fy.toFixed(1)})`);
+      cy.querySelector("text").textContent = invSi(invView.hi - ((fy - T) / (H - T - Bm)) * (invView.hi - invView.lo)).toFixed(dg);
+    }
+    const cross = $("#invCross");
+    if (!a.ok) return cross && (cross.setAttribute("x1", -10), cross.setAttribute("x2", -10));
+    const cx = L + (W - L - R) * ((a.i - invView.i0 + 0.5) / invView.n),
+      b = bars[a.i];
+    if (cross) cross.setAttribute("x1", cx), cross.setAttribute("x2", cx);
+    if (info) info.textContent = `${invDay(b.t)} · O ${b.o.toFixed(dg)} H ${b.h.toFixed(dg)} L ${b.l.toFixed(dg)} C ${b.c.toFixed(dg)}`;
+  };
+  box.onpointerleave = () => {
+    $("#invCrossY")?.setAttribute("visibility", "hidden");
+    $("#invCross")?.setAttribute("x1", -10);
+    $("#invCross")?.setAttribute("x2", -10);
+  };
+  box.onpointerup = () => ((drag = null), (box.style.cursor = "crosshair"));
+  box.ondblclick = () => ((invView = null), redraw());
+}
+function invFullSet(on) {
+  invFull = on;
+  const fs = document.fullscreenElement;
+  if (on && !fs && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+  if (!on && fs) document.exitFullscreen().catch(() => {});
+  invView = null;
+  invRender();
+}
+document.addEventListener("fullscreenchange", () => !document.fullscreenElement && invFull && invFullSet(false));
+document.addEventListener("keydown", e => e.key === "Escape" && invFull && invFullSet(false));
+window.addEventListener("resize", () => tab === "invlab" && invRender());
+// the markets dropdown closes on a click outside it or Escape
+document.addEventListener("click", e => {
+  const dd = $("#invMkts");
+  if (dd?.open && e.target.isConnected && !dd.contains(e.target)) dd.open = false; // a ticked row is repainted: not outside
+});
+document.addEventListener("keydown", e => e.key === "Escape" && $("#invMkts")?.open && ($("#invMkts").open = false));
+
+// Periods marked out by the 6M filters: PhaseA.periods (the weekly server scan runs the same code)
+function invValid(d, lvls) {
+  const memo = `${invSel.six}:${lvls.join(",")}`;
+  if (d.valid?.memo !== memo) d.valid = { memo, list: PhaseA.periods(d.wk, d.mo, { inner: invSel.six === "inner", lvls }) };
+  return d.valid.list;
+}
+function invValidHtml(d) {
+  if (!invSel.sixBM) return "";
+  if (!d || d.loading || d.err) return `<p class="hint">Load a ticker to see its periods.</p>`;
+  const ps = invValid(d, invSel.sixLvl),
+    dg = invDig(d.wk),
+    half = (six, k) => {
+      const t = new Date(six[k].t);
+      return `${t.getUTCFullYear()} H${t.getUTCMonth() >= 6 ? 2 : 1}`;
+    };
+  if (!ps.length) return `<p class="hint">No valid 6M BM period on ${esc(invSel.t)}.</p>`;
+  return `<table class="invtab"><thead><tr><th>Variant</th><th>Level</th><th>6M BM seen</th><th>Valid from</th><th>Until</th><th>Ended by</th></tr></thead><tbody>
+    ${ps.map(p => `<tr class="clickrow${p.key === invSel.per ? " sel" : ""}" data-per="${p.key}" tabindex="0"><td><i style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;background:${INV_LVL_COL[p.lvl]}"></i>${p.lvl}</td><td class="num">${p.price == null ? "–" : p.price.toFixed(dg)}</td><td>${half(p.six, p.seenK)}</td><td>${invDay(p.from)}</td><td>${p.to === Infinity ? "<b>valid now</b>" : invDay(p.to)}</td><td>${p.why}</td></tr>`).join("")}</tbody></table>`;
+}
+
+function invRender() {
+  const v = $("#view-invlab");
+  if (!v) return;
+  const d = invData[invSel.t];
+  let chart = "";
+  if (d && !d.loading && !d.err) {
+    const spans = INV_SPAN[invSel.tf];
+    chart = `<div class="panel" ${invFull ? `style="position:fixed;inset:0;z-index:100;margin:0;border-radius:0;overflow:auto"` : ""}><div class="invtools"><span class="eyebrow">${esc(invSel.t)}${d.name && d.name !== invSel.t ? ` · ${esc(d.name)}` : ""}${d.cur ? ` · ${esc(d.cur)}` : ""}</span>
+      <div class="segs" role="radiogroup" aria-label="Candles">${Object.entries(INV_TF).map(([k, l]) => `<label class="seg"><input type="radio" name="invtf" value="${k}" ${invSel.tf === k ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>
+      ${spans.length > 1 ? `<div class="segs" role="radiogroup" aria-label="Span">${spans.map(([n, l]) => `<label class="seg"><input type="radio" name="invspan" value="${n}" ${invSpan()[0] === n ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>` : ""}
+      <button type="button" class="btn small ${invFull ? "" : "ghost"}" id="invFull" title="${invFull ? "Exit full screen (Esc)" : "Full screen"}" aria-label="Full screen" aria-pressed="${invFull}">⛶</button></div>
+      <p id="invInfo" class="hint num">Scroll to zoom · drag to move · drag the prices to stretch · double-click to reset</p>
+      <div style="position:relative"><div id="invChartBox" style="touch-action:none;cursor:crosshair;user-select:none"></div>
+      <label class="seg" style="position:absolute;right:6px;bottom:6px" title="Logarithmic price scale"><input type="checkbox" id="invLog" ${invSel.log ? "checked" : ""}/><span style="padding:3px 10px;font-size:12px">Log</span></label></div>
+</div>`;
+  }
+  const status = !d ? "" : d.loading ? `Loading ${esc(invSel.t)}…` : d.err ? `<span style="color:var(--bad)">${esc(d.err)}</span>` : esc(d.name || invSel.t);
+  // sections, as tabs like the journal's own: Backtest (later), History (one ticker: chart and its periods),
+  // Screener (the S&P 500 scan for periods valid now); Analysis (the filters) is on both
+  const scan = invSel.view === "scan";
+  invScanRefocus ||= !!document.activeElement?.closest?.("#invScan tr[data-scan]");
+  v.innerHTML =`<nav class="invnav" role="tablist" aria-label="Invest lab">${[
+    ["bt", "Backtest"],
+    ["ticker", "History"],
+    ["scan", "Screener"],
+  ]
+    .map(([k, l]) =>
+      k === "bt"
+        ? `<button role="tab" type="button" disabled title="Not built yet" style="opacity:.45;cursor:default" aria-selected="false">${l}</button>`
+        : `<button role="tab" type="button" data-invview="${k}" aria-selected="${(k === "scan") === scan}">${l}</button>`
+    )
+    .join("")}</nav>
+    ${
+      scan
+        ? ""
+        : `<div class="panel"><span class="eyebrow">Invest lab</span>
+    <form class="invbar" id="invForm"><input id="invT" value="${esc(invSel.t)}" aria-label="Ticker" autocomplete="off" spellcheck="false" /><button class="btn small" type="submit">Load</button></form>
+    ${status ? `<p class="hint" style="margin-top:10px">${status}</p>` : ""}</div>`
+    }
+    <fieldset><legend>Analysis</legend><div class="fields"><div class="f"><span>Phase</span><div class="segs" role="radiogroup" aria-label="Phase">
+      ${["A", "B"].map(k => `<label class="seg"><input type="radio" name="invphase" value="${k}" disabled/><span title="Not built yet" style="opacity:.5;cursor:default">Phase ${k}</span></label>`).join("")}</div></div></div>
+      <details class="subsec" open><summary><span>6 Monthly</span><span class="sumval"></span></summary><div class="wgrp"><div class="fields"><div class="f"><span>Pattern</span><div class="segs">
+        <label class="seg"><input type="checkbox" id="invSixBM" ${invSel.sixBM ? "checked" : ""}/><span>BM</span></label></div></div>
+        ${invSel.sixBM ? `<div class="f wide"><span>Variants</span><div class="segs" role="group" aria-label="Variants (either one)">${["FS", "100"].map(k => `<label class="seg"><input type="checkbox" name="invSixLvl" value="${k}" ${invSel.sixLvl.includes(k) ? "checked" : ""}/><span>${k}</span></label>`).join("")}</div></div>` : ""}</div></div></details></fieldset>
+    ${
+      scan
+        ? invScanPick
+          ? `<div class="invsplit"><div class="panel" id="invScan"></div><div class="invchartcol">${chart || `<div class="panel"><p class="hint">${status || `Loading ${esc(invSel.t)}…`}</p></div>`}</div></div>`
+          : `<div class="panel" id="invScan"></div>`
+        : `${chart}${invSel.sixBM ? `<div class="panel"><h2>Valid periods</h2>${invValidHtml(d)}</div>` : ""}`}`;
+  invScanPaint();
+  v.querySelectorAll("[data-invview]").forEach(b => (b.onclick = () => ((invSel.view = b.dataset.invview), invSave(), invRender(), window.scrollTo(0, 0))));
+  $("#invSixBM").onchange = e => ((invSel.sixBM = e.target.checked), invSave(), invRender());
+  v.querySelectorAll('input[name="invSixLvl"]').forEach(i => (i.onchange = () => ((invSel.sixLvl = [...v.querySelectorAll('input[name="invSixLvl"]:checked')].map(x => x.value)), invSave(), invRender())));
+  const cb = $("#invChartBox");
+  const w = cb && invSel.sixBM ? invValid(d, invSel.sixLvl).find(p => p.key === invSel.per) || null : null;
+  if (cb) (cb.innerHTML = invPlot(d, w)), invPlotBind(d, w);
+  // a row selects its period and frames its BM on the chart; clicking the selected row again clears it
+  v.querySelectorAll("[data-per]").forEach(tr => {
+    const go = () => ((invSel.per = invSel.per === tr.dataset.per ? null : tr.dataset.per), (invView = null), invRender());
+    tr.onclick = go;
+    tr.onkeydown = e => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), go());
+  });
+  v.querySelectorAll('input[name="invtf"]').forEach(i => (i.onchange = () => ((invSel.tf = i.value), (invSel.span = undefined), (invView = null), invSave(), invRender())));
+  v.querySelectorAll('input[name="invspan"]').forEach(i => (i.onchange = () => ((invSel.span = +i.value), (invView = null), invRender())));
+  const lg = $("#invLog");
+  if (lg) lg.onchange = () => ((invSel.log = lg.checked), invView && (invView.lo = invView.hi = null), invSave(), invRender());
+  const fb = $("#invFull");
+  if (fb) fb.onclick = () => invFullSet(!invFull);
+  const form = $("#invForm");
+  if (form)
+    form.onsubmit = e => {
+    e.preventDefault();
+    const t = $("#invT").value.trim().toUpperCase();
+    if (!t) return;
+    invSel.t = t;
+    invView = null;
+    invSel.per = null;
+    invSave();
+    invLoad(t);
+  };
+  if (!d && SB) invLoad(invSel.t);
+}

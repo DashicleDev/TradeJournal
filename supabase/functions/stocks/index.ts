@@ -1,0 +1,72 @@
+// Stock candles for the Invest Lab: weekly and monthly OHLC from Yahoo's chart API, cached in the lab-candles bucket
+// (stocks/<TICKER>/<iv>.json.gz) and fetched again at most every 12 hours. Signed-in, approved users only.
+// Stored small (about 48 KB a ticker, so even thousands fit the free plan): prices rounded to 7 significant digits,
+// times in seconds, gzipped. The reply is plain JSON with times in ms.
+// Action: bars { ticker, iv: "1wk" | "1mo" } -> { rows: [[t, o, h, l, c], ...], fetched }
+// Yahoo's range=max thins the data to 3-month candles, so the request asks for period1=0 .. now.
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+const BUCKET = "lab-candles";
+const FRESH = 12 * 3600e3;
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+};
+const json = (b: unknown, status = 200) =>
+  new Response(JSON.stringify(b), { status, headers: { ...cors, "Content-Type": "application/json" } });
+
+async function cacheGet(path: string) {
+  const { data, error } = await admin.storage.from(BUCKET).download(path);
+  if (error || !data) return null;
+  return JSON.parse(await new Response(data.stream().pipeThrough(new DecompressionStream("gzip"))).text());
+}
+async function cachePut(path: string, k: unknown) {
+  const gz = await new Response(new Blob([JSON.stringify(k)]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
+  const { error } = await admin.storage.from(BUCKET).upload(path, gz, { upsert: true, contentType: "application/gzip" });
+  if (error) throw new Error("could not store candles");
+}
+const r7 = (v: number) => +v.toPrecision(7);
+
+async function yahoo(ticker: string, iv: string) {
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?period1=0&period2=${Math.floor(Date.now() / 1e3)}&interval=${iv}`;
+  const r = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" } });
+  const j = await r.json().catch(() => null);
+  const res = j?.chart?.result?.[0];
+  if (!r.ok || !res?.timestamp) throw new Error(j?.chart?.error?.description || `no candles for ${ticker}`);
+  const q = res.indicators.quote[0];
+  const rows = (res.timestamp as number[])
+    .map((t, i) => [t, q.open[i], q.high[i], q.low[i], q.close[i]])
+    .filter((x) => x.every((v) => v != null))
+    .map(([t, ...p]) => [t, ...p.map(r7)]);
+  return { rows, name: res.meta?.longName || res.meta?.shortName || ticker, currency: res.meta?.currency || "" };
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  try {
+    const { data: u } = await admin.auth.getUser((req.headers.get("Authorization") ?? "").replace("Bearer ", ""));
+    const uid = u.user?.id;
+    if (!uid) return json({ error: "not signed in" }, 401);
+    const [{ data: m }, { data: ad }] = await Promise.all([
+      admin.from("app_members").select("role").eq("user_id", uid).maybeSingle(),
+      admin.from("app_admins").select("user_id").eq("user_id", uid).maybeSingle(),
+    ]);
+    if (!ad && (!m || m.role === "pending")) return json({ error: "account not approved yet" }, 403);
+    const body = await req.json();
+    if (body.action !== "bars") return json({ error: "unknown action" }, 400);
+    const ticker = String(body.ticker ?? "").trim().toUpperCase();
+    const iv = String(body.iv ?? "");
+    if (!/^[A-Z0-9.\-^=]{1,15}$/.test(ticker)) return json({ error: "not a ticker" }, 400);
+    if (iv !== "1wk" && iv !== "1mo") return json({ error: "interval must be 1wk or 1mo" }, 400);
+    const path = `stocks/${ticker}/${iv}.json.gz`;
+    let k = await cacheGet(path);
+    if (!k || Date.now() - k.fetched > FRESH) {
+      k = { ...(await yahoo(ticker, iv)), fetched: Date.now() };
+      await cachePut(path, k);
+    }
+    return json({ ...k, rows: k.rows.map(([t, ...p]: number[]) => [t * 1e3, ...p]) });
+  } catch (e) {
+    return json({ error: String((e as Error).message ?? e) }, 500);
+  }
+});
