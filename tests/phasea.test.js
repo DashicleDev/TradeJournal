@@ -24,13 +24,25 @@ test("room: the closest structure above price in the last N legs counts; tapped 
   const up = [10, 20, 30, 25, 35, 45, 40, 36, 38, 30, 20, 22],
     last = (cs, legs) => A.counter(bars(cs), legs).at(-1);
   // the structure is the swing candle's body close
-  assert.deepEqual(last(up, 2), { cs: { p: 38, t: 8, tapped: false }, room: true }, "2 legs: the small peak");
-  assert.deepEqual(last(up, 3).cs.p, 36, "3 legs: the small trough is closer");
-  assert.deepEqual(last(up, 1), { cs: null, room: true }, "1 leg: only the low, below price");
+  // legs back from the low (20): the structures before it
+  assert.deepEqual(last(up, 1), { cs: { p: 38, t: 8, tapped: false }, room: true }, "1 leg: the small peak");
+  assert.deepEqual(last(up, 2).cs.p, 36, "2 legs: the small trough is closer");
   assert.equal(last([...up, 34], 3).room, true, "a wick to 35 stays under the trough's close");
   const tap = [...up, 35]; // its wick reaches the trough's close at 36
   assert.equal(last(tap, 3).room, false);
-  assert.equal(last(tap, 2).room, true, "2 legs: the peak at 38 is the closest, untapped");
+  assert.equal(last(tap, 1).room, true, "1 leg: the peak at 38 is the closest, untapped");
+  // a bounce after the low is the current move, not a structure (ATLD.PA, 2026-12): low 20, bounce to 24, dip to 21
+  assert.deepEqual(last([40, 30, 35, 20, 24, 21], 3).cs.p, 30);
+  // a structure counts only after a close fully under its candle's body; a wick there doesn't do it
+  const sw = [
+    { t: 0, o: 50, h: 51, l: 39, c: 40 },
+    { t: 1, o: 40, h: 45, l: 39, c: 44 }, // the peak: body 40-44
+    { t: 2, o: 44, h: 44, l: 30, c: 41 }, // closes under 44, not under 40: no structure yet (wick to 30)
+    { t: 3, o: 41, h: 41, l: 34, c: 35 }, // the low
+    { t: 4, o: 35, h: 37, l: 35, c: 36 },
+  ];
+  assert.equal(A.counter(sw.slice(0, 3), 3).at(-1).cs, null);
+  assert.equal(A.counter(sw, 3).at(-1).cs.p, 44, "a close under 40: the peak is a structure");
   // the chop around a structure before the leg leaves it is no tap: a low close at 30, a dip under it and a wick to
   // 40, then the leg down to 20 and a bounce
   const chop = [

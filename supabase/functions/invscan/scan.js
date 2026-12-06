@@ -17,7 +17,7 @@ export async function yahoo(ticker, iv) {
 
 // one ticker's row: the periods valid now, per swing mode, and the market structure now per timeframe:
 // { outer: [{ lvl, price, from }], inner: [...], ms: { "12M": 1 | -1 | 0, "6M", "3M", M, W }, msFrom: { "12M": since
-// when (ms) or null, ... }, room: { "3M" | M: [since when or null, for 1-12 legs back] } }
+// when (ms) or null, ... }, room: { "3M" | M: [since when or null, for 1-12 legs back] }, wk: { BM | IHS: { from, low } or null } }
 export async function scanOne(ticker, PhaseA) {
   const [w, m] = [await yahoo(ticker, "1wk"), await yahoo(ticker, "1mo")];
   const ms = PhaseA.ms(w.rows, m.rows),
@@ -29,6 +29,13 @@ export async function scanOne(ticker, PhaseA) {
       const s = r.spans[r.spans.length - 1];
       periods.room[tf].push(s?.dir === 1 ? s.from : null);
     }
+  // weekly patterns live now: wk[kind] = { from, low } of the live one with the latest low (it has to form at the zone:
+  // low at or after the period's start), null = none
+  periods.wk = {};
+  for (const k of ["BM", "IHS"])
+    periods.wk[k] = PhaseA.weekly(w.rows, [k])
+      .filter(s => s.to === Infinity)
+      .reduce((m, s) => (!m || s.low > m.low ? { from: s.from, low: s.low } : m), null);
   for (const mode of ["outer", "inner"]) {
     const inner = mode === "inner";
     periods[mode] = [...PhaseA.periods(w.rows, m.rows, { inner, lvls: [] }), ...PhaseA.periods(w.rows, m.rows, { inner, lvls: ["FS", "100"] })]

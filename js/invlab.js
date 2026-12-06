@@ -16,6 +16,8 @@ if (!invSel.legs || typeof invSel.legs !== "object") invSel.legs = {};
 const INV_ROOM_TF = ["3M", "M"],
   invLegs = tf => Math.min(12, Math.max(1, Math.round(invSel.legs[tf]) || 4)),
   invRoomOn = () => INV_ROOM_TF.some(tf => invSel.room[tf]);
+// weekly pattern filter: ["BM", "IHS"], either one live
+if (!Array.isArray(invSel.wPat)) invSel.wPat = [];
 const invData = {}; // ticker -> { wk, mo, name, cur, err, loading, res: { six: PhaseA result } }
 // signals grouped per week: [{ t, what: { IHS: ["outer", "inner"], BM: [...] } }]
 const invWeeks = hits => {
@@ -29,7 +31,7 @@ const invWeeks = hits => {
 const invDay = t => (t === Infinity ? "now" : Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : "–");
 const invSave = () => {
   try {
-    localStorage.setItem("tj-invlab", JSON.stringify({ t: invSel.t, six: invSel.six, tf: invSel.tf, phase: invSel.phase, sixBM: invSel.sixBM, sixLvl: invSel.sixLvl, view: invSel.view, mkts: invSel.mkts, ms: invSel.ms, room: invSel.room, legs: invSel.legs, noGap: invSel.noGap }));
+    localStorage.setItem("tj-invlab", JSON.stringify({ t: invSel.t, six: invSel.six, tf: invSel.tf, phase: invSel.phase, sixBM: invSel.sixBM, sixLvl: invSel.sixLvl, view: invSel.view, mkts: invSel.mkts, ms: invSel.ms, room: invSel.room, legs: invSel.legs, wPat: invSel.wPat, noGap: invSel.noGap }));
   } catch {}
 };
 
@@ -105,13 +107,19 @@ function invScanHits() {
     // the MS now must match every timeframe filtered on (a row scanned before MS was stored has none: left out)
     if (invMsOn() && INV_MS_TF.some(([tf]) => invSel.ms[tf] && r.periods?.ms?.[tf] !== invSel.ms[tf])) continue;
     if (INV_ROOM_TF.some(tf => invSel.room[tf] && roomFrom(r, tf) == null)) continue;
+    // weekly pattern: any of the ones ticked live now (since the earliest of those), formed at the zone (its low in the
+    // period: wLow)
+    const wk = invSel.wPat.map(k => r.periods?.wk?.[k]).filter(v => v?.low != null),
+      wFrom = wk.map(v => v.from),
+      wLow = Math.max(...wk.map(v => v.low));
+    if (invSel.wPat.length && !wk.length) continue;
     if (!invSel.sixBM) {
-      const since = Math.max(...INV_MS_TF.filter(([tf]) => invSel.ms[tf]).map(([tf]) => r.periods.msFrom?.[tf] ?? -Infinity), ...INV_ROOM_TF.filter(tf => invSel.room[tf]).map(tf => roomFrom(r, tf)));
+      const since = Math.max(...INV_MS_TF.filter(([tf]) => invSel.ms[tf]).map(([tf]) => r.periods.msFrom?.[tf] ?? -Infinity), ...INV_ROOM_TF.filter(tf => invSel.room[tf]).map(tf => roomFrom(r, tf)), wFrom.length ? Math.min(...wFrom) : -Infinity);
       out.push({ t: r.ticker, name: r.name, close: r.close, cur: r.cur, ps: [{ key: "MS", lvl: "MS", price: null, from: since }], since });
       continue;
     }
     let ps = (r.periods?.[invSel.six] || [])
-      .filter(p => (lvls.length ? lvls.includes(p.lvl) : p.lvl === "BM"))
+      .filter(p => (lvls.length ? lvls.includes(p.lvl) : p.lvl === "BM") && (!wk.length || p.from <= wLow))
       .map(p => ({ ...p, key: `${p.lvl}@${p.from}` }))
       .sort((a, b) => b.from - a.from);
     if (ps.some(p => p.lvl === "100")) ps = ps.filter(p => p.lvl !== "FS");
@@ -279,7 +287,7 @@ function invPlot(d, w) {
   // lo / hi are in scale units (log prices on the log scale)
   if (v.lo == null && B.length) {
     // the candles in view and the selected BM's FS, 100 and BOC, with more room on top for the BM tag
-    const lv = w?.bm ? [w.bm.fs, w.bm.p100, w.bm.boc] : [],
+    const lv = w?.bm ? [w.bm.fs, w.bm.p100, ...(w.bm.bocT === Infinity ? [] : [w.bm.boc])] : [],
       a0 = invS(Math.min(...B.map(b => b.l), ...lv)),
       a1 = invS(Math.max(...B.map(b => b.h), ...lv)),
       r = a1 - a0 || 0.01;
@@ -326,8 +334,11 @@ function invPlot(d, w) {
         return k < 0 ? bars.findLastIndex(b => b.t <= t) : k;
       },
       X = i => x(i - s0),
-      [st, h1, l1, top] = w.bm.pts,
-      ix = [at(st[0], false), at(h1[0], true), at(l1[0], false), at(top[0], true)],
+      [st, h1, l1, top0] = w.bm.pts,
+      // an FS / 100 period has its own top: the body close as it stood at the touch, on the candle that made it
+      segTop = w.bm.topW != null,
+      top = segTop ? [top0[0], w.bm.topP] : top0,
+      ix = [at(st[0], false), at(h1[0], true), at(l1[0], false), segTop ? Math.max(0, bars.findLastIndex(b => b.t <= w.bm.topW + 864e5)) : at(top0[0], true)],
       lvl = w.price, // the variant's level (none for the BM alone)
       end = w.to === Infinity ? len - 1 : Math.max(ix[2], bars.findLastIndex(b => b.t < w.to)),
       a = X(end) + dx / 2, // the drawing's right end: the window's end
@@ -344,8 +355,9 @@ function invPlot(d, w) {
     if (on6) {
       bmLeg += `<path d="M${P.map(p => p.join(",")).join("L")}" fill="none" stroke="${col}" stroke-width="2"/>`;
       // leg 4 (the top to the lowest low after it) and, once price turned up from there, leg 5 (to the highest high
-      // since; none when the BM ended on a BOS), both within the BM's life; dashed, they are still forming
-      const last = w.bm.endT === Infinity ? len - 1 : bars.findLastIndex(b => b.t < w.bm.endT);
+      // since; none when the BM ended on a BOS), both within the BM's life and the period's (to the candle that ended
+      // it); dashed, they are still forming
+      const last = Math.min(w.bm.endT === Infinity ? len - 1 : bars.findLastIndex(b => b.t < w.bm.endT), segTop && w.to !== Infinity ? bars.findLastIndex(b => b.t <= w.to) : len - 1);
       let k4 = -1,
         k5 = -1;
       for (let k = ix[3] + 1; k <= last; k++) if (k4 < 0 || bars[k].l < bars[k4].l) k4 = k;
@@ -355,14 +367,49 @@ function invPlot(d, w) {
     const tw = f * 2.2,
       th = f * 1.45,
       ty = P[3][1] - th - px(4);
-    // the BOC (body top of the BM's top 6M candle), from that candle on, on every timeframe: the period ends at a touch
+    // the BOC (body top of the BM's top 6M candle), from that candle on, on every timeframe: the period ends at a touch.
+    // Only once the correction began (a 6M close under it), by the window's end
     const yBoc = y(w.bm.boc),
-      iBoc = ix[3];
+      iBoc = w.bm.bocAt == null ? ix[3] : at(w.bm.bocAt, true),
+      boc = w.bm.bocT <= Math.min(w.to, Date.now());
     bmSvg = `<path d="M${X(ix[1]) - dx / 2},${yFs}H${a}" stroke="${col}" stroke-width="2"/><path d="M${X(ix[2]) - dx / 2},${y100}H${a}" stroke="${col}" stroke-width="1" stroke-dasharray="4 3"/>
-      <path d="M${X(iBoc) - dx / 2},${yBoc}H${a}" stroke="#000" stroke-width="1.5"/>
-      <text x="${a + px(3)}" y="${yFs + f / 3}" style="font-size:${f}px" fill="${col}">FS</text><text x="${a + px(3)}" y="${y100 + f / 3}" style="font-size:${f}px" fill="${col}">100</text><text x="${a + px(3)}" y="${yBoc + f / 3}" style="font-size:${f}px" fill="#000">BOC</text>
+      <text x="${a + px(3)}" y="${yFs + f / 3}" style="font-size:${f}px" fill="${col}">FS</text><text x="${a + px(3)}" y="${y100 + f / 3}" style="font-size:${f}px" fill="${col}">100</text>
+      ${boc ? `<path d="M${X(iBoc) - dx / 2},${yBoc}H${a}" stroke="#000" stroke-width="1.5"/><text x="${a + px(3)}" y="${yBoc + f / 3}" style="font-size:${f}px" fill="#000">BOC</text>` : ""}
+      ${w.why === "new high" && w.bm.topP != null ? `<path d="M${X(ix[3]) - dx / 2},${y(w.bm.topP)}H${a}" stroke="#000" stroke-width="1" stroke-dasharray="2 3"/><text x="${a + px(3)}" y="${y(w.bm.topP) - px(4)}" style="font-size:${f}px" fill="#000">new high</text>` : ""}
       ${on6 ? `<rect x="${P[3][0] - tw / 2}" y="${ty}" width="${tw}" height="${th}" rx="${px(3)}" fill="${col}"/><text x="${P[3][0]}" y="${ty + th * 0.74}" text-anchor="middle" style="font-size:${f}px" fill="#fff">BM</text>` : ""}`;
     if (yl > T && yl < H - Bm) axTag = `<rect x="${W - R + 1}" y="${yl - px(9)}" width="${R - 2}" height="${px(18)}" rx="${px(3)}" fill="${col}"/><text x="${W - R + px(6)}" y="${yl + px(4)}" style="font-size:${f}px" fill="#fff">${lvl.toFixed(dg)}</text>`;
+  }
+  // the weekly patterns ticked (W chart): those live in the selected period (none selected: live now), as the Patterns
+  // indicator draws them, in blue (bullish). BM: its legs, FS (solid) and 100 (dashed); IHS: its zones and head.
+  if (invSel.tf === "W" && invSel.wPat.length && B.length) {
+    const closed = d.wk.filter(b => b.t + 4.75 * 864e5 <= Date.now()), // the same closed weeks PhaseA.weekly reads
+      runs = (d.wpe ||= [false, true].map(inner => PatternsEngine.run(closed, { inner }))),
+      endT = k => (k == null ? Infinity : closed[k].t + 4.75 * 864e5),
+      [t0, t1] = w ? [w.from, w.to] : [Date.now(), Infinity],
+      // live in the period and formed at its zone (its low in the period)
+      on = (a, e, lo) => endT(a) <= (t1 === Infinity ? Date.now() : t1) && endT(e) > t0 && (!w || closed[lo].t >= (w.start ?? w.from)),
+      X = i => x(i - s0),
+      f = px(11),
+      col = INV_BULL,
+      seen = new Set();
+    for (const r of runs) {
+      if (invSel.wPat.includes("BM"))
+        for (const p of [...r.live, ...r.ended]) {
+          if (p.dir !== 1 || !on(p.at, p.end, p.l1) || seen.has(`BM${p.h1}:${p.topT}`)) continue;
+          seen.add(`BM${p.h1}:${p.topT}`);
+          const e = X(p.end ?? len - 1) + dx / 2,
+            P = [[p.st, p.sw], [p.h1, p.h1w], [p.l1, p.p100], [p.topT, p.top]].map(([k, v]) => [X(k), y(v)]);
+          bmSvg += `<path d="M${P.map(q => q.join(",")).join("L")}" fill="none" stroke="${col}" stroke-width="1.5"/><path d="M${X(p.h1) - dx / 2},${y(p.fs)}H${e}" stroke="${col}" stroke-width="1.5"/><path d="M${X(p.l1) - dx / 2},${y(p.p100)}H${e}" stroke="${col}" stroke-dasharray="4 3"/><text x="${P[3][0]}" y="${P[3][1] - px(5)}" text-anchor="middle" style="font-size:${f}px" fill="${col}">W BM</text>`;
+        }
+      if (invSel.wPat.includes("IHS"))
+        for (const h of [...r.revs, ...r.revDone]) {
+          if (h.k !== -1 || !on(h.at, h.end, h.headT) || seen.has(`IHS${h.headT}`)) continue;
+          seen.add(`IHS${h.headT}`);
+          const e = X(h.end ?? len - 1) + dx / 2;
+          for (const z of h.zones) bmSvg += `<rect x="${X(z.s1T) - dx / 2}" y="${Math.min(y(z.zb), y(z.zw))}" width="${Math.max(0, e - X(z.s1T) + dx / 2)}" height="${Math.abs(y(z.zw) - y(z.zb))}" fill="${col}" fill-opacity=".18" stroke="${col}" stroke-opacity=".5"/>`;
+          bmSvg += `<path d="M${X(h.headT) - dx},${y(h.head)}H${X(h.headT) + dx}" stroke="${col}" stroke-width="2"/><text x="${X(h.headT)}" y="${y(h.head) + f * 1.3}" text-anchor="middle" style="font-size:${f}px" fill="${col}">IHS</text>`;
+        }
+    }
   }
   // the counter structure now, on every timeframe: of the room filters on (3M, M), the closest one; dashed from its
   // candle, "CS" with its timeframe (red when tapped: no room)
@@ -506,19 +553,22 @@ document.addEventListener("keydown", e => e.key === "Escape" && $("#invMkts")?.o
 // the 6M BM off: the MS filters alone, from all of time ("MS" periods, no BM on the chart)
 function invValid(d, lvls) {
   const roomSel = Object.fromEntries(INV_ROOM_TF.filter(tf => invSel.room[tf]).map(tf => [tf, 1])),
-    memo = `${invSel.six}:${invSel.sixBM}:${lvls.join(",")}:${JSON.stringify(invSel.ms)}:${INV_ROOM_TF.map(tf => (invSel.room[tf] ? invLegs(tf) : 0))}`;
+    memo = `${invSel.six}:${invSel.sixBM}:${lvls.join(",")}:${JSON.stringify(invSel.ms)}:${INV_ROOM_TF.map(tf => (invSel.room[tf] ? invLegs(tf) : 0))}:${invSel.wPat}`;
   if (d.valid?.memo !== memo) {
     const base = invSel.sixBM ? PhaseA.periods(d.wk, d.mo, { inner: invSel.six === "inner", lvls }) : [{ key: "MS", lvl: "MS", price: null, from: -Infinity, to: Infinity, why: "" }],
       ms = PhaseA.narrow(base, (d.ms ||= PhaseA.ms(d.wk, d.mo)), invSel.ms),
       // room per timeframe with its own legs back
       rm = Object.fromEntries(Object.keys(roomSel).map(tf => [tf, invRoom(d, tf).spans]));
-    d.valid = { memo, list: PhaseA.narrow(ms, rm, roomSel, tf => `${tf} counter structure tapped`) };
+    let list = PhaseA.narrow(ms, rm, roomSel, tf => `${tf} counter structure tapped`);
+    // the weekly patterns ticked (either one): while one is live
+    if (invSel.wPat.length) list = PhaseA.narrow(list, { W: PhaseA.weekly(d.wk, invSel.wPat) }, { W: 1 }, () => `weekly ${invSel.wPat.join(" / ")} ended`);
+    d.valid = { memo, list };
   }
   return d.valid.list;
 }
 // room on one timeframe at its legs back (PhaseA.room), cached per legs
 const invRoom = (d, tf) => ((d.room ||= {})[invLegs(tf)] ||= PhaseA.room(d.wk, d.mo, invLegs(tf)))[tf];
-const invFilterOn = () => invSel.sixBM || invMsOn() || invRoomOn();
+const invFilterOn = () => invSel.sixBM || invMsOn() || invRoomOn() || invSel.wPat.length > 0;
 function invValidHtml(d) {
   if (!invFilterOn()) return "";
   if (!d || d.loading || d.err) return `<p class="hint">Load a ticker to see its periods.</p>`;
@@ -568,12 +618,20 @@ function invRender() {
   const roomField = tf =>
     `<div class="f"><span>Room</span><div class="segs"><label class="seg" title="The closest structure above price in the last legs is not tapped"><input type="checkbox" name="invRoom" data-tf="${tf}" ${invSel.room[tf] ? "checked" : ""}/><span>Room</span></label></div></div>
     ${invSel.room[tf] ? `<div class="f"><span>Legs back</span><input type="number" name="invLegs" data-tf="${tf}" min="1" max="12" step="1" value="${invLegs(tf)}" style="width:5em" aria-label="${tf} legs back"/></div>` : ""}`;
+  // weekly patterns (either one, while live; inner or outer swings)
+  const wPatField = () =>
+    `<div class="f wide"><span>Pattern</span><div class="segs" role="group" aria-label="Weekly pattern (either one)">${[
+      ["BM", "A weekly BM, while it is live"],
+      ["IHS", "A weekly IHS, from its first break until it completes or fails"],
+    ]
+      .map(([k, ti]) => `<label class="seg" title="${ti}"><input type="checkbox" name="invWPat" value="${k}" ${invSel.wPat.includes(k) ? "checked" : ""}/><span>${k}</span></label>`)
+      .join("")}</div></div>`;
   const msSec = tf => {
     const was = v.querySelector(`#invMs${tf}`),
       on = invSel.ms[tf] || 0,
       rm = INV_ROOM_TF.includes(tf),
-      sum = [on ? (on === 1 ? "MS bullish" : "MS bearish") : "", rm && invSel.room[tf] ? `room, ${invLegs(tf)} legs` : ""].filter(Boolean).join(" · ");
-    return `<details class="subsec" id="invMs${tf}"${(was ? was.open : sum) ? " open" : ""}><summary><span>${INV_MS_TF.find(x => x[0] === tf)[1]}</span><span class="sumval">${sum}</span></summary><div class="wgrp"><div class="fields">${msField(tf)}${rm ? roomField(tf) : ""}</div></div></details>`;
+      sum = [on ? (on === 1 ? "MS bullish" : "MS bearish") : "", rm && invSel.room[tf] ? `room, ${invLegs(tf)} legs` : "", tf === "W" ? invSel.wPat.join(" / ") : ""].filter(Boolean).join(" · ");
+    return `<details class="subsec" id="invMs${tf}"${(was ? was.open : sum) ? " open" : ""}><summary><span>${INV_MS_TF.find(x => x[0] === tf)[1]}</span><span class="sumval">${sum}</span></summary><div class="wgrp"><div class="fields">${msField(tf)}${rm ? roomField(tf) : ""}${tf === "W" ? wPatField() : ""}</div></div></details>`;
   };
   v.innerHTML =`<nav class="invnav" role="tablist" aria-label="Invest lab">${[
     ["bt", "Backtest"],
@@ -611,6 +669,7 @@ function invRender() {
   $("#invSixBM").onchange = e => ((invSel.sixBM = e.target.checked), invSave(), invRender());
   v.querySelectorAll('input[name="invSixLvl"]').forEach(i => (i.onchange = () => ((invSel.sixLvl = [...v.querySelectorAll('input[name="invSixLvl"]:checked')].map(x => x.value)), invSave(), invRender())));
   v.querySelectorAll('input[name="invMs"]').forEach(i => (i.onchange = () => ((invSel.ms[i.dataset.tf] = i.checked ? +i.value : 0), invSave(), invRender())));
+  v.querySelectorAll('input[name="invWPat"]').forEach(i => (i.onchange = () => ((invSel.wPat = [...v.querySelectorAll('input[name="invWPat"]:checked')].map(x => x.value)), invSave(), invRender())));
   v.querySelectorAll('input[name="invRoom"]').forEach(i => (i.onchange = () => ((invSel.room[i.dataset.tf] = i.checked), invSave(), invRender())));
   v.querySelectorAll('input[name="invLegs"]').forEach(i => (i.onchange = () => ((invSel.legs[i.dataset.tf] = +i.value), invSave(), invRender())));
   const cb = $("#invChartBox");
