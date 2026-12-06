@@ -6,6 +6,10 @@ try {
 } catch {}
 // 6M BM variants: the ones checked count as FS OR 100
 if (!Array.isArray(invSel.sixLvl)) invSel.sixLvl = invSel.sixLvl ? [invSel.sixLvl] : [];
+// market structure filters per timeframe: { "12M" | "6M" | "3M" | "M" | "W": 1 bullish, -1 bearish, 0 / missing any }
+if (!invSel.ms || typeof invSel.ms !== "object") invSel.ms = {};
+const INV_MS_TF = [["12M", "12 Monthly"], ["6M", "6 Monthly"], ["3M", "3 Monthly"], ["M", "Monthly"], ["W", "Weekly"]];
+const invMsOn = () => INV_MS_TF.some(([tf]) => invSel.ms[tf]);
 const invData = {}; // ticker -> { wk, mo, name, cur, err, loading, res: { six: PhaseA result } }
 // signals grouped per week: [{ t, what: { IHS: ["outer", "inner"], BM: [...] } }]
 const invWeeks = hits => {
@@ -16,10 +20,10 @@ const invWeeks = hits => {
   }
   return [...m.values()];
 };
-const invDay = t => (t === Infinity ? "now" : new Date(t).toISOString().slice(0, 10));
+const invDay = t => (t === Infinity ? "now" : Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : "–");
 const invSave = () => {
   try {
-    localStorage.setItem("tj-invlab", JSON.stringify({ t: invSel.t, six: invSel.six, tf: invSel.tf, phase: invSel.phase, sixBM: invSel.sixBM, sixLvl: invSel.sixLvl, view: invSel.view, mkts: invSel.mkts }));
+    localStorage.setItem("tj-invlab", JSON.stringify({ t: invSel.t, six: invSel.six, tf: invSel.tf, phase: invSel.phase, sixBM: invSel.sixBM, sixLvl: invSel.sixLvl, view: invSel.view, mkts: invSel.mkts, ms: invSel.ms }));
   } catch {}
 };
 
@@ -82,12 +86,21 @@ async function invScanLoad() {
   invScanPaint();
 }
 // the tickers with a period valid now, one each: [{ t, name, close, cur, ps: [{ key, lvl, price, from }] (newest first),
-// since (the oldest one's start) }], newest first. FS and 100 both valid: it counts as a 100 (as the journal classes it)
+// since (the oldest one's start) }], newest first. FS and 100 both valid: it counts as a 100 (as the journal classes it).
+// The MS filters are the widest: on their own they list every ticker whose MS matches (since the newest of their turns);
+// the 6M BM narrows that down
 function invScanHits() {
   const out = [],
     lvls = invSel.sixLvl;
-  if (!invSel.sixBM) return out;
+  if (!invSel.sixBM && !invMsOn()) return out;
   for (const r of invScan?.rows || []) {
+    // the MS now must match every timeframe filtered on (a row scanned before MS was stored has none: left out)
+    if (invMsOn() && INV_MS_TF.some(([tf]) => invSel.ms[tf] && r.periods?.ms?.[tf] !== invSel.ms[tf])) continue;
+    if (!invSel.sixBM) {
+      const since = Math.max(...INV_MS_TF.filter(([tf]) => invSel.ms[tf]).map(([tf]) => r.periods.msFrom?.[tf] ?? -Infinity));
+      out.push({ t: r.ticker, name: r.name, close: r.close, cur: r.cur, ps: [{ key: "MS", lvl: "MS", price: null, from: since }], since });
+      continue;
+    }
     let ps = (r.periods?.[invSel.six] || [])
       .filter(p => (lvls.length ? lvls.includes(p.lvl) : p.lvl === "BM"))
       .map(p => ({ ...p, key: `${p.lvl}@${p.from}` }))
@@ -129,8 +142,8 @@ function invScanPaint() {
           ? `<p class="hint">Could not load the scan: ${esc(S.err)}</p>`
           : !done.length
             ? `<p class="hint">No scan yet: the server scans all ${rows.length} tickers every Saturday.</p>`
-            : !invSel.sixBM
-              ? `<p class="hint">Turn on a pattern above to find periods.</p>`
+            : !invSel.sixBM && !invMsOn()
+              ? `<p class="hint">Turn on a filter above to find stocks.</p>`
               : !hits.length
                 ? `<p class="hint">No ticker in a valid period now (${done.length} scanned).</p>`
                 : `<p class="hint">${hits.length} valid now, of ${done.length} scanned.</p>
@@ -193,9 +206,10 @@ function invResult(d) {
 // The chart: plain candles like the Forex Lab chart (scroll to zoom, drag to move, drag the price column to stretch,
 // double-click to reset). Candles only for now.
 const INV_TF = { W: "W", M: "M", "3M": "3M", "6M": "6M", "12M": "12M" };
-const INV_SPAN = { W: [[52, "1Y"], [156, "3Y"], [520, "10Y"], [1e9, "All"]], M: [[60, "5Y"], [120, "10Y"], [1e9, "All"]], "3M": [[40, "10Y"], [1e9, "All"]], "6M": [[1e9, "All"]], "12M": [[1e9, "All"]] };
+// candles in view at the start (and on Auto without a selected period): 3Y weekly, 10Y monthly and 3M, all from 6M up
+const INV_SPAN = { W: 156, M: 120, "3M": 40, "6M": 1e9, "12M": 1e9 };
 const INV_BULL = "#2962ff"; // bullish patterns are always blue (bearish always red), as the user has the Patterns indicator
-const INV_LVL_COL = { BM: INV_BULL, FS: "#f5c518", 100: "#ff7a2f" };
+const INV_LVL_COL = { BM: INV_BULL, FS: "#f5c518", 100: "#ff7a2f", MS: "#9aa0a6" };
 let invView = null, // { i0, n, lo, hi }: bars in view and the price range
   invFull = false,
   invK = 1; // chart units per screen pixel
@@ -216,8 +230,6 @@ function invGroup(mo, m) {
 const INV_MONTHS = { "3M": 3, "6M": 6, "12M": 12 };
 const invBars = d => (invSel.tf === "W" ? d.wk : invSel.tf === "M" ? d.mo : ((d.grp ||= {})[invSel.tf] ||= invGroup(d.mo, INV_MONTHS[invSel.tf])));
 const invDig = B => (B.length && B[B.length - 1].c < 2 ? 4 : 2);
-const INV_DEF = { W: 1, M: 1, "3M": 1, "6M": 0, "12M": 0 }; // default span: 3Y weekly, 10Y monthly, all from 3M up
-const invSpan = () => INV_SPAN[invSel.tf].find(s => s[0] === invSel.span) || INV_SPAN[invSel.tf][INV_DEF[invSel.tf]];
 invSel.log = true; // log price scale (stocks over decades): on at every start, switching it off is not kept
 const invS = p => (invSel.log ? Math.log(Math.max(p, 1e-9)) : p), // price -> scale units
   invSi = u => (invSel.log ? Math.exp(u) : u);
@@ -236,16 +248,17 @@ function invPlot(d, w) {
     T = Math.round(10 * invK),
     Bm = Math.round(20 * invK);
   if (!invView) {
-    const n = Math.min(len, invSpan()[0]);
+    const n = Math.min(len, INV_SPAN[invSel.tf]);
     invView = { i0: len - n, n };
     if (w) {
-      // the BM (from its start) to the period's end in the middle, a fifth of that as room on each side; the right side
-      // may run past the last candle, so the FS / 100 names stay clear of the price column
-      const a = Math.max(0, bars.findIndex(b => b.t >= w.bm.pts[0][0])),
+      // Fit: the period with a fifth of it as room on each side, at least a year of weeks / three of months / ~10
+      // bigger candles in view. A period valid now sits at the right (the run-up before it as context), with a little
+      // room past the last candle so the FS / 100 names stay clear of the price column; an ended one in the middle
+      const a = Math.max(0, bars.findLastIndex(b => b.t <= w.from)),
         z = w.to === Infinity ? len - 1 : Math.max(a, bars.findLastIndex(b => b.t < w.to)),
         core = z - a + 1,
-        pad = Math.max(3, Math.round(core * 0.2));
-      invView = { i0: a - pad, n: core + 2 * pad };
+        n = Math.max({ W: 52, M: 36, "3M": 20, "6M": 12, "12M": 10 }[invSel.tf], Math.round(core * 1.4));
+      invView = { i0: w.to === Infinity ? z + Math.max(3, Math.round(n * 0.08)) + 1 - n : a - (n - core) / 2, n };
     }
   }
   const v = invView;
@@ -256,8 +269,8 @@ function invPlot(d, w) {
     off = s0 - v.i0;
   // lo / hi are in scale units (log prices on the log scale)
   if (v.lo == null && B.length) {
-    // the candles in view and the selected BM's points, with more room on top for the BM tag
-    const lv = w ? [...w.bm.pts.map(p => p[1]), w.bm.fs, w.bm.p100] : [],
+    // the candles in view and the selected BM's FS, 100 and BOC, with more room on top for the BM tag
+    const lv = w?.bm ? [w.bm.fs, w.bm.p100, w.bm.boc] : [],
       a0 = invS(Math.min(...B.map(b => b.l), ...lv)),
       a1 = invS(Math.max(...B.map(b => b.h), ...lv)),
       r = a1 - a0 || 0.01;
@@ -283,13 +296,13 @@ function invPlot(d, w) {
       .map(p => {
         const [i, j] = span(p);
         if (i < 0 || j < i) return "";
-        return `<rect x="${x(i - s0) - dx / 2}" y="${T}" width="${(j - i + 1) * dx}" height="${H - T - Bm}" fill="${INV_LVL_COL[p.lvl]}" fill-opacity=".22"><title>${p.price == null ? "6M BM" : `6M BM valid at the ${p.lvl} (${p.price.toFixed(invDig(bars))})`}:${invDay(p.from)} to ${p.to === Infinity ? "now" : `${invDay(p.to)}, ${p.why}`}</title></rect>`;
+        return `<rect x="${x(i - s0) - dx / 2}" y="${T}" width="${(j - i + 1) * dx}" height="${H - T - Bm}" fill="${p.lvl === "MS" ? "#fff" : INV_LVL_COL[p.lvl]}" fill-opacity="${p.lvl === "MS" ? 0.3 : 0.22}"><title>${p.lvl === "MS" ? "MS filters match" : p.price == null ? "6M BM" : `6M BM valid at the ${p.lvl} (${p.price.toFixed(invDig(bars))})`}: ${invDay(p.from)} to ${p.to === Infinity ? "now" : `${invDay(p.to)}, ${p.why}`}</title></rect>`;
       })
       .join("");
   let bmLeg = "", // under the candles
     bmSvg = "", // over them
     axTag = ""; // in the price column
-  if (w && B.length) {
+  if (w?.bm && B.length) {
     const col = INV_BULL,
       sixEnd = t => {
         const d = new Date(t);
@@ -331,8 +344,11 @@ function invPlot(d, w) {
     const tw = f * 2.2,
       th = f * 1.45,
       ty = P[3][1] - th - px(4);
+    // the BOC (body top of the BM's top 6M candle), from that candle on, on every timeframe: the period ends at a touch
+    const yBoc = y(w.bm.boc);
     bmSvg = `<path d="M${X(ix[1]) - dx / 2},${yFs}H${a}" stroke="${col}" stroke-width="2"/><path d="M${X(ix[2]) - dx / 2},${y100}H${a}" stroke="${col}" stroke-width="1" stroke-dasharray="4 3"/>
-      <text x="${a + px(3)}" y="${yFs + f / 3}" style="font-size:${f}px" fill="${col}">FS</text><text x="${a + px(3)}" y="${y100 + f / 3}" style="font-size:${f}px" fill="${col}">100</text>
+      <path d="M${X(ix[3]) - dx / 2},${yBoc}H${a}" stroke="#000" stroke-width="1.5"/>
+      <text x="${a + px(3)}" y="${yFs + f / 3}" style="font-size:${f}px" fill="${col}">FS</text><text x="${a + px(3)}" y="${y100 + f / 3}" style="font-size:${f}px" fill="${col}">100</text><text x="${a + px(3)}" y="${yBoc + f / 3}" style="font-size:${f}px" fill="#000">BOC</text>
       ${on6 ? `<rect x="${P[3][0] - tw / 2}" y="${ty}" width="${tw}" height="${th}" rx="${px(3)}" fill="${col}"/><text x="${P[3][0]}" y="${ty + th * 0.74}" text-anchor="middle" style="font-size:${f}px" fill="#fff">BM</text>` : ""}`;
     if (yl > T && yl < H - Bm) axTag = `<rect x="${W - R + 1}" y="${yl - px(9)}" width="${R - 2}" height="${px(18)}" rx="${px(3)}" fill="${col}"/><text x="${W - R + px(6)}" y="${yl + px(4)}" style="font-size:${f}px" fill="#fff">${lvl.toFixed(dg)}</text>`;
   }
@@ -423,7 +439,15 @@ function invPlotBind(d, w) {
     const cx = L + (W - L - R) * ((a.i - invView.i0 + 0.5) / invView.n),
       b = bars[a.i];
     if (cross) cross.setAttribute("x1", cx), cross.setAttribute("x2", cx);
-    if (info) info.textContent = `${invDay(b.t)} · O ${b.o.toFixed(dg)} H ${b.h.toFixed(dg)} L ${b.l.toFixed(dg)} C ${b.c.toFixed(dg)}`;
+    // the candle's date and the MS of every timeframe then (as known at its start: turns at closes before it)
+    const ms = (d.ms ||= PhaseA.ms(d.wk, d.mo)),
+      msAt = INV_MS_TF.map(([tf]) => {
+        const s = ms[tf].find(x => x.from <= b.t && b.t < x.to);
+        return s ? `${tf} <b style="color:${s.dir === 1 ? "#4b77ef" : "#e75f61"}">${s.dir === 1 ? "▲" : "▼"}</b>` : "";
+      })
+        .filter(Boolean)
+        .join(" ");
+    if (info) info.innerHTML = `${invDay(b.t)}${msAt ? ` · MS ${msAt}` : ""}`;
   };
   box.onpointerleave = () => {
     $("#invCrossY")?.setAttribute("visibility", "hidden");
@@ -451,14 +475,20 @@ document.addEventListener("click", e => {
 });
 document.addEventListener("keydown", e => e.key === "Escape" && $("#invMkts")?.open && ($("#invMkts").open = false));
 
-// Periods marked out by the 6M filters: PhaseA.periods (the weekly server scan runs the same code)
+// Periods marked out by the 6M filters (PhaseA.periods, the weekly server scan runs the same code), narrowed down to
+// the times the market structure matches the MS filters
+// the 6M BM off: the MS filters alone, from all of time ("MS" periods, no BM on the chart)
 function invValid(d, lvls) {
-  const memo = `${invSel.six}:${lvls.join(",")}`;
-  if (d.valid?.memo !== memo) d.valid = { memo, list: PhaseA.periods(d.wk, d.mo, { inner: invSel.six === "inner", lvls }) };
+  const memo = `${invSel.six}:${invSel.sixBM}:${lvls.join(",")}:${JSON.stringify(invSel.ms)}`;
+  if (d.valid?.memo !== memo) {
+    const base = invSel.sixBM ? PhaseA.periods(d.wk, d.mo, { inner: invSel.six === "inner", lvls }) : [{ key: "MS", lvl: "MS", price: null, from: -Infinity, to: Infinity, why: "" }];
+    d.valid = { memo, list: PhaseA.narrow(base, (d.ms ||= PhaseA.ms(d.wk, d.mo)), invSel.ms) };
+  }
   return d.valid.list;
 }
+const invFilterOn = () => invSel.sixBM || invMsOn();
 function invValidHtml(d) {
-  if (!invSel.sixBM) return "";
+  if (!invFilterOn()) return "";
   if (!d || d.loading || d.err) return `<p class="hint">Load a ticker to see its periods.</p>`;
   const ps = invValid(d, invSel.sixLvl),
     dg = invDig(d.wk),
@@ -466,9 +496,9 @@ function invValidHtml(d) {
       const t = new Date(six[k].t);
       return `${t.getUTCFullYear()} H${t.getUTCMonth() >= 6 ? 2 : 1}`;
     };
-  if (!ps.length) return `<p class="hint">No valid 6M BM period on ${esc(invSel.t)}.</p>`;
+  if (!ps.length) return `<p class="hint">No valid ${invSel.sixBM ? "6M BM " : "MS "}period on ${esc(invSel.t)}.</p>`;
   return `<table class="invtab"><thead><tr><th>Variant</th><th>Level</th><th>6M BM seen</th><th>Valid from</th><th>Until</th><th>Ended by</th></tr></thead><tbody>
-    ${ps.map(p => `<tr class="clickrow${p.key === invSel.per ? " sel" : ""}" data-per="${p.key}" tabindex="0"><td><i style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;background:${INV_LVL_COL[p.lvl]}"></i>${p.lvl}</td><td class="num">${p.price == null ? "–" : p.price.toFixed(dg)}</td><td>${half(p.six, p.seenK)}</td><td>${invDay(p.from)}</td><td>${p.to === Infinity ? "<b>valid now</b>" : invDay(p.to)}</td><td>${p.why}</td></tr>`).join("")}</tbody></table>`;
+    ${ps.map(p => `<tr class="clickrow${p.key === invSel.per ? " sel" : ""}" data-per="${p.key}" tabindex="0"><td><i style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;background:${INV_LVL_COL[p.lvl]}"></i>${p.lvl}</td><td class="num">${p.price == null ? "–" : p.price.toFixed(dg)}</td><td>${p.six ? half(p.six, p.seenK) : "–"}</td><td>${invDay(p.from)}</td><td>${p.to === Infinity ? "<b>valid now</b>" : invDay(p.to)}</td><td>${p.why}</td></tr>`).join("")}</tbody></table>`;
 }
 
 function invRender() {
@@ -477,10 +507,9 @@ function invRender() {
   const d = invData[invSel.t];
   let chart = "";
   if (d && !d.loading && !d.err) {
-    const spans = INV_SPAN[invSel.tf];
     chart = `<div class="panel" ${invFull ? `style="position:fixed;inset:0;z-index:100;margin:0;border-radius:0;overflow:auto"` : ""}><div class="invtools"><span class="eyebrow">${esc(invSel.t)}${d.name && d.name !== invSel.t ? ` · ${esc(d.name)}` : ""}${d.cur ? ` · ${esc(d.cur)}` : ""}</span>
       <div class="segs" role="radiogroup" aria-label="Candles">${Object.entries(INV_TF).map(([k, l]) => `<label class="seg"><input type="radio" name="invtf" value="${k}" ${invSel.tf === k ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>
-      ${spans.length > 1 ? `<div class="segs" role="radiogroup" aria-label="Span">${spans.map(([n, l]) => `<label class="seg"><input type="radio" name="invspan" value="${n}" ${invSpan()[0] === n ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>` : ""}
+      <button type="button" class="btn small ghost" id="invAuto" title="Fit: the selected period, else the last few years (double-click the chart does the same)">Fit</button>
       <button type="button" class="btn small ${invFull ? "" : "ghost"}" id="invFull" title="${invFull ? "Exit full screen (Esc)" : "Full screen"}" aria-label="Full screen" aria-pressed="${invFull}">⛶</button>${invSel.view === "scan" && !invFull ? `<button type="button" class="btn small ghost" id="invChartX" title="Close the chart" aria-label="Close the chart">✕</button>` : ""}</div>
       <p id="invInfo" class="hint num">Scroll to zoom · drag to move · drag the prices to stretch · double-click to reset</p>
       <div style="position:relative"><div id="invChartBox" style="touch-action:none;cursor:crosshair;user-select:none"></div>
@@ -492,6 +521,21 @@ function invRender() {
   // Screener (the S&P 500 scan for periods valid now); Analysis (the filters) is on both
   const scan = invSel.view === "scan";
   invScanRefocus ||= !!document.activeElement?.closest?.("#invScan tr[data-scan]");
+  // a timeframe's MS filter (click a checked one again to clear); its section stays as the user left it open or
+  // closed, and starts open when a filter is set
+  // arrows in the candle colours: bullish blue, bearish red
+  const msField = tf =>
+    `<div class="f wide"><span>Market structure</span><div class="segs" role="group" aria-label="${tf} market structure">${[
+      [1, "▲", "#4b77ef", "Bullish"],
+      [-1, "▼", "#e75f61", "Bearish"],
+    ]
+      .map(([dv, a, c, l]) => `<label class="seg"><input type="checkbox" name="invMs" data-tf="${tf}" value="${dv}" ${invSel.ms[tf] === dv ? "checked" : ""}/><span><b style="color:${c};font-size:.8em;margin-right:5px" aria-hidden="true">${a}</b>${l}</span></label>`)
+      .join("")}</div></div>`;
+  const msSec = tf => {
+    const was = v.querySelector(`#invMs${tf}`),
+      on = invSel.ms[tf] || 0;
+    return `<details class="subsec" id="invMs${tf}"${(was ? was.open : on) ? " open" : ""}><summary><span>${INV_MS_TF.find(x => x[0] === tf)[1]}</span><span class="sumval">${on ? (on === 1 ? "MS bullish" : "MS bearish") : ""}</span></summary><div class="wgrp"><div class="fields">${msField(tf)}</div></div></details>`;
+  };
   v.innerHTML =`<nav class="invnav" role="tablist" aria-label="Invest lab">${[
     ["bt", "Backtest"],
     ["ticker", "History"],
@@ -512,21 +556,27 @@ function invRender() {
     }
     <fieldset><legend>Analysis</legend><div class="fields"><div class="f"><span>Phase</span><div class="segs" role="radiogroup" aria-label="Phase">
       ${["A", "B"].map(k => `<label class="seg"><input type="radio" name="invphase" value="${k}" disabled/><span title="Not built yet" style="opacity:.5;cursor:default">Phase ${k}</span></label>`).join("")}</div></div></div>
-      <details class="subsec" open><summary><span>6 Monthly</span><span class="sumval"></span></summary><div class="wgrp"><div class="fields"><div class="f"><span>Pattern</span><div class="segs">
+      ${msSec("12M")}
+      <details class="subsec" open><summary><span>6 Monthly</span><span class="sumval">${invSel.ms["6M"] ? (invSel.ms["6M"] === 1 ? "MS bullish" : "MS bearish") : ""}</span></summary><div class="wgrp"><div class="fields">${msField("6M")}<div class="f"><span>Pattern</span><div class="segs">
         <label class="seg"><input type="checkbox" id="invSixBM" ${invSel.sixBM ? "checked" : ""}/><span>BM</span></label></div></div>
-        ${invSel.sixBM ? `<div class="f wide"><span>Variants</span><div class="segs" role="group" aria-label="Variants (either one)">${["FS", "100"].map(k => `<label class="seg"><input type="checkbox" name="invSixLvl" value="${k}" ${invSel.sixLvl.includes(k) ? "checked" : ""}/><span>${k}</span></label>`).join("")}</div></div>` : ""}</div></div></details></fieldset>
+        ${invSel.sixBM ? `<div class="f wide"><span>Variants</span><div class="segs" role="group" aria-label="Variants (either one)">${["FS", "100"].map(k => `<label class="seg"><input type="checkbox" name="invSixLvl" value="${k}" ${invSel.sixLvl.includes(k) ? "checked" : ""}/><span>${k}</span></label>`).join("")}</div></div>` : ""}</div></div></details>
+      ${msSec("3M")}${msSec("M")}${msSec("W")}</fieldset>
     ${
       scan
         ? invScanPick
           ? `<div class="invsplit"><div class="panel" id="invScan"></div><div class="invchartcol">${chart || `<div class="panel"><p class="hint">${status || `Loading ${esc(invSel.t)}…`}</p></div>`}</div></div>`
           : `<div class="panel" id="invScan"></div>`
-        : `${chart}${invSel.sixBM ? `<div class="panel"><h2>Valid periods</h2>${invValidHtml(d)}</div>` : ""}`}`;
+        : `${chart}${invFilterOn() ? `<div class="panel"><h2>Valid periods</h2>${invValidHtml(d)}</div>` : ""}`}`;
   invScanPaint();
   v.querySelectorAll("[data-invview]").forEach(b => (b.onclick = () => ((invSel.view = b.dataset.invview), invSave(), invRender(), window.scrollTo(0, 0))));
   $("#invSixBM").onchange = e => ((invSel.sixBM = e.target.checked), invSave(), invRender());
   v.querySelectorAll('input[name="invSixLvl"]').forEach(i => (i.onchange = () => ((invSel.sixLvl = [...v.querySelectorAll('input[name="invSixLvl"]:checked')].map(x => x.value)), invSave(), invRender())));
+  v.querySelectorAll('input[name="invMs"]').forEach(i => (i.onchange = () => ((invSel.ms[i.dataset.tf] = i.checked ? +i.value : 0), invSave(), invRender())));
   const cb = $("#invChartBox");
-  const w = cb && invSel.sixBM ? invValid(d, invSel.sixLvl).find(p => p.key === invSel.per) || null : null;
+  // the selected period, highlighted on the chart (with its BM; an MS-only period has none)
+  // (a Screener row whose period the MS filters cut has another key here: its piece valid now)
+  const vl = cb && invFilterOn() ? invValid(d, invSel.sixLvl) : [],
+    w = vl.find(p => p.key === invSel.per) || (scan && invScanPick ? vl.find(p => p.to === Infinity) : null) || null;
   if (cb) (cb.innerHTML = invPlot(d, w)), invPlotBind(d, w);
   // a row selects its period and frames its BM on the chart; clicking the selected row again clears it
   v.querySelectorAll("[data-per]").forEach(tr => {
@@ -534,8 +584,9 @@ function invRender() {
     tr.onclick = go;
     tr.onkeydown = e => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), go());
   });
-  v.querySelectorAll('input[name="invtf"]').forEach(i => (i.onchange = () => ((invSel.tf = i.value), (invSel.span = undefined), (invView = null), invSave(), invRender())));
-  v.querySelectorAll('input[name="invspan"]').forEach(i => (i.onchange = () => ((invSel.span = +i.value), (invView = null), invRender())));
+  v.querySelectorAll('input[name="invtf"]').forEach(i => (i.onchange = () => ((invSel.tf = i.value), (invView = null), invSave(), invRender())));
+  const au = $("#invAuto");
+  if (au) au.onclick = () => ((invView = null), invRender());
   const lg = $("#invLog");
   if (lg) lg.onchange = () => ((invSel.log = lg.checked), invView && (invView.lo = invView.hi = null), invSave(), invRender());
   const fb = $("#invFull");

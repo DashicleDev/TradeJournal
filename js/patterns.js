@@ -71,7 +71,8 @@ const PatternsEngine = (() => {
     // live patterns: a stack, outermost first
     const live = [],
       ended = [],
-      hhs = []; // confirmed HHs (outer): { at: confirming bar, t: the HH's bar, p: its wick }
+      hhs = [], // confirmed HHs (outer): { at: confirming bar, t: the HH's bar, p: its wick }
+      ms = []; // market structure after each bar (outer): 1 last swing an HH, -1 an LL, 0 none yet
     const end = (k, i) => {
       const p = live[k];
       p.end = i;
@@ -328,9 +329,10 @@ const PatternsEngine = (() => {
         // a pattern in the reversal's own direction (IHS: a BM) closes its head for new reversals (user, 2026-12-06)
         if (revHT[-mk.dir] != null) blkT[-mk.dir] = revHT[-mk.dir];
       }
+      ms.push(lastSwing);
     }
     live.forEach((q, k) => (q.lv = k));
-    return { live, ended, revs, revDone, hhs };
+    return { live, ended, revs, revDone, hhs, ms };
   }
 
   return { run, isIC };

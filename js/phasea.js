@@ -14,19 +14,63 @@
 const PhaseA = (() => {
   const PE = typeof PatternsEngine !== "undefined" ? PatternsEngine : require("./patterns.js");
 
-  function sixMonths(mo) {
-    const out = [];
+  // candles of n months from the monthly (12: years, 6: Jan-Jun / Jul-Dec, 3: quarters, 1: months), each with its end
+  // time; the running one is left out (fewer than n months, or its last month not over yet)
+  function months(mo, n) {
+    const out = [],
+      at = m => Date.UTC(Math.floor(m / 12), m % 12, 1);
     for (const b of mo) {
       const d = new Date(b.t),
-        key = d.getUTCFullYear() * 2 + (d.getUTCMonth() >= 6 ? 1 : 0),
+        key = Math.floor((d.getUTCFullYear() * 12 + d.getUTCMonth()) / n),
         last = out[out.length - 1];
       if (last && last.key === key) (last.h = Math.max(last.h, b.h)), (last.l = Math.min(last.l, b.l)), (last.c = b.c), last.n++;
-      else out.push({ key, t: Date.UTC(Math.floor(key / 2), (key % 2) * 6, 1), o: b.o, h: b.h, l: b.l, c: b.c, n: 1 });
+      else out.push({ key, t: at(key * n), end: at((key + 1) * n), o: b.o, h: b.h, l: b.l, c: b.c, n: 1 });
     }
-    // the running half year is left out: fewer than 6 months, or all 6 there but its last month not over yet
     const last = out[out.length - 1];
-    if (last && (last.n < 6 || Date.UTC(Math.floor(last.key / 2) + (last.key % 2), ((last.key + 1) % 2) * 6, 1) > Date.now())) out.pop();
+    if (last && (last.n < n || last.end > Date.now())) out.pop();
     return out;
+  }
+  const sixMonths = mo => months(mo, 6);
+  // closed weekly candles with their end: Friday's close (Yahoo's week starts Monday 00:00 exchange time, so ~4.75 days
+  // later is past the US and Euronext Friday close); the running week is left out
+  const weeks = wk => wk.map(b => ({ ...b, end: b.t + 4.75 * 864e5 })).filter(b => b.end <= Date.now());
+
+  // Market structure (user, 2026-12-06): bullish after a confirmed HH, bearish after a confirmed LL (outer swings,
+  // closed candles), so it turns against only after a close past the swing and a BoS. Per timeframe, as spans in time:
+  // ms(weekly, monthly) -> { "12M" | "6M" | "3M" | "M" | "W": [{ dir (1 | -1), from, to (Infinity = now) }] }
+  const MS_TF = { "12M": mo => months(mo, 12), "6M": mo => months(mo, 6), "3M": mo => months(mo, 3), M: mo => months(mo, 1), W: (mo, wk) => weeks(wk) };
+  function ms(wk, mo) {
+    const out = {};
+    for (const [tf, get] of Object.entries(MS_TF)) {
+      const bars = get(mo, wk),
+        dirs = PE.run(bars).ms,
+        spans = (out[tf] = []);
+      bars.forEach((b, i) => {
+        const cur = spans[spans.length - 1];
+        if (!dirs[i] || cur?.dir === dirs[i]) return;
+        if (cur) cur.to = b.end;
+        spans.push({ dir: dirs[i], from: b.end, to: Infinity });
+      });
+    }
+    return out;
+  }
+  // the MS per timeframe now: { "12M": 1 | -1 | 0, ... }
+  const msNow = m => Object.fromEntries(Object.entries(m).map(([tf, s]) => [tf, s.length && s[s.length - 1].to === Infinity ? s[s.length - 1].dir : 0]));
+  // narrow periods down to the times the MS matches sel ({ "12M": 1 (bullish) | -1 (bearish) | 0 (any), ... }); a
+  // period the MS cuts becomes several, the later ones keyed key#1, #2, ...
+  function narrow(ps, m, sel) {
+    const tfs = Object.keys(MS_TF).filter(tf => sel?.[tf]);
+    if (!tfs.length) return ps;
+    const out = [];
+    for (const p of ps) {
+      let segs = [[p.from, p.to, p.why]];
+      for (const tf of tfs) {
+        const ok = m[tf].filter(s => s.dir === sel[tf]);
+        segs = segs.flatMap(([a, b, why]) => ok.map(s => [Math.max(a, s.from), Math.min(b, s.to), s.to < b ? `${tf} MS turned ${sel[tf] === 1 ? "bearish" : "bullish"}` : why])).filter(([a, b]) => a < b);
+      }
+      segs.sort((x, y) => x[0] - y[0]).forEach(([from, to, why], i) => out.push({ ...p, key: i ? `${p.key}#${i}` : p.key, from, to, why }));
+    }
+    return out.sort((a, b) => b.from - a.from);
   }
 
   function signals(wk) {
@@ -44,7 +88,7 @@ const PhaseA = (() => {
     const o = { six: "outer", ...(opts || {}) };
     const six = sixMonths(mo),
       sig = signals(wk);
-    const endOf = k => (k + 1 < six.length ? six[k + 1].t : Date.UTC(Math.floor(six[k].key / 2) + (six[k].key % 2), ((six[k].key + 1) % 2) * 6, 1));
+    const endOf = k => six[k].end;
     const windows = [];
     const r = PE.run(six, { inner: o.six === "inner" });
     for (const p of [...r.live, ...r.ended]) {
@@ -92,11 +136,7 @@ const PhaseA = (() => {
   function periods(wk, mo, { inner = false, lvls = [] } = {}) {
     const six = sixMonths(mo),
       r = PE.run(six, { inner }),
-      endOf = k => {
-        const t = new Date(six[k].t),
-          h2 = t.getUTCMonth() >= 6;
-        return Date.UTC(t.getUTCFullYear() + (h2 ? 1 : 0), h2 ? 0 : 6, 1);
-      },
+      endOf = k => six[k].end,
       out = [];
     for (const p of [...r.live, ...r.ended]) {
       if (p.dir !== 1) continue;
@@ -143,6 +183,6 @@ const PhaseA = (() => {
     return out.sort((a, b) => b.from - a.from);
   }
 
-  return { run, sixMonths, periods };
+  return { run, sixMonths, months, periods, ms, msNow, narrow };
 })();
 if (typeof module !== "undefined") module.exports = PhaseA;

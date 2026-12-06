@@ -15,10 +15,13 @@ export async function yahoo(ticker, iv) {
   };
 }
 
-// one ticker's row: the periods valid now, per swing mode: { outer: [{ lvl, price, from }], inner: [...] }
+// one ticker's row: the periods valid now, per swing mode, and the market structure now per timeframe:
+// { outer: [{ lvl, price, from }], inner: [...], ms: { "12M": 1 | -1 | 0, "6M", "3M", M, W }, msFrom: { "12M": since
+// when (ms) or null, ... } }
 export async function scanOne(ticker, PhaseA) {
   const [w, m] = [await yahoo(ticker, "1wk"), await yahoo(ticker, "1mo")];
-  const periods = {};
+  const ms = PhaseA.ms(w.rows, m.rows),
+    periods = { ms: PhaseA.msNow(ms), msFrom: Object.fromEntries(Object.entries(ms).map(([tf, s]) => [tf, s.length && s[s.length - 1].to === Infinity ? s[s.length - 1].from : null])) };
   for (const mode of ["outer", "inner"]) {
     const inner = mode === "inner";
     periods[mode] = [...PhaseA.periods(w.rows, m.rows, { inner, lvls: [] }), ...PhaseA.periods(w.rows, m.rows, { inner, lvls: ["FS", "100"] })]

@@ -204,6 +204,10 @@ header {
   display: flex;
   margin-top: 0;
 }
+/* Invest Lab MS filter arrows: blue / red, white on a ticked button */
+input[name="invMs"]:checked + span b {
+  color: #fff !important;
+}
 /* Invest Lab Screener: the list scrolls on its own under the chart, its header stays */
 .invscanlist {
   max-height: 45vh;
