@@ -418,7 +418,7 @@ const PhaseA = (() => {
     const pv = [],
       out = [];
     let run = 0,
-      ref = Infinity, // where the current leg up starts: the lowest close since the last swing low
+      ref = Infinity, // the current move's lowest point: the lowest close since the last swing high
       refK = -1; // its candle
     // traced back from that low: only the structures before it (a bounce after it is the current move, not a leg back)
     const pick = () =>
@@ -433,7 +433,10 @@ const PhaseA = (() => {
       if (dd) {
         if (run && dd !== run) {
           pv.push({ p: p.c, t: p.t, k: i - 1, bot: Math.min(p.o, p.c), away: false, tapped: false });
-          if (run === -1) (ref = p.c), (refK = i - 1);
+          // a swing high starts a new move down: its low is traced from here (user, 2026-12-07: a pullback from the
+          // top has that top as its CS, not the structures before the older swing low)
+          if (run === 1) (ref = Infinity), (refK = -1);
+          else (ref = p.c), (refK = i - 1);
         }
         run = dd;
       }
@@ -482,7 +485,11 @@ const PhaseA = (() => {
       bars.forEach((b, i) => put(cs[i].room ? 1 : -1, b.end));
       // the running candle (a tap in it counts now): from its start
       if (cs.live) put(cs.live.room ? 1 : -1, bars.live.t);
-      out[tf] = { spans, now: cs.live || cs[cs.length - 1] || null };
+      // the CS over time: from each candle's end (the running one: its start), the end of the CS's candle (null: none)
+      const endT = new Map(bars.map(b => [b.t, b.end])),
+        csAt = bars.map((b, i) => ({ t: b.end, end: cs[i].cs ? endT.get(cs[i].cs.t) : null }));
+      if (cs.live) csAt.push({ t: bars.live.t, end: cs.live.cs ? endT.get(cs.live.cs.t) : null });
+      out[tf] = { spans, csAt, now: cs.live || cs[cs.length - 1] || null };
     }
     return out;
   }
@@ -497,17 +504,42 @@ const PhaseA = (() => {
       out = [];
     for (const inner of [false, true]) {
       const r = PE.run(bars, { inner });
-      if (kinds.includes("BM")) for (const p of [...r.live, ...r.ended]) if (p.dir === 1) out.push({ dir: 1, from: at(p.at), to: at(p.end), low: bars[p.l1].t });
-      if (kinds.includes("IHS")) for (const x of [...r.revs, ...r.revDone]) if (x.k === -1) out.push({ dir: 1, from: at(x.at), to: at(x.end), low: bars[x.headT].t });
+      if (kinds.includes("BM")) for (const p of [...r.live, ...r.ended]) if (p.dir === 1) out.push({ dir: 1, from: at(p.at), to: at(p.end), low: bars[p.l1].t, k: p.at });
+      if (kinds.includes("IHS")) for (const x of [...r.revs, ...r.revDone]) if (x.k === -1) out.push({ dir: 1, from: at(x.at), to: at(x.end), low: bars[x.headT].t, k: x.at });
     }
-    return out.filter(s => s.from < s.to).sort((a, b) => a.from - b.from);
+    // first after the low (user, 2026-12-07): no other pattern (of these kinds) appeared between the lowest point and
+    // this one. blk: the latest week, up to the pattern before this one, with a low at or under every low since: a period
+    // starting after blk has its lowest point after that pattern, so this one is the first. null: none before it
+    out.sort((a, b) => a.k - b.k);
+    for (const s of out) {
+      const pk = out.filter(q => q.k < s.k).reduce((m, q) => Math.max(m, q.k), -1);
+      s.blk = null;
+      if (pk < 0) continue;
+      let lo = Infinity;
+      for (let j = pk + 1; j <= s.k; j++) lo = Math.min(lo, bars[j].l);
+      for (let j = pk; j >= 0; j--)
+        if (bars[j].l <= lo) {
+          s.blk = bars[j].t;
+          break;
+        }
+    }
+    return out.filter(s => s.from < s.to).map(({ k, ...s }) => s);
   }
+  // with room on (user, 2026-12-07): a weekly pattern counts only when its low formed after the CS, the CS as it stood
+  // when the pattern appeared. ws: weekly()'s spans; rooms: room()[tf] of the timeframes on -> the spans that pass
+  const csEnd = (r, t) => {
+    let e = null;
+    for (const c of r.csAt) if (c.t <= t) e = c.end;
+    return e;
+  };
+  const afterCS = (ws, rooms) => ws.filter(s => rooms.every(r => !(s.low < csEnd(r, s.from))));
   // the MS per timeframe now: { "12M": 1 | -1 | 0, ... }
   const msNow = m => Object.fromEntries(Object.entries(m).map(([tf, s]) => [tf, s.length && s[s.length - 1].to === Infinity ? s[s.length - 1].dir : 0]));
   // narrow periods down to the times the MS matches sel ({ "12M": 1 (bullish) | -1 (bearish) | 0 (any), ... }); a
   // period the MS cuts becomes several, the later ones keyed key#1, #2, ...
   // (any spans { dir, from, to } per key work: whyOf(key, dir) names the cut, room's spans too; a span with `low` counts
-  // only for a period starting at or before it; overlapping spans are merged). A cut period keeps its first from as start.
+  // only for a period starting at or before it, one with `blk` only for a period starting after it; overlapping spans
+  // are merged). A cut period keeps its first from as start.
   const msWhy = (tf, d) => `${tf} MS turned ${d === 1 ? "bearish" : "bullish"}`;
   function narrow(ps, m, sel, whyOf = msWhy) {
     const tfs = Object.keys(m).filter(tf => sel?.[tf]);
@@ -517,7 +549,7 @@ const PhaseA = (() => {
       let segs = [[p.from, p.to, p.why]];
       for (const tf of tfs) {
         const ok = [];
-        for (const s of m[tf].filter(s => s.dir === sel[tf] && !(s.low < (p.start ?? p.from))).sort((a, b) => a.from - b.from)) {
+        for (const s of m[tf].filter(s => s.dir === sel[tf] && !(s.low < (p.start ?? p.from)) && !(s.blk >= (p.start ?? p.from))).sort((a, b) => a.from - b.from)) {
           const cur = ok[ok.length - 1];
           if (cur && s.from <= cur.to) cur.to = Math.max(cur.to, s.to);
           else ok.push({ from: s.from, to: s.to });
@@ -651,8 +683,15 @@ const PhaseA = (() => {
           let to = Infinity,
             why = "",
             next = -1;
-          for (let j = t0 + 1; j < wk.length; j++) {
+          for (let j = t0; j < wk.length; j++) {
             const w = wk[j];
+            // an FS period is a 100 one as soon as price touches the 100 (user, 2026-12-07); the next FS one waits
+            // for a new high
+            if (lvl === "FS" && w.l <= p.p100) {
+              (to = w.t), (why = "100 touch"), (next = wk.findIndex((x, k) => k > j && x.c > top));
+              break;
+            }
+            if (j === t0) continue;
             if (w.t >= bocT && w.h >= bocK) {
               (to = w.t), (why = "BOC touch");
               break;
@@ -670,7 +709,7 @@ const PhaseA = (() => {
           if (bmEnd < to) (to = bmEnd), (why = `6M BM ended (${endWhy})`), (next = -1);
           // the chart draws the BM whole (its own top); the BOC starts at this period's top candle
           const seg = { ...bm, boc: bocK, bocT, bocAt: S[kTop].t, topP: top, topW: topW.t };
-          out.push({ key: `${lvl}@${from}`, lvl, price, from, to, why, boc: bocK, seenK: p.at, six, bm: seg });
+          if (to > from) out.push({ key: `${lvl}@${from}`, lvl, price, from, to, why, boc: bocK, seenK: p.at, six, bm: seg });
           i = next;
         }
       }
@@ -678,7 +717,7 @@ const PhaseA = (() => {
     return out.sort((a, b) => b.from - a.from);
   }
 
-  return { run, sixMonths, months, periods, ms, msNow, narrow, counter, room, weekly };
+  return { run, sixMonths, months, periods, ms, msNow, narrow, counter, room, weekly, afterCS };
 })();
 if (typeof module !== "undefined") module.exports = PhaseA;
 
