@@ -1,6 +1,6 @@
 // Upload the local Screener scan (dev/scan.json, from scripts/screener_check.mjs) to the live one (inv_scan), through the
 // invscan function's "import" action, so a push needs no server rescan. Run the full local scan first:
-//   node scripts/screener_check.mjs SP500 NASDAQ EURONEXT
+//   node scripts/screener_check.mjs SP500 NQ500 NASDAQ EU100 EURONEXT
 //   node scripts/screener_upload.mjs
 // The key is the one in inv_scan_cfg, kept in dev/scan.key (git-ignored). Only tickers already in inv_scan change
 // (the server keeps the market lists); "TEST" rows and failed ones (live keeps its last good scan) are skipped.

@@ -302,7 +302,7 @@ select cron.schedule('inv-scan', '* * * * 6', $$
     timeout_milliseconds := 120000)
 $$);
 
--- Screener markets: SP500 (fixed list, js/sp500.js), NASDAQ and EURONEXT (lists fetched by invscan every Saturday 00:00)
+-- Screener markets: SP500 (fixed list, js/sp500.js), NQ500, NASDAQ, EU100 and EURONEXT (lists fetched by invscan every Saturday 00:00)
 alter table public.inv_scan add column markets text[] not null default '{}';
 create index inv_scan_markets on public.inv_scan using gin (markets);
 

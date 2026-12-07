@@ -3797,6 +3797,12 @@ fieldset.subs-closed .legend-toggle .chev {
   flex: 1;
   min-height: 240px;
 }
+.ov-right .invcurve > svg {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  margin: 0;
+}
 .ov-right .cbody svg {
   position: absolute;
   inset: 0;

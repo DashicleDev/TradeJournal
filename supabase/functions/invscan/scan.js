@@ -61,6 +61,19 @@ export async function nasdaq() {
     .filter(r => /Common Stock|Ordinary Shares|Common Shares|American Deposit[ao]ry Shares/i.test(r[1]) && !/Warrant|Right|Unit|Preferred|Notes|Debenture|Depositary Shares,? each representing a 1\/|Acquisition (Corp|Company|Inc)/i.test(r[1]))
     .map(r => ({ t: r[0].replace(/\./g, "-"), n: r[1].split(" - ")[0].trim() }));
 }
+// Nasdaq 500: the 500 largest of nasdaq() by market cap, from Nasdaq's own screener
+export async function nasdaq500() {
+  const [all, j] = await Promise.all([nasdaq(), fetch("https://api.nasdaq.com/api/screener/stocks?tableonly=true&exchange=nasdaq&download=true", { headers: UA }).then(r => r.json())]);
+  const cap = new Map(j.data.rows.map(r => [r.symbol.replace(/[./]/g, "-"), +String(r.marketCap).replace(/,/g, "") || 0]));
+  return all.filter(r => cap.get(r.t) > 0).sort((a, b) => cap.get(b.t) - cap.get(a.t)).slice(0, 500);
+}
+// Euronext 100: the index members from Wikipedia's list (its tickers are Yahoo's), kept only where euronext() has them
+export async function eu100() {
+  const url = "https://en.wikipedia.org/w/api.php?action=parse&page=Euronext_100&prop=wikitext&format=json&formatversion=2";
+  const [all, j] = await Promise.all([euronext(), fetch(url, { headers: UA }).then(r => r.json())]);
+  const name = new Map(all.map(r => [r.t, r.n]));
+  return [...new Set([...j.parse.wikitext.matchAll(/^\|\s*([A-Z0-9-]+\.[A-Z]{2})\s*\|\|/gm)].map(m => m[1]))].filter(t => name.has(t)).map(t => ({ t, n: name.get(t) }));
+}
 // Euronext: the main markets only (no Growth, Access, Expert, EuroTLX or after hours), with Yahoo's suffix per venue
 const EU_SFX = { "Euronext Paris": ".PA", "Euronext Amsterdam": ".AS", "Euronext Brussels": ".BR", "Euronext Lisbon": ".LS", "Euronext Milan": ".MI", "Euronext Dublin": ".IR", "Oslo Børs": ".OL" };
 export async function euronext() {

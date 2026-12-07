@@ -79,7 +79,7 @@ async function invLoad(t) {
 // periods valid now in inv_scan; this lists the ones that match the filters in Analysis. One market at a time (the
 // server refreshes the Nasdaq and Euronext lists every Saturday), loaded once per visit.
 // several markets at once: their tickers together (a ticker in two of them once)
-const INV_MKT = { SP500: "S&P 500", NASDAQ: "Nasdaq", EURONEXT: "Euronext" };
+const INV_MKT = { SP500: "S&P 500", NQ500: "Nasdaq 500", NASDAQ: "Nasdaq", EU100: "Euronext 100", EURONEXT: "Euronext" };
 invSel.mkts = (Array.isArray(invSel.mkts) ? invSel.mkts : [invSel.mkt]).filter(k => INV_MKT[k]);
 if (!invSel.mkts.length) invSel.mkts = ["SP500"];
 let invScan = null; // { mkt (the markets, joined), rows, err, loading }
@@ -905,6 +905,20 @@ function invBtCurve(sim) {
   }
   return pts;
 }
+// the Backtest's curve, drawn to fill its panel (redrawn at the box's shape after a paint and on a resize); axis in k / M
+let invCurveLast = null;
+const invMoneyShort = v => (Math.abs(v) >= 1e6 ? `${+(v / 1e6).toFixed(1)}M` : Math.abs(v) >= 1e3 ? `${+(v / 1e3).toFixed(1)}k` : `${Math.round(v)}`);
+function invCurveSvg(curve, sim, h, w) {
+  invCurveLast = { curve, sim };
+  return lineChart(curve, { label: `${sim.cap ? "Account value" : "Profit"} over time`, fmt: invMoneyShort, zero: !sim.cap, h, w });
+}
+function invFitCurve() {
+  const box = document.querySelector("#invBtRes .invcurve");
+  if (!box || !invCurveLast || !box.clientWidth) return;
+  const w = box.clientWidth < 600 ? Math.max(320, box.clientWidth) : 640; // a phone: drawn at its own size, so the text isn't shrunk
+  box.innerHTML = invCurveSvg(invCurveLast.curve, invCurveLast.sim, Math.max(200, Math.round((w * box.clientHeight) / box.clientWidth)), w);
+}
+addEventListener("resize", () => (clearTimeout(invFitCurve.h), (invFitCurve.h = setTimeout(invFitCurve, 120))));
 function invBtDash(es, pl, sim) {
   const n = es.length,
     pls = es.map(pl).sort((a, b) => a - b),
@@ -978,7 +992,7 @@ function invBtDash(es, pl, sim) {
       ? `<div class="panel ov-right">
     <span class="eyebrow">${sim.cap ? "Account" : "Positions"}</span><h2>${sim.cap ? "Account value" : "Profit"} over time</h2>
     <p class="hint" style="margin:0">${sim.cap ? `Cash plus every position at its weekly close.${exits ? "" : " No exit yet: nothing is sold, so the cash only goes down."}` : `Every position at its weekly close, against what it cost.${exits ? "" : " No exit yet: nothing is sold."}`}</p>
-    <div style="margin-top:auto">${lineChart(curve, { label: `${sim.cap ? "Account value" : "Profit"} over time`, fmt: invMoney, zero: !sim.cap, h: 340 })}</div>
+    <div class="invcurve" style="flex:1;min-height:240px;position:relative">${invCurveSvg(curve, sim, 340)}</div>
   </div>`
       : `<div class="panel ov-right">
     <span class="eyebrow">By entry year</span><h2>Median running result</h2>
@@ -987,7 +1001,7 @@ function invBtDash(es, pl, sim) {
   </div>`
   }</div>
   <div class="grid2 jcharts">
-    <div class="panel"><span class="eyebrow">Outcomes</span><h2>${exits ? "Result" : "Running result"} distribution</h2><div class="dist">${dist.map(d => `<div class="drow" data-tip="${d.l} · ${d.k} entr${d.k === 1 ? "y" : "ies"} (${Math.round((d.k / n) * 100)}%)"><span class="dl" style="white-space:nowrap;min-width:108px">${d.l}</span><span class="db"><i style="width:${(d.k / dmax) * 100}%;background:${d.c}"></i></span><span class="dn num">${d.k}</span></div>`).join("")}</div></div>
+    <div class="panel"><span class="eyebrow">Outcomes</span><h2>${exits ? "Result" : "Running result"} distribution</h2><div class="dist">${dist.map(d => `<div class="drow" style="grid-template-columns:92px minmax(0,1fr) 36px" data-tip="${d.l} · ${d.k} entr${d.k === 1 ? "y" : "ies"} (${Math.round((d.k / n) * 100)}%)"><span class="dl" style="white-space:nowrap">${d.l}</span><span class="db"><i style="width:${(d.k / dmax) * 100}%;background:${d.c}"></i></span><span class="dn num">${d.k}</span></div>`).join("")}</div></div>
     ${sim ? `<div class="panel"><span class="eyebrow">By entry year</span><h2>Average result</h2>${barChart(byYear, { label: "Average result by entry year", fmt: v => `${v > 0 ? "+" : ""}${v}%` })}</div>` : `<div class="panel"><span class="eyebrow">Activity</span><h2>Entries per year</h2>${barChart(perYear, { label: "Entries per year", fmt: v => v })}</div>`}
   </div>`;
 }
@@ -1025,6 +1039,20 @@ function invBtPop(list, i) {
     shN = f => Math.round((e.sh || 0) * f),
     exits = [...(e.parts || []).map(q => [q.f, q.px, q.t, name[q.k]]), ...(e.why === "stop" || e.why === "be" ? [[e.rem ?? 1, e.xp, e.xt, e.why === "be" ? "Break even" : "Stop loss"]] : [])],
     left = e.xt == null ? (e.rem ?? 1) : 0,
+    // still open: the levels it has yet to sell at (lowest first, after the ones sold), with the shares the plan sells
+    // there, rounded as PhaseA.portfolio rounds the sales
+    plan = (() => {
+      if (e.xt != null || !left) return [];
+      const tps = e.tps || [],
+        done = (e.parts || []).length;
+      let cum = tps.slice(0, done).reduce((m, g) => m + g.f, 0);
+      return tps.slice(done).map(g => {
+        const n = shN(cum + g.f) - shN(cum);
+        cum += g.f;
+        return [e.sh ? n / e.sh : g.f, g.px, null, name[g.k]];
+      });
+    })(),
+    exRow = ([f, px, t, how]) => `<div class="exrow" style="grid-template-columns:${e.sh ? "90px " : ""}110px 130px 150px minmax(0,1fr);grid-template-areas:'${e.sh ? "s " : ""}a b c d'">${e.sh ? `<label style="grid-area:s"><span>Shares ${t == null ? "to sell" : "sold"}</span><input type="text" readonly value="${shN(f)}"></label>` : ""}<label style="grid-area:a"><span>% of position</span><input type="text" readonly value="${+(f * 100).toFixed(1)}"></label><label style="grid-area:b"><span>Price</span><input type="text" readonly value="${f2(px)} (${rel(px)})"></label><label style="grid-area:c"><span>Date</span><input type="text" readonly value="${t == null ? "Not yet" : invDay(t)}"></label><div class="exhow"><span>Exit strategy</span><input type="text" readonly value="${how}"></div></div>`,
     el = document.createElement("div");
   el.className = "sheet";
   el.id = "invBtPop";
@@ -1041,10 +1069,12 @@ function invBtPop(list, i) {
         ${e.sh != null ? ro("Shares bought", e.skip ? `Not taken (${{ held: "already held", full: "max positions", cash: "no cash", small: "max per position under one share" }[e.skip]})` : `${e.sh} · ${invMoney(e.cost)}`) : ""}${e.sh ? ro("P&L", `${e.out > e.px ? "+" : ""}${invMoney(e.sh * (e.out - e.px))}`) : ""}
       </div></fieldset>
       ${
-        exits.length
+        exits.length || plan.length
           ? `<fieldset><legend>Exits</legend>
-        ${exits.map(([f, px, t, how]) => `<div class="exrow" style="grid-template-columns:${e.sh ? "90px " : ""}110px 130px 150px minmax(0,1fr);grid-template-areas:'${e.sh ? "s " : ""}a b c d'">${e.sh ? `<label style="grid-area:s"><span>Shares sold</span><input type="text" readonly value="${shN(f)}"></label>` : ""}<label style="grid-area:a"><span>% of position</span><input type="text" readonly value="${+(f * 100).toFixed(1)}"></label><label style="grid-area:b"><span>Price</span><input type="text" readonly value="${f2(px)} (${rel(px)})"></label><label style="grid-area:c"><span>Date</span><input type="text" readonly value="${invDay(t)}"></label><div class="exhow"><span>Exit strategy</span><input type="text" readonly value="${how}"></div></div>`).join("")}
-        ${left > 0 ? `<p class="hint" style="margin:8px 0 0">${e.sh ? `${shN(left)} shares (${+(left * 100).toFixed(1)}%)` : `${+(left * 100).toFixed(1)}%`} still open, at ${f2(e.now)} now (${rel(e.now)}).</p>` : ""}
+        ${exits.map(exRow).join("")}
+        ${left > 0 ? `<p class="hint" style="margin:8px 0 0">${e.sh ? `${shN(left)} shares (${+(left * 100).toFixed(1)}%)` : `${+(left * 100).toFixed(1)}%`} still open, at ${f2(e.now)} now (${rel(e.now)}).${plan.length ? " The plan for them:" : ""}</p>` : ""}
+        ${plan.map(exRow).join("")}
+        ${left > 0 && (e.sl != null || e.be != null) ? `<p class="hint" style="margin:8px 0 0">${e.be != null ? `The stop is at break even (${f2(e.px)}) since ${invDay(e.be)}` : `The stop at ${f2(e.sl)} (${rel(e.sl)})`} sells what is still open when it is hit.</p>` : ""}
       </fieldset>`
           : ""
       }
@@ -1117,6 +1147,7 @@ function invBtResPaint() {
   const SKIP = { held: "already held", full: "max positions", cash: "no cash", small: "max per position under one share" },
     dash = !es.length || R.loading ? "" : !sim ? invBtDash(es, pl) : sim.taken.length ? invBtDash(sim.taken, pl, sim) : `<div class="panel"><p class="hint">No position could be taken: the ${cap ? "capital or the " : ""}max per position doesn't buy one share.</p></div>`;
   // while it runs: only the count moves (the dashboard waits for the whole list)
+  if (dash) requestAnimationFrame(invFitCurve);
   el.innerHTML = `${dash}<div class="panel"><h2>Entries</h2><p class="hint">${R.loading ? `Testing… ${R.done} / ${R.total} tickers` : `${es.length} entries on ${new Set(es.map(e => e.tk)).size} of ${R.total} tickers`}</p>
     ${
       es.length && !R.loading
@@ -1228,17 +1259,14 @@ function invRender() {
         ? `<div class="invbench"><div class="invrail">${fold("invFoldT", "Setup", invBtSumT(0))}<div id="invBt"></div></details>`
         : scan
         ? ""
-        : `<div class="panel"><span class="eyebrow">Invest lab</span>
-    <form class="invbar" id="invForm"><input id="invT" value="${esc(invSel.t)}" aria-label="Ticker" autocomplete="off" spellcheck="false" /><button class="btn small" type="submit">Load</button></form>
-    ${status ? `<p class="hint" style="margin-top:10px">${status}</p>` : ""}</div>`
+        : `<div class="panel"><form class="invbar" id="invForm" style="margin:0"><input type="text" id="invT" value="${esc(invSel.t)}" aria-label="Ticker" autocomplete="off" spellcheck="false" /><button class="btn small" type="submit">Load</button>${d && (d.loading || d.err) ? `<span class="hint" style="margin:0">${status}</span>` : ""}</form></div>`
     }
-    ${bt ? fold("invFoldA", "Analysis", invBtSumA()) : "<fieldset><legend>Analysis</legend>"}<div class="fields">${invSetField()}<div class="f"><span>Phase</span><div class="segs" role="radiogroup" aria-label="Phase">
-      ${["A", "B"].map(k => `<label class="seg"><input type="radio" name="invphase" value="${k}" disabled/><span title="Not built yet" style="opacity:.5;cursor:default">Phase ${k}</span></label>`).join("")}</div></div></div>
+    ${fold("invFoldA", "Analysis", invBtSumA())}<div class="fields">${invSetField()}</div>
       ${msSec("12M")}
       <details class="subsec" open><summary><span>6 Monthly</span><span class="sumval">${invSel.ms["6M"] ? (invSel.ms["6M"] === 1 ? "MS bullish" : "MS bearish") : ""}</span></summary><div class="wgrp"><div class="fields">${msField("6M")}<div class="f"><span>Pattern</span><div class="segs">
         <label class="seg"><input type="checkbox" id="invSixBM" ${invSel.sixBM ? "checked" : ""}/><span>BM</span></label></div></div>
         ${invSel.sixBM ? `<div class="f wide"><span>Variants</span><div class="segs" role="group" aria-label="Variants (either one)">${["FS", "100"].map(k => `<label class="seg"><input type="checkbox" name="invSixLvl" value="${k}" ${invSel.sixLvl.includes(k) ? "checked" : ""}/><span>${k}</span></label>`).join("")}</div></div>` : ""}</div></div></details>
-      ${msSec("3M")}${msSec("M")}${msSec("W")}${bt ? "</details>" : "</fieldset>"}
+      ${msSec("3M")}${msSec("M")}${msSec("W")}</details>
     ${
       bt
         ? `${fold("invFoldE", "Trade", invBtSumE())}<div class="subsec" style="margin-top:0;padding-top:0;border-top:0"><h4>Entry</h4><div class="fields"><div class="f wide"><span>Limit at</span><div class="segs" role="group" aria-label="Entry (the first one filled)">${INV_BT_ON.map(([k, n, ti]) => `<label class="seg" title="${ti}"><input type="checkbox" name="invBtOn" value="${k}" ${invSel.bt.on.includes(k) ? "checked" : ""}/><span>${n}</span></label>`).join("")}</div></div></div></div>

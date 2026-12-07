@@ -20,9 +20,9 @@ function ticksFor(lo, hi, n = 4) {
   return t;
 }
 const rLab = v => (v > 0 ? "+" : "") + +v.toFixed(1) + (market === "stocks" ? "%" : "R");
-function lineChart(pts, { fmt = rLab, lo, hi, zero = true, label, h = 220 }) {
+function lineChart(pts, { fmt = rLab, lo, hi, zero = true, label, h = 220, w = 640 }) {
   /* pts: [{v,tip,x}] */
-  const W = 640,
+  const W = w,
     H = h,
     L = 52,
     R = 12,
@@ -338,7 +338,7 @@ document.addEventListener("pointermove", e => {
     g.querySelector(".hx").setAttribute("opacity", "0");
     g.querySelector(".hc").setAttribute("opacity", "0");
   });
-  if (!t || !(t.closest("#liveCharts") || t.closest("#results"))) {
+  if (!t || !(t.closest("#liveCharts") || t.closest("#results") || t.closest("#invBtRes"))) {
     tipEl.hidden = true;
     return;
   }

@@ -2,13 +2,13 @@
 // dev/scan.json (git-ignored), which the journal's Screener reads instead of the live scan when it runs on localhost,
 // and prints what changed since the last local run. Test a rule change here; deploy invscan and rescan once it's right.
 //   node scripts/screener_check.mjs                 S&P 500
-//   node scripts/screener_check.mjs SP500 NASDAQ EURONEXT
+//   node scripts/screener_check.mjs SP500 NQ500 NASDAQ EU100 EURONEXT
 //   node scripts/screener_check.mjs AAPL MSFT ASML.AS
 // Tickers given by name keep their market from the last run or the S&P 500 list; else market "TEST", which the local
 // Screener always shows.
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import { scanOne, nasdaq, euronext } from "../supabase/functions/invscan/scan.js";
+import { scanOne, nasdaq, nasdaq500, eu100, euronext } from "../supabase/functions/invscan/scan.js";
 
 const root = new URL("..", import.meta.url),
   PhaseA = createRequire(import.meta.url)("../js/phasea.js"),
@@ -17,7 +17,9 @@ const root = new URL("..", import.meta.url),
 
 const MARKETS = {
   SP500: async () => new Function(`${readFileSync(new URL("js/sp500.js", root), "utf8")}; return SP500;`)().map(([t, n]) => ({ t, n })),
+  NQ500: nasdaq500,
   NASDAQ: nasdaq,
+  EU100: eu100,
   EURONEXT: euronext,
 };
 const args = process.argv.slice(2),
@@ -44,6 +46,9 @@ const sp = new Map((await MARKETS.SP500()).map(({ t, n }) => [t, n]));
 for (const t of named)
   if (!todo.has(t)) todo.set(t, { ticker: t, name: rows.get(t)?.name || sp.get(t) || t, markets: rows.get(t)?.markets || (sp.has(t) ? ["SP500"] : ["TEST"]) });
 
+// a ticker's markets: the ones it's in now, plus its markets from the last run that weren't scanned this time
+const keep = (old, base) => [...new Set([...base.markets, ...(old?.markets || []).filter(m => MARKETS[m] && !mkts.includes(m))])];
+
 // what a row shows in the Screener, per swing mode: its valid levels, oldest first
 const sig = r => (r?.periods ? ["outer", "inner"].map(m => `${m} ${(r.periods[m] || []).map(p => p.lvl).sort().join("+") || "-"}`).join(", ") : r?.err ? `error` : "-");
 
@@ -64,7 +69,7 @@ const worker = async () => {
       errs++;
     }
     const old = rows.get(base.ticker),
-      next = { ...base, ...row, scanned_at: new Date().toISOString() };
+      next = { ...base, ...row, markets: keep(old, base), scanned_at: new Date().toISOString() };
     if (old && sig(old) !== sig(next)) changed.push(`${base.ticker}: ${sig(old)}  ->  ${sig(next)}`);
     rows.set(base.ticker, next);
     if (++done % 100 === 0) process.stdout.write(`  ${done}/${list.length}\n`);
