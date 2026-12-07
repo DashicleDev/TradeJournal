@@ -260,16 +260,24 @@ const PhaseA = (() => {
   const bocOf = (bars, k) => Math.max(k > 0 ? bars[k - 1].c : bars[k].o, bars[k].c);
 
   // the BOC of a timeframe's own structure over time (user, 2026-12-07, a take-profit level): while its MS is bullish,
-  // the body top of the candle that made the last confirmed HH. bocs(monthly, n months) -> [{ t (from that candle's
-  // close), p (null: MS not bullish) }]
+  // the body top of the candle that made the high: the highest high of the leg up, from the low before the last
+  // confirmed HH (the lowest low since the HH before it) up to this candle, so a higher one before it is confirmed
+  // counts (user, 2026-12-07, TSLA 3M 2022). bocs(monthly, n months) -> [{ t (from that candle's close), p (null: MS
+  // not bullish) }]
   function bocs(mo, n) {
     const bars = months(mo, n),
       r = PE.run(bars);
     let dir = 0;
     return bars.map((b, i) => {
       if (r.ms[i]) dir = r.ms[i];
-      const hh = dir === 1 ? r.hhs.filter(h => h.at <= i).pop() : null;
-      return { t: b.end, p: hh ? bocOf(bars, hh.t) : null };
+      const hs = dir === 1 ? r.hhs.filter(h => h.at <= i) : [],
+        hh = hs[hs.length - 1];
+      if (!hh) return { t: b.end, p: null };
+      let lo = hs.length > 1 ? hs[hs.length - 2].t : 0;
+      for (let j = lo + 1; j <= hh.t; j++) if (bars[j].l < bars[lo].l) lo = j;
+      let k = lo;
+      for (let j = lo + 1; j <= i; j++) if (bars[j].h > bars[k].h) k = j;
+      return { t: b.end, p: bocOf(bars, k) };
     });
   }
 
@@ -604,6 +612,9 @@ const PhaseA = (() => {
   // over (user, 2026-12-07): how far (a fraction) the position may go over maxPer to buy one share more than fits (also
   // the first one), as long as the cash covers it. A skip: "held", "full", "cash" (the cash doesn't buy a share) or
   // "small" (the position size doesn't buy one)
+  // Whole shares sold too (user, 2026-12-07): each level sells its share of the position rounded to whole shares (the
+  // rounding carried over, so they add up); a taken row's parts get n (shares) and f = n / sh, its rem the shares left
+  // over sh, and out (if the entry has one, with now) follows.
   function portfolio(entries, { capital = 0, maxPer = Infinity, maxOpen = 0, over = 0 } = {}) {
     let cash = capital;
     const open = [],
@@ -616,10 +627,21 @@ const PhaseA = (() => {
       if (over > 0 && (sh + 1) * e.px <= Math.min(maxPer * (1 + over), cash)) sh++;
       const skip = open.some(q => q.tk === e.tk) ? "held" : maxOpen && open.length >= maxOpen ? "full" : sh >= 1 ? "" : cash >= e.px ? "small" : "cash",
         row = { ...e, sh: skip ? 0 : sh, cost: skip ? 0 : sh * e.px, skip };
+      if (!skip && e.parts) {
+        let cum = 0,
+          done = 0;
+        row.parts = e.parts.map(q => {
+          const n = Math.round(sh * (cum += q.f)) - done;
+          done += n;
+          return { ...q, n, f: n / sh };
+        });
+        row.rem = (sh - done) / sh;
+        if (e.out != null) row.out = row.parts.reduce((m, q) => m + q.f * q.px, 0) + row.rem * (e.xt != null ? e.xp : e.now);
+      }
       if (!skip) {
         (cash -= row.cost), open.push(row);
-        for (const q of e.parts || []) due.push({ t: q.t, amt: sh * q.f * q.px });
-        if (e.xt != null) due.push({ t: e.xt, amt: sh * (e.rem ?? 1) * e.xp });
+        for (const q of row.parts || []) due.push({ t: q.t, amt: sh * q.f * q.px });
+        if (e.xt != null) due.push({ t: e.xt, amt: sh * (row.rem ?? 1) * e.xp });
       }
       rows.push(row);
     }

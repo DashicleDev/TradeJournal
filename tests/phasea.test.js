@@ -186,6 +186,10 @@ test("entries: take profit sells a share at each key level, a passed level's sha
   // the account gets each sale's money when it happens
   const pf = A.portfolio([{ tk: "A", t: 1, px: 40, parts: [{ t: 2, px: 50, f: 0.5 }], rem: 0.5 }, { tk: "B", t: 3, px: 100 }], { capital: 500, maxPer: 250 });
   assert.deepEqual([pf.rows.map(q => q.sh), pf.cash], [[6, 2], 500 - 240 + 150 - 200]);
+  // whole shares at each level: 7 shares, a third at each of 2 levels: 2 and 3 (2.33, 4.67 rounded), 2 left
+  const w = A.portfolio([{ tk: "A", t: 1, px: 10, parts: [{ t: 2, px: 12, f: 1 / 3 }, { t: 3, px: 14, f: 1 / 3 }], rem: 1 / 3, out: 0, now: 11 }], { capital: 70, maxPer: 70 }).rows[0];
+  assert.deepEqual([w.parts.map(q => q.n), Math.round(w.rem * w.sh)], [[2, 3], 2]);
+  assert.ok(Math.abs(w.sh * w.out - (2 * 12 + 3 * 14 + 2 * 11)) < 1e-9);
 });
 
 test("portfolio: entries taken in time order with one account, whole shares", () => {

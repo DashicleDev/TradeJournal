@@ -752,7 +752,7 @@ const INV_BT_TP = [
   ["MCS", "M CS", "The monthly counter structure, as it stands in the entry week (Legs back as set in Analysis)"],
   ["3MCS", "3M CS", "The 3M counter structure, as it stands in the entry week (Legs back as set in Analysis)"],
   ["BOC6", "6M BOC", "The body top of the 6M BM's top candle"],
-  ["BOC3", "3M BOC", "While the 3M MS is bullish: the body top of the 3M candle that made the last confirmed higher high"],
+  ["BOC3", "3M BOC", "While the 3M MS is bullish: the body top of the 3M candle that made the high of the leg up"],
   ["FC27", "6M −27 FC", "The −27 of the fib from the 6M BM's high (H1's wick) to its 100"],
 ];
 // the exits with a level and a % set: [{ k, f }]
@@ -1021,6 +1021,8 @@ function invBtPop(list, i) {
     oc = e.xt == null ? "open" : e.why === "be" && !e.parts ? "be" : pl > 0 ? "win" : pl < 0 ? "loss" : "be",
     ro = (l, v) => `<label class="f"><span>${l}</span><input type="text" readonly value="${esc(String(v))}"></label>`,
     // the exits, like the journal's rows: the share, the price, the date, at what
+    // (with a position size: the whole shares sold, as PhaseA.portfolio splits them)
+    shN = f => Math.round((e.sh || 0) * f),
     exits = [...(e.parts || []).map(q => [q.f, q.px, q.t, name[q.k]]), ...(e.why === "stop" || e.why === "be" ? [[e.rem ?? 1, e.xp, e.xt, e.why === "be" ? "Break even" : "Stop loss"]] : [])],
     left = e.xt == null ? (e.rem ?? 1) : 0,
     el = document.createElement("div");
@@ -1036,13 +1038,13 @@ function invBtPop(list, i) {
         <div id="invChartBox" style="touch-action:none;cursor:crosshair;user-select:none"></div></fieldset>
       <fieldset><legend>Trade</legend><div class="fields">
         ${ro("Entry week", invDay(e.t))}${ro("Entry on", kind)}${ro("Entry", f2(e.px))}${ro("Initial stop", e.sl == null ? "None" : `${f2(e.sl)} (${rel(e.sl)})`)}
-        ${e.sh != null ? ro("Shares", e.skip ? `Not taken (${{ held: "already held", full: "max positions", cash: "no cash", small: "max per position under one share" }[e.skip]})` : `${e.sh} · ${invMoney(e.cost)}`) : ""}${e.sh ? ro("P&L", `${e.out > e.px ? "+" : ""}${invMoney(e.sh * (e.out - e.px))}`) : ""}
+        ${e.sh != null ? ro("Shares bought", e.skip ? `Not taken (${{ held: "already held", full: "max positions", cash: "no cash", small: "max per position under one share" }[e.skip]})` : `${e.sh} · ${invMoney(e.cost)}`) : ""}${e.sh ? ro("P&L", `${e.out > e.px ? "+" : ""}${invMoney(e.sh * (e.out - e.px))}`) : ""}
       </div></fieldset>
       ${
         exits.length
           ? `<fieldset><legend>Exits</legend>
-        ${exits.map(([f, px, t, how]) => `<div class="exrow" style="grid-template-columns:110px 130px 150px minmax(0,1fr);grid-template-areas:'a b c d'"><label><span>% of position</span><input type="text" readonly value="${+(f * 100).toFixed(1)}"></label><label><span>Price</span><input type="text" readonly value="${f2(px)} (${rel(px)})"></label><label><span>Date</span><input type="text" readonly value="${invDay(t)}"></label><div class="exhow"><span>Exit strategy</span><input type="text" readonly value="${how}"></div></div>`).join("")}
-        ${left > 0 ? `<p class="hint" style="margin:8px 0 0">${+(left * 100).toFixed(1)}% still open, at ${f2(e.now)} now (${rel(e.now)}).</p>` : ""}
+        ${exits.map(([f, px, t, how]) => `<div class="exrow" style="grid-template-columns:${e.sh ? "90px " : ""}110px 130px 150px minmax(0,1fr);grid-template-areas:'${e.sh ? "s " : ""}a b c d'">${e.sh ? `<label style="grid-area:s"><span>Shares sold</span><input type="text" readonly value="${shN(f)}"></label>` : ""}<label style="grid-area:a"><span>% of position</span><input type="text" readonly value="${+(f * 100).toFixed(1)}"></label><label style="grid-area:b"><span>Price</span><input type="text" readonly value="${f2(px)} (${rel(px)})"></label><label style="grid-area:c"><span>Date</span><input type="text" readonly value="${invDay(t)}"></label><div class="exhow"><span>Exit strategy</span><input type="text" readonly value="${how}"></div></div>`).join("")}
+        ${left > 0 ? `<p class="hint" style="margin:8px 0 0">${e.sh ? `${shN(left)} shares (${+(left * 100).toFixed(1)}%)` : `${+(left * 100).toFixed(1)}%`} still open, at ${f2(e.now)} now (${rel(e.now)}).</p>` : ""}
       </fieldset>`
           : ""
       }
@@ -1132,7 +1134,7 @@ function invBtResPaint() {
             // (short: how many levels sold; which, and the shares, on hover)
             exL = [...(e.parts || []).map(q => [tpName[q.k], q.f]), ...(e.why === "stop" || e.why === "be" ? [[e.why === "be" ? "break even" : "stop", e.rem ?? 1]] : []), ...(e.xt == null && e.parts ? [["open", e.rem]] : [])],
             exits = [e.parts ? `${e.parts.length} TP` : "", e.why === "stop" ? "stop" : e.why === "be" ? "BE" : e.xt == null && e.parts ? "open" : ""].filter(Boolean).join(" · "),
-            exTip = exL.map(q => `${Math.round(q[1] * 100)}% ${q[0]}`).join(", "),
+            exTip = (e.sh ? [[`bought ${e.sh}`], ...exL.map(q => [`${Math.round(q[1] * e.sh)} ${q[0]}`])] : exL.map(q => [`${Math.round(q[1] * 100)}% ${q[0]}`])).join(", "),
             days = Math.round(((e.xt ?? Date.now()) - e.t) / 864e5);
           return `<tr class="clickrow" data-bt="${i}" tabindex="0" title="Open trade"${e.skip ? ` style="opacity:.45"` : ""}><td class="num c-date">${invDay(e.t)}</td><td class="c-pair" title="${esc(e.name || "")}">${esc(e.tk)}</td><td class="c-concept">${e.kind === e.lvl ? name[e.kind] : `${name[e.kind]} · ${e.lvl}`}</td>
             <td class="c-res"><span class="restag ${oc}">${{ win: "Win", loss: "Loss", be: "BE", open: "Open" }[oc]}<b class="num">${pct(x)}</b></span></td>
