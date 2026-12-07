@@ -63,7 +63,7 @@ const PhaseA = (() => {
   // trades lower than its low before the tap (a new action). No structure above in those legs: room.
   // counter(bars, legs) -> per closed candle { cs: { p, t (its candle's time), tapped } | null, room: true | false }
   // live: the running candle, if any: its wick taps (no close needed), the CS still comes from the closed ones; its
-  // result is out.live
+  // result is out.live (out.liveTap: the week that tapped it); out.taps: the same for every closed candle while it ran
   // subs: the weekly candles inside each candle (subs[i], subs.live), so a tap and a new low in one candle go in their
   // real order; without them the candle itself
   function counter(bars, legs, live, subs) {
@@ -76,25 +76,48 @@ const PhaseA = (() => {
     const pv = [],
       out = [];
     let run = 0,
-      ref = Infinity, // the current move's lowest point: the lowest close since the last swing high
-      refK = -1; // its candle
+      ref = Infinity, // the current move's lowest point: the lowest close since the last higher swing high
+      refK = -1, // its candle
+      hi = -Infinity; // the last swing high's close
     // traced back from that low: only the structures before it (a bounce after it is the current move, not a leg back)
-    const pick = () =>
+    const pick = (lo = ref, loK = refK) =>
       pv
-        .filter(q => q.k < refK && q.away)
+        .filter(q => q.k < loK && q.away)
         .slice(-legs)
-        .filter(q => q.p > ref)
+        .filter(q => q.p > lo)
         .reduce((m, q) => (!m || q.p < m.p ? q : m), null);
+    // a candle while it runs, the candles before it closed: the CS from those, tapped by its wick (its weeks in ws, in
+    // order). tapT: the week that tapped it (null: not tapped, or tapped before). down: its own close counts too (the
+    // running candle now; a closed one's close is not known while it runs)
+    const view = (live, ws, n, down) => {
+      const last = bars[n - 1].c,
+        cs = down && run === 1 && last > hi && live.c < last ? pick(live.c, n) : pick(),
+        q = cs && { ...cs };
+      let tapT = null;
+      if (q?.away)
+        for (const s of ws?.length ? ws : [live]) {
+          const was = q.tapped;
+          step(q, s);
+          if (q.tapped && !was) tapT = s.t;
+        }
+      return { cs: cs && { p: cs.p, t: cs.t, tapped: !!q.tapped }, room: !cs || !q.tapped, tapT: q?.tapped ? tapT : null };
+    };
+    out.taps = []; // per candle: the week its wick tapped the CS while it ran (room is gone from then, not from its close)
     bars.forEach((b, i) => {
+      out.taps.push(i ? view(b, subs?.[i], i, false).tapT : null);
       const p = bars[i - 1],
         dd = p ? Math.sign(b.c - p.c) : 0;
       if (dd) {
         if (run && dd !== run) {
           pv.push({ p: p.c, t: p.t, k: i - 1, bot: Math.min(p.o, p.c), away: false, tapped: false });
-          // a swing high starts a new move down: its low is traced from here (user, 2026-12-07: a pullback from the
-          // top has that top as its CS, not the structures before the older swing low)
-          if (run === 1) (ref = Infinity), (refK = -1);
-          else (ref = p.c), (refK = i - 1);
+          // a higher swing high (the bullish scenario) starts a new move down: its low is traced from here (user,
+          // 2026-12-07: a pullback from the top has that top as its CS, not the structures before the older swing
+          // low). A lower high is a bounce inside the move: its low and its CS stay (user, 2026-12-07: a dip after
+          // tapping the CS must not hand the CS to the next structure up)
+          if (run === 1) {
+            if (p.c > hi) (ref = Infinity), (refK = -1);
+            hi = p.c;
+          }
         }
         run = dd;
       }
@@ -109,12 +132,14 @@ const PhaseA = (() => {
       const cs = pick();
       out.push({ cs: cs && { p: cs.p, t: cs.t, tapped: cs.tapped }, room: !cs || !cs.tapped });
     });
+    // the running candle pulling back (under the last close after a rise to a higher high: that close is the top): its
+    // close is the low the CS is traced from, so a structure under it is not in the way up (user, 2026-12-07: the CS
+    // can't be under the pullback's lowest close). A running candle under the move's low traces nothing new: the
+    // structures it would leave are only known at its close (user, 2026-12-07, SLM: an open 3M candle under the low
+    // made a 2022 structure the CS)
     if (live && bars.length) {
-      const cs = pick(),
-        q = cs && { ...cs };
-      if (q?.away) for (const s of subs?.live?.length ? subs.live : [live]) step(q, s);
-      const tapped = !!q?.tapped;
-      out.live = { cs: cs && { p: cs.p, t: cs.t, tapped }, room: !cs || !tapped };
+      const { tapT, ...v } = view(live, subs?.live, bars.length, true);
+      (out.live = v), (out.liveTap = tapT);
     }
     return out;
   }
@@ -140,13 +165,19 @@ const PhaseA = (() => {
         if (cur) cur.to = t;
         spans.push({ dir, from: t, to: Infinity });
       };
-      bars.forEach((b, i) => put(cs[i].room ? 1 : -1, b.end));
-      // the running candle (a tap in it counts now): from its start
-      if (cs.live) put(cs.live.room ? 1 : -1, bars.live.t);
-      // the CS over time: from each candle's end (the running one: its start), the end of the CS's candle (null: none)
+      // a tap inside a candle counts from its week on (user, 2026-12-07: TMUS, the monthly CS tapped in November was
+      // only known at the month's close), the rest at the candle's close
+      bars.forEach((b, i) => {
+        if (cs.taps[i] != null) put(-1, cs.taps[i]);
+        put(cs[i].room ? 1 : -1, b.end);
+      });
+      // the running candle (a tap in it counts now): from its week, else from the candle's start
+      if (cs.live) put(cs.live.room ? 1 : -1, !cs.live.room && cs.liveTap != null ? cs.liveTap : bars.live.t);
+      // the CS over time: from each candle's end (the running one: its start), the end of the CS's candle and its price
+      // (null: none)
       const endT = new Map(bars.map(b => [b.t, b.end])),
-        csAt = bars.map((b, i) => ({ t: b.end, end: cs[i].cs ? endT.get(cs[i].cs.t) : null }));
-      if (cs.live) csAt.push({ t: bars.live.t, end: cs.live.cs ? endT.get(cs.live.cs.t) : null });
+        csAt = bars.map((b, i) => ({ t: b.end, end: cs[i].cs ? endT.get(cs[i].cs.t) : null, p: cs[i].cs?.p ?? null }));
+      if (cs.live) csAt.push({ t: bars.live.t, end: cs.live.cs ? endT.get(cs.live.cs.t) : null, p: cs.live.cs?.p ?? null });
       out[tf] = { spans, csAt, now: cs.live || cs[cs.length - 1] || null };
     }
     return out;
@@ -155,15 +186,20 @@ const PhaseA = (() => {
   // (from the week it appears until it ends), an IHS while it is live (from the first break until it completes or is
   // invalidated). It has to form at the zone (user, 2026-12-07): its low (BM: L1, IHS: the head) in the period, which
   // narrow checks through `low`. weekly(weekly, kinds ["BM", "IHS"]) -> [{ dir: 1, from, to (Infinity = now), low (its
-  // low week's start) }], by from
-  function weekly(wk, kinds) {
+  // low week's start), kind, lvls: where a limit sits, from when [{ t, p }]: a BM's FS, an IHS's S1 (the body edge of each
+  // shoulder zone, from the week it is there), max (user, 2026-12-07: a weekly pattern can be too big; the indicator's
+  // Max pattern size and Max reversal size): a BM of more weeks than this (H1 to the week it appears) is ignored, and an
+  // IHS shoulder older than this (default 104 weeks) is dropped; ro: the IHS options (PatternsEngine: kinks, kinkPace,
+  // pullbacks); to draw it: a BM's pts [[week, price]: start, H1, L1, top], an IHS's head
+  // [week, price] and zones [{ t (the shoulder candle), zb, zw }] }], by from
+  function weekly(wk, kinds, max = 0, ro = {}) {
     const bars = weeks(wk),
       at = k => (k == null ? Infinity : bars[k].end),
       out = [];
     for (const inner of [false, true]) {
-      const r = PE.run(bars, { inner });
-      if (kinds.includes("BM")) for (const p of [...r.live, ...r.ended]) if (p.dir === 1) out.push({ dir: 1, from: at(p.at), to: at(p.end), low: bars[p.l1].t, k: p.at });
-      if (kinds.includes("IHS")) for (const x of [...r.revs, ...r.revDone]) if (x.k === -1) out.push({ dir: 1, from: at(x.at), to: at(x.end), low: bars[x.headT].t, k: x.at });
+      const r = PE.run(bars, { inner, maxBars: max, maxRev: max || 104, ...ro });
+      if (kinds.includes("BM")) for (const p of [...r.live, ...r.ended]) if (p.dir === 1) out.push({ dir: 1, kind: "BM", from: at(p.at), to: at(p.end), low: bars[p.l1].t, k: p.at, lvls: [{ t: at(p.at), p: p.fs }], pts: [[p.st, p.sw], [p.h1, p.h1w], [p.l1, p.p100], [p.topT, p.top]].map(([k, v]) => [bars[k].t, v]) });
+      if (kinds.includes("IHS")) for (const x of [...r.revs, ...r.revDone]) if (x.k === -1) out.push({ dir: 1, kind: "IHS", from: at(x.at), to: at(x.end), low: bars[x.headT].t, k: x.at, lvls: x.zones.map(z => ({ t: at(z.at), p: z.zb })), head: [bars[x.headT].t, x.head], zones: x.zones.map(z => ({ t: bars[z.s1T].t, zb: z.zb, zw: z.zw })) });
     }
     // first after the low (user, 2026-12-07): no other pattern (of these kinds) appeared between the lowest point and
     // this one. blk: the latest week, up to the pattern before this one, with a low at or under every low since: a period
@@ -183,14 +219,14 @@ const PhaseA = (() => {
     }
     return out.filter(s => s.from < s.to).map(({ k, ...s }) => s);
   }
-  // with room on (user, 2026-12-07): a weekly pattern counts only when its low formed after the CS, the CS as it stood
-  // when the pattern appeared. ws: weekly()'s spans; rooms: room()[tf] of the timeframes on -> the spans that pass
-  const csEnd = (r, t) => {
-    let e = null;
-    for (const c of r.csAt) if (c.t <= t) e = c.end;
-    return e;
-  };
-  const afterCS = (ws, rooms) => ws.filter(s => rooms.every(r => !(s.low < csEnd(r, s.from))));
+  // with room on: a weekly pattern dies once room is lost after its low (user, 2026-12-07, DLHC: the flow is 6M BM FS / 100, room 3M, room M,
+  // then a weekly pattern, invalid once the room gets filled; only after price trades lower does room come back, and
+  // then a new weekly pattern has to form there). So when room comes back, the old pattern stays dead.
+  const roomLost = (r, t) => r.spans.find(q => q.dir === -1 && q.from > t)?.from ?? Infinity;
+  const afterCS = (ws, rooms) =>
+    ws
+      .map(s => ({ ...s, to: Math.min(s.to ?? Infinity, ...rooms.map(r => roomLost(r, s.low))) }))
+      .filter(s => s.from < s.to); // (no check that its low came after the CS: user, 2026-12-07, and it changed no trade)
   // the MS per timeframe now: { "12M": 1 | -1 | 0, ... }
   const msNow = m => Object.fromEntries(Object.entries(m).map(([tf, s]) => [tf, s.length && s[s.length - 1].to === Infinity ? s[s.length - 1].dir : 0]));
   // narrow periods down to the times the MS matches sel ({ "12M": 1 (bullish) | -1 (bearish) | 0 (any), ... }); a
@@ -222,6 +258,20 @@ const PhaseA = (() => {
   // BOC (user, 2026-12-06): the body top of the BM's top candle, its open taken as the close of the candle before it
   // (before a potential gap), as the No gaps chart draws it
   const bocOf = (bars, k) => Math.max(k > 0 ? bars[k - 1].c : bars[k].o, bars[k].c);
+
+  // the BOC of a timeframe's own structure over time (user, 2026-12-07, a take-profit level): while its MS is bullish,
+  // the body top of the candle that made the last confirmed HH. bocs(monthly, n months) -> [{ t (from that candle's
+  // close), p (null: MS not bullish) }]
+  function bocs(mo, n) {
+    const bars = months(mo, n),
+      r = PE.run(bars);
+    let dir = 0;
+    return bars.map((b, i) => {
+      if (r.ms[i]) dir = r.ms[i];
+      const hh = dir === 1 ? r.hhs.filter(h => h.at <= i).pop() : null;
+      return { t: b.end, p: hh ? bocOf(bars, hh.t) : null };
+    });
+  }
 
   function signals(wk) {
     const sig = [];
@@ -276,8 +326,9 @@ const PhaseA = (() => {
   }
 
   // Periods marked out by the 6M filters (user, 2026-12-06); every filter narrows the period down.
-  //   BM: each 6M BM (closed 6M candles) from leg 1 to leg 5: its start until it ends (its BOS, the next HH replacing
-  //   it, or the next BM forming from its top; the end of that 6M candle), open while it is live.
+  //   BM: each 6M BM (closed 6M candles) from the close of the 6M candle that makes it (leg 3 closing above H1) until
+  //   it ends (its BOS, the next HH replacing it, or the next BM forming from its top; the end of that 6M candle), open
+  //   while it is live.
   //   + a variant (FS, 100), each on its own: within the BM, from the first weekly touch of that level after the BM is
   //   seen, until a 6M close under the level or a weekly touch of the BOC (body top of the BM's top 6M candle; after the
   //   touch only, the top is still forming before it), or the BM's end.
@@ -309,11 +360,13 @@ const PhaseA = (() => {
         retest = kUnder < 0 ? Infinity : endOf(kUnder),
         bm = { pts, fs: p.fs, p100: p.p100, seenT: seen, boc, bocT: retest, endT: bmEnd, bos: endWhy === "BOS" },
         start = six[p.st].t;
-      if (!lvls.length) out.push({ key: `BM@${start}`, lvl: "BM", price: null, from: start, to: bmEnd, why: endWhy ? `6M BM ended (${endWhy})` : "", boc, seenK: p.at, six, bm });
+      // from the close that makes it (user, 2026-12-07: not from leg 1, so no entries in leg 2 before it is there)
+      if (!lvls.length && seen < bmEnd) out.push({ key: `BM@${start}`, lvl: "BM", price: null, from: seen, to: bmEnd, why: endWhy ? `6M BM ended (${endWhy})` : "", boc, seenK: p.at, six, bm });
       // the 6M candles with the running one, for a top made in it
       const S = six.live ? [...six, six.live] : six,
         l1T = six[p.l1].t;
-      for (const lvl of lvls) {
+      // FS periods are worked out with the 100 too: a 100 period that an FS one turned into carries on its start (below)
+      for (const lvl of lvls.includes("100") && !lvls.includes("FS") ? ["FS", ...lvls] : lvls) {
         const price = lvl === "FS" ? p.fs : p.p100;
         // one period per pullback to the level: from a weekly touch, with the top as it stood then (below); a weekly close above that top ends it (user, 2026-12-07: the pullback is over, leg 3 goes
         // on), and the next touch starts another
@@ -372,9 +425,208 @@ const PhaseA = (() => {
         }
       }
     }
-    return out.sort((a, b) => b.from - a.from);
+    // the 100 tap doesn't restart the pullback (user, 2026-12-07, NAMS: a weekly IHS formed in the FS period stays valid
+    // when price taps the 100): a 100 period that an FS period of the same BM turned into ("100 touch") keeps that FS
+    // period's start, so a weekly pattern formed since then still counts for it
+    for (const q of out)
+      if (q.lvl === "100") {
+        const f = out.find(x => x.lvl === "FS" && x.seenK === q.seenK && x.why === "100 touch" && x.to === q.from);
+        if (f) q.start = f.start ?? f.from;
+      }
+    return out.filter(q => q.lvl !== "FS" || lvls.includes("FS")).sort((a, b) => b.from - a.from); // the FS ones worked out for a 100 only go
   }
 
-  return { run, sixMonths, months, periods, ms, msNow, narrow, counter, room, weekly, afterCS };
+  // Backtest entries (user, 2026-12-07), apart from the filters: the periods the filters leave say when a setup is
+  // valid, the entry what triggers the buy inside that time. All limits, the ones in `on` (the first one filled counts):
+  //   "FS" / "100": the period's own 6M level, on a touch
+  //   "IHS": the S1 of a weekly IHS (the nearest shoulder zone's body edge), "BM": the FS of a weekly BM; while the
+  //   pattern is live, its low inside the period. spans: weekly()'s
+  // Stop loss: stop "pat" (the low of the weekly pattern entered on: the IHS head / the BM's L1 wick; a 6M level entry
+  // has none and runs without a stop) | "low" (the period's lowest low in the weeks before the entry; none in the
+  // period's first week) | "100" / "start" (the 6M BM's 100 / the low its leg 1 started from) | "pct" (pct % under the
+  // entry) | "" (none). buf: % under a level stop (not under "pct"), so a wick just through it doesn't count. trig: "touch" (out at the stop
+  // straight away) | "close" (a weekly close under it, out at that close) | "m" / "3m" / "6m" (a close of that
+  // candle under it, out at that close; six: those candles, months()'s).
+  // One trade at a time per period. After a stop-out the period can be entered again if price goes lower (user,
+  // 2026-12-07): on a weekly pattern seen after the stop, its low under that stop.
+  // Take profit (user, 2026-12-07): a share of the position sold at each key level, the levels as they stand in the
+  // entry week. tp: [{ k, f (the share, 0-1) }], k: "BOC6" (the period's 6M BOC) | "FC27" (the -27 of the fib from the
+  // BM's high, H1's wick, to its 100) | any key of lv (levels from
+  // outside as steps in time [{ t, p }]: the M / 3M CS (room()'s csAt), the 3M BOC (bocs())). A level at or under the
+  // entry price is passed: its share goes to the next level up. A level that isn't there (p null) sells nothing.
+  // Sold on a weekly wick to the level (a week opening above it: at its open), from the week after the entry, in the
+  // weeks before the stop takes the rest out.
+  // be (user, 2026-12-07: "i normally now go break even at M CS"): a key level (as tp's k); once a week's high reaches
+  // it (as it stood in the entry week, above the entry), the stop is at the entry price, always on a touch (from the
+  // week after: the order inside a week is not known).
+  // On the entry: beAt { k, px } (the level), be (the week it was reached); stopped out after it: why "be".
+  // minRatio (user, 2026-12-07): a fill is only taken when its potential gain (to the levels, weighted by their share)
+  // is at least this many times its potential loss (to the stop); without a stop or a level above it there is no
+  // ratio, so no trade. The limit stays: a later week can still fill it.
+  // minUp (user, 2026-12-07): the same, on the potential gain alone: at least this many % above the entry (no level
+  // above it: no trade).
+  // entries(weekly, periods, { on, spans, stop, pct, buf, trig, six, tp, lv }) -> [{ key, lvl, kind, t (the week), px,
+  // sl (null: no stop), xt, xp, why: "stop" (stopped out) | "tp" (all sold at the levels; xt, xp: the last sale),
+  // parts: [{ k, t, px, f }] (the sales, if any), rem (the share left after them), tps: [{ k, px, f }] (the levels) }], oldest first. A week opening under
+  // the limit fills at its open; a stop gapped through fills at the open too.
+  function entries(wk, ps, { on = [], spans = [], stop = "", pct = 0, buf = 0, trig = "touch", six = [], tp = [], lv = {}, minRatio = 0, minUp = 0, be = "" } = {}) {
+    const out = [],
+      idx = new Map(wk.map((w, i) => [w.t, i])),
+      lowP = s => wk[idx.get(s.low)]?.l,
+      stepAt = (s, t) => {
+        let v = null;
+        for (const c of s || []) {
+          if (c.t > t) break;
+          v = c.p;
+        }
+        return v;
+      };
+    // a key level's price for an entry in week j (null: not there)
+    const lvlPx = (k, p, hit, j) => {
+      if (k === "BOC6") return p.boc ?? null;
+      if (k !== "FC27") return stepAt(lv[k], hit.t);
+      // the fib from the BM's high (H1's wick) to its 100 (user, 2026-12-07)
+      const h1 = p.bm?.pts?.[1]?.[1];
+      return p.bm?.p100 != null && h1 > p.bm.p100 ? h1 + 0.27 * (h1 - p.bm.p100) : null;
+    };
+    // the take-profit levels of an entry in week j, lowest first, the passed ones' shares moved up
+    const targets = (p, hit, j) => {
+      let carry = 0;
+      const tg = [];
+      for (const g of tp
+        .filter(g => g.f > 0)
+        .map(g => ({ k: g.k, f: g.f, px: lvlPx(g.k, p, hit, j) }))
+        .filter(g => g.px != null)
+        .sort((a, b) => a.px - b.px)) {
+        if (g.px <= hit.px) carry += g.f;
+        else tg.push({ ...g, f: g.f + carry }), (carry = 0);
+      }
+      return tg;
+    };
+    for (const p of [...ps].sort((a, b) => a.from - b.from)) {
+      const start = p.start ?? p.from,
+        // the limits live in this period: { kind, from, to, at: the level at a time, s: its weekly pattern }
+        lims = [];
+      if (on.includes(p.lvl) && p.price != null) lims.push({ kind: p.lvl, from: p.from, to: p.to, at: () => p.price });
+      for (const s of spans)
+        if (on.includes(s.kind) && !(s.low < start) && s.from < p.to && s.to > p.from)
+          lims.push({ kind: s.kind, from: Math.max(s.from, p.from), to: Math.min(s.to, p.to), at: t => s.lvls.reduce((m, l) => (l.t <= t ? Math.max(m, l.p) : m), -Infinity), s });
+      let under = null; // after a stop-out: { t, p } only a pattern seen after t with its low under p
+      for (let j = wk.findIndex(w => w.t >= p.from); j >= 0 && j < wk.length && wk[j].t < p.to; j++) {
+        const w = wk[j];
+        let hit = null,
+          hs = null;
+        for (const L of lims) {
+          if (under && !(L.s && L.s.from > under.t && lowP(L.s) < under.p)) continue;
+          const lim = L.at(w.t);
+          if (w.t >= L.from && w.t < L.to && w.l <= lim && (!hit || Math.min(w.o, lim) > hit.px)) (hit = { key: p.key, lvl: p.lvl, kind: L.kind, t: w.t, px: Math.min(w.o, lim), sl: null }), (hs = L.s);
+        }
+        if (!hit) continue;
+        if (hs) hit.pat = hs; // the weekly pattern entered on
+        let lvl = null;
+        if (stop === "pat") lvl = hs ? (lowP(hs) ?? null) : null;
+        else if (stop === "100") lvl = p.bm?.p100 ?? null;
+        else if (stop === "start") lvl = p.bm?.pts?.[0]?.[1] ?? null;
+        else if (stop === "low") for (let k = j - 1; k >= 0 && wk[k].t >= start; k--) lvl = Math.min(lvl ?? Infinity, wk[k].l);
+        hit.sl = stop === "pct" ? (pct > 0 ? hit.px * (1 - pct / 100) : null) : lvl == null ? null : lvl * (1 - buf / 100);
+        if (hit.sl != null && !(hit.sl < hit.px)) continue; // opened under its own stop: no trade
+        const tg = targets(p, hit, j);
+        if (minUp > 0) {
+          const tf = tg.reduce((m, g) => m + g.f, 0);
+          if (!tf || (tg.reduce((m, g) => m + g.f * g.px, 0) / tf / hit.px - 1) * 100 < minUp) continue;
+        }
+        if (minRatio > 0) {
+          const tf = tg.reduce((m, g) => m + g.f, 0);
+          if (hit.sl == null || !tf || (tg.reduce((m, g) => m + g.f * g.px, 0) / tf - hit.px) / (hit.px - hit.sl) < minRatio) continue;
+        }
+        out.push(hit);
+        if (tg.length) hit.tps = tg.map(g => ({ ...g })); // the levels it aims for, for whoever draws it
+        const bePx = be ? lvlPx(be, p, hit, j) : null,
+          parts = [],
+          candle = trig !== "touch" && trig !== "close";
+        if (bePx > hit.px) hit.beAt = { k: be, px: bePx };
+        // week by week from the entry: the stop first (a touch, a weekly close: the order inside a week is not known,
+        // so the worse one), then the levels reached (not in the entry week: its high may be from before the fill),
+        // then a candle's close under the stop (its last week: the close comes after everything in it)
+        let x = null,
+          sl = hit.sl,
+          rem = 1;
+        for (let k = j; k < wk.length && rem > 1e-9 && (sl != null || tg.length || hit.beAt); k++) {
+          const b = wk[k];
+          // at break even: always on a touch (user, 2026-12-07), whatever the stop's own timing
+          if (hit.be != null) {
+            if (b.l <= hit.px) {
+              x = { xt: b.t, xp: Math.min(b.o, hit.px) };
+              break;
+            }
+          } else if (sl != null && !candle && (trig === "touch" ? b.l <= sl : b.c < sl)) {
+            x = { xt: b.t, xp: trig === "touch" ? Math.min(k === j ? hit.px : b.o, sl) : b.c };
+            break;
+          }
+          if (k > j) {
+            while (tg.length && rem > 1e-9 && b.h >= tg[0].px) {
+              const g = tg.shift(),
+                f = Math.min(g.f, rem);
+              parts.push({ k: g.k, t: b.t, px: Math.max(b.o, g.px), f });
+              rem -= f;
+            }
+            // break even: the level reached, the stop is at the entry from here on
+            if (hit.beAt && hit.be == null && b.h >= hit.beAt.px) (hit.be = b.t), (sl = null);
+          }
+          if (sl != null && candle && rem > 1e-9) {
+            const c = six.find(q => q.end > b.t && q.end <= (wk[k + 1]?.t ?? Infinity));
+            if (c && c.c < sl) {
+              x = { xt: c.end, xp: c.c };
+              break;
+            }
+          }
+        }
+        if (parts.length) (hit.parts = parts), (hit.rem = rem > 1e-9 ? rem : 0);
+        if (hit.rem === 0) {
+          Object.assign(hit, { xt: parts[parts.length - 1].t, xp: parts[parts.length - 1].px, why: "tp" });
+          break;
+        }
+        if (!x) break;
+        Object.assign(hit, x, { why: hit.be ? "be" : "stop" });
+        under = { t: x.xt, p: hit.sl };
+        while (j + 1 < wk.length && wk[j + 1].t <= x.xt) j++;
+      }
+    }
+    return out;
+  }
+
+  // Capital (user, 2026-12-07): the entries of all tickers taken in time order with one account, as whole shares.
+  // portfolio(entries [{ tk, t, px, xt?, xp? }], { capital, maxPer (amount per position), maxOpen (positions at once,
+  // 0 = no limit) }) -> { rows: [{ ...entry, sh, cost, skip }], cash }
+  //   skip: "" (taken) | "held" (the ticker is already in the account) | "full" (maxOpen reached) | "cash" (not enough
+  //   for one share). An entry with an exit (xt, xp) gives its money back from then on (a take-profit sale, parts, its
+  //   share of it), and frees its place; without one it stays open, and cash is what is left after the last entry. Entries of the same week go by ticker.
+  // over (user, 2026-12-07): how far (a fraction) the position may go over maxPer to buy one share more than fits (also
+  // the first one), as long as the cash covers it. A skip: "held", "full", "cash" (the cash doesn't buy a share) or
+  // "small" (the position size doesn't buy one)
+  function portfolio(entries, { capital = 0, maxPer = Infinity, maxOpen = 0, over = 0 } = {}) {
+    let cash = capital;
+    const open = [],
+      due = [], // money coming back: the take-profit sales and the exit { t, amt }
+      rows = [];
+    for (const e of [...entries].sort((a, b) => a.t - b.t || (a.tk < b.tk ? -1 : 1))) {
+      for (let k = due.length - 1; k >= 0; k--) if (due[k].t <= e.t) (cash += due[k].amt), due.splice(k, 1);
+      for (let k = open.length - 1; k >= 0; k--) if (open[k].xt != null && open[k].xt <= e.t) open.splice(k, 1);
+      let sh = Math.floor(Math.min(maxPer, cash) / e.px);
+      if (over > 0 && (sh + 1) * e.px <= Math.min(maxPer * (1 + over), cash)) sh++;
+      const skip = open.some(q => q.tk === e.tk) ? "held" : maxOpen && open.length >= maxOpen ? "full" : sh >= 1 ? "" : cash >= e.px ? "small" : "cash",
+        row = { ...e, sh: skip ? 0 : sh, cost: skip ? 0 : sh * e.px, skip };
+      if (!skip) {
+        (cash -= row.cost), open.push(row);
+        for (const q of e.parts || []) due.push({ t: q.t, amt: sh * q.f * q.px });
+        if (e.xt != null) due.push({ t: e.xt, amt: sh * (e.rem ?? 1) * e.xp });
+      }
+      rows.push(row);
+    }
+    for (const q of due) cash += q.amt; // sold after the last entry
+    return { rows, cash };
+  }
+
+  return { run, sixMonths, months, periods, ms, msNow, narrow, counter, room, weekly, afterCS, bocs, entries, portfolio };
 })();
 if (typeof module !== "undefined") module.exports = PhaseA;

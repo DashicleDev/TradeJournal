@@ -74,56 +74,92 @@ test("a young chart: the low before the first HH starts leg 1, so the first pull
   assert.deepEqual([bm.st, bm.sw, bm.h1, bm.h1w, bm.l1], [0, 27.55, 4, 199.675, 7]);
 });
 
-// reversals: a line-chart BM (H1 12, L1 11, H2 14) that closes at its 100 becomes an HS
-// flat bodies (open = close), so no candle is an IC
-const lineBars = cs => cs.map((c, i) => ({ t: i * 6048e5, o: c, h: c + 0.2, l: c - 0.2, c }));
-const hsOf = r => [...r.revs, ...r.revDone].filter(x => x.k === 1);
+// reversals (user, 2026-12-07): the IHS rule's made-up cases (dev/patterns-spec.html), candles from closes with no gaps
+// (each opens at the previous close; [c, { l, h }] overrides a wick)
+const mk = items => {
+  const out = [];
+  let prev = null;
+  for (const it of items) {
+    const [c, ov = {}] = Array.isArray(it) ? it : [it];
+    const o = prev ?? c + 1;
+    out.push({ t: out.length * 6048e5, o, c, h: ov.h ?? Math.max(o, c) + 0.4, l: ov.l ?? Math.min(o, c) - 0.4 });
+    prev = c;
+  }
+  return out;
+};
+const LEAD = [119, 116, 113, 110];
+const ihsOf = (bars, o) => {
+  const r = P.run(bars, o);
+  return [...r.revs, ...r.revDone].filter(x => x.k === -1).sort((a, b) => a.at - b.at);
+};
+const verdict = x => (!x ? "none" : x.pull ? "pullback" : x.end == null ? "live" : x.done ? "done" : x.expired ? "expired" : x.replaced ? "replaced" : "invalid");
+const zk = x => x.zones.map(z => (z.kink ? "k" : z.ic ? "ic" : "s") + z.s1T).join(",");
 
-test("HS: a close at the BM's 100 starts it, the shoulder touches S1, a close below the low completes it", () => {
-  const r = P.run(lineBars([11, 10, 12, 11, 13, 14, 12.5, 10.9, 10.5, 11.9, 11, 10.4]), { inner: true });
-  const [h] = hsOf(r);
-  assert.ok(h, "no HS");
-  assert.deepEqual([h.at, h.head, h.zones.length, h.zones[0].zb, +h.zones[0].zw.toFixed(6), h.low, h.rs, h.end, h.done], [7, 14, 1, 12, 12.2, 10.5, 9, 11, true]);
+test("IHS: the rule's cases", () => {
+  const cases = [
+    ["swing-low shoulder", [...LEAD, 107, 109, 110.5, 106, 103, 100, 103, 106, 111, 109, [107, { l: 106.5 }], 110, 113], "done", "s4"],
+    ["IC shoulder: the zone is the IC's body", [...LEAD, 107, 109, 106, 103, 100, 102, 105, 110, 108, [106, { l: 105.6 }], 109, 112], "done", "ic4"],
+    ["close swing", [...LEAD, 107, [109, { l: 106.2 }], 106, 103, 100, 102, 105, 110, 108, [106, { l: 105.6 }], 109, 112], "done", "ic4"],
+    ["kink, 1 week", [...LEAD, 107, 106.8, 103.8, 100.5, 97, 100, 103.5, 107.4, 105.6, [106.5, { l: 106.2 }], 109, 111], "done", "k5"],
+    ["kink, 2 weeks", [...LEAD, 107, 106.9, 106.7, 103.5, 100, 96.5, 99.5, 103, 107.4, 105.2, [106, { l: 105.9 }], 109, 111], "done", "k5"],
+    ["kink right before the head", [...LEAD, 107, 104, 103.9, [99, { l: 98.5 }], 104.6, 103.4, 106, 108], "done", "k6"],
+    ["only a wick under the shoulder: no head", [...LEAD, 107, 109, 107.5, [107.2, { l: 104 }], 108.2, 110.2, 112], "none"],
+    ["a pause inside a leg", [...LEAD, 107, [106, { h: 110.5 }], 102, 98, 96, 99, 102, 104], "none"],
+    ["pullback head: off by default", [...LEAD, [107, { l: 103 }], 109, 106, [104.5, { l: 104 }], 107, 110, 112], "none"],
+    ["a shoulder from before the high does not count", [125, 121, 117, 114, 117, 121, 126, 130, 127, 124, 121, 123, 119, 116, 113, 116, 119, 124.5, 122, [121.5, { l: 120.6 }], 125, 128], "done", "ic10"],
+    ["a flat week after a swing low is its base", [...LEAD, 107, 107.2, 104, 101, 98, 101, 104, 108, 106, [106.5, { l: 106.4 }], 109, 112], "done", "ic4"],
+    ["a flat base, then the break: no pace limit", [...LEAD, 107, 109, 105, 101, 102, 101.5, 102.5, 101.8, 103, 110, 112], "live", "ic4"],
+    ["a close under the head", [...LEAD, 107, 109, 106, 103, 100, 102, 105, 110, 106, 102, 99, 97], "invalid"],
+    ["a BM above the neck", [...LEAD, 107, 109, 106, 103, 100, 102, 105, 110, 113, 116, 114, 112, 114.5, 117.5, 119], "expired"],
+    ["kink: the break too slow", [...LEAD, 107, [106.8, { l: 105 }], 103.8, 100.5, 97, 104, 105.6, 106, 105.8, 106.2, 106.4, 107.6, 110], "none"],
+    ["a higher low after the break is no new head", [...LEAD, 107, 109, 106, 103, 100, 102, 105, 110, 112, 111, 109, 111, 108, 110, 111.5, 113], "done"],
+  ];
+  for (const [name, items, want, zones] of cases) {
+    const all = ihsOf(mk(items)),
+      x = all[0];
+    assert.equal(verdict(x), want, name);
+    if (zones) assert.equal(zk(x), zones, name);
+    if (want !== "none") assert.equal(all.length, 1, `${name}: one IHS`);
+  }
 });
 
-test("HS: no shoulder yet, a new low only moves the low", () => {
-  const r = P.run(lineBars([11, 10, 12, 11, 13, 14, 12.5, 10.9, 10.5, 10.2]), { inner: true });
-  const [h] = hsOf(r);
-  assert.deepEqual([h.end, h.rs, h.low], [null, null, 10.2]);
+test("IHS settings: pullbacks, kinks, kink pace, max size", () => {
+  const pb = mk([...LEAD, [107, { l: 103 }], 109, 106, [104.5, { l: 104 }], 107, 110, 112]);
+  assert.equal(verdict(ihsOf(pb, { pullbacks: true })[0]), "pullback");
+  const kink = mk([...LEAD, 107, 106.8, 103.8, 100.5, 97, 100, 103.5, 107.4, 105.6, [106.5, { l: 106.2 }], 109, 111]);
+  assert.equal(ihsOf(kink, { kinks: false }).length, 0);
+  const slow = mk([...LEAD, 107, [106.8, { l: 105 }], 103.8, 100.5, 97, 104, 105.6, 106, 105.8, 106.2, 106.4, 107.6, 110]);
+  assert.equal(ihsOf(slow, { kinkPace: 0 }).length, 1, "kink pace 0: no limit");
+  assert.equal(ihsOf(slow, { kinkPace: 2 }).length, 1);
+  const sw = mk([...LEAD, 107, 109, 110.5, 106, 103, 100, 103, 106, 111, 109, [107, { l: 106.5 }], 110, 113]);
+  assert.equal(ihsOf(sw, { maxRev: 8 }).length, 1, "shoulder 8 bars before the break");
+  assert.equal(ihsOf(sw, { maxRev: 7 }).length, 0);
 });
 
-test("HS: a close above the head invalidates it", () => {
-  const r = P.run(lineBars([11, 10, 12, 11, 13, 14, 12.5, 10.9, 10.5, 11.9, 14.5]), { inner: true });
-  const [h] = hsOf(r);
-  assert.deepEqual([h.end, h.done], [10, false]);
+test("HS is the IHS mirrored", () => {
+  for (const seed of [1, 2, 3, 7, 42]) {
+    const bars = walk(500, seed),
+      flip = bars.map(b => ({ t: b.t, o: -b.o, h: -b.l, l: -b.h, c: -b.c })),
+      r = P.run(bars, { maxBars: 1 }), // tiny patterns only, so BM / BW expiry is out of the way
+      f = P.run(flip, { maxBars: 1 }),
+      key = (x, s) => [x.at, x.headT, x.end, x.rs, x.done, +(s * x.head).toFixed(9), x.zones.length].join("|"),
+      hs = [...r.revs, ...r.revDone].filter(x => x.k === 1).map(x => key(x, 1)).sort(),
+      ihs = [...f.revs, ...f.revDone].filter(x => x.k === -1).map(x => key(x, -1)).sort();
+    assert.ok(hs.length > 0, `seed ${seed}: no HS`);
+    assert.deepEqual(hs, ihs, `seed ${seed}`);
+  }
 });
 
-test("HS: a close past two BMs' 100s gives one HS with two zones", () => {
-  const r = P.run(lineBars([10, 9, 11, 10, 12, 13, 12.5, 11.8, 14, 15, 13.5, 11.5, 9.8]), { inner: true });
-  const hs = hsOf(r);
-  assert.equal(hs.length, 1);
-  assert.deepEqual([hs[0].at, hs[0].head, hs[0].zones.map(z => [z.zb, z.at]), hs[0].zb], [11, 15, [[13, 11], [11, 12]], 11]);
-});
-
-test("HS: Current leg forgets BMs from before a BW; All unbroken keeps them", () => {
-  // BM (100 = 10), then a BW, then a new BM (100 = 11.8), then a drop past both 100s
-  const cs = [10, 9, 11, 10, 12, 11.5, 12.5, 10.6, 11.2, 10.4, 12, 13, 12.5, 11.8, 14, 15, 13.5, 11.5, 9.8];
-  const n = scope => hsOf(P.run(lineBars(cs), { inner: true, revScope: scope }))[0]?.zones.length;
-  const leg = n("leg"), all = n("all");
-  assert.ok(all > leg, `leg ${leg}, all ${all}`);
-});
-
-test("reversals on random walks: one live per direction, each structure breaks once, events in order", () => {
+test("reversals on random walks: one live per direction, events in order, head beyond the zones", () => {
   for (const inner of [false, true])
     for (const seed of [1, 2, 3, 7, 42]) {
-      const bars = walk(400, seed),
-        r = P.run(bars, { inner }),
-        all = [...r.revs, ...r.revDone];
-      const zs = all.flatMap(x => x.zones.map(z => `${x.k}:${z.s1T}`));
-      assert.equal(new Set(zs).size, zs.length, "each structure breaks once");
+      const bars = walk(500, seed),
+        r = P.run(bars, { inner, pullbacks: true });
       for (const k of [1, -1]) assert.ok(r.revs.filter(x => x.k === k).length <= 1, "one live per direction");
-      for (const x of all) {
-        assert.ok(x.k * (bars[x.at].c - x.head) <= 0, "starts on the right side of the head");
+      for (const x of [...r.revs, ...r.revDone]) {
+        assert.ok(x.headT < x.at && x.zones.every(z => z.s1T < x.headT || z.kink), "shoulder, head, then the break");
+        assert.ok(x.k * (bars[x.at].c - x.neck) < 0, "the break closes past the neck");
+        assert.ok(x.zones.every(z => z.pull || z.ic || x.k * (x.head - z.zw) > 0), "the head past the shoulder's wick");
         if (x.rs != null) assert.ok(x.rs > x.at);
         if (x.end != null) assert.ok(x.end > x.at && (x.done ? x.rs != null && x.end > x.rs : true));
       }
@@ -136,63 +172,10 @@ test("Max pattern size: bigger patterns are ignored, 0 = no limit", () => {
       const bars = walk(400, seed),
         all = r => [...r.live, ...r.ended];
       const free = all(P.run(bars, { inner })),
-        cap = all(P.run(bars, { inner, maxBars: 12 }));
+        cap = all(P.run(bars, { inner, maxBars: 6 }));
       assert.deepEqual(all(P.run(bars, { inner, maxBars: 0 })).length, free.length);
-      assert.ok(cap.length > 0 && cap.every(p => p.at - p.st <= 12), `seed ${seed}`);
-      assert.ok(free.some(p => p.at - p.st > 12), `seed ${seed}: nothing to cap`);
+      assert.ok(cap.length > 0 && cap.every(p => p.at - p.h1 <= 6), `seed ${seed}`);
+      assert.ok(free.some(p => p.at - p.h1 > 6), `seed ${seed}: nothing to cap`);
     }
 });
 
-test("Max reversal size: a structure older than the limit no longer breaks into a reversal", () => {
-  const cs = [11, 10, 12, 11, 13, 14, 12.5, 12.2, 12.4, 12.1, 12.3, 10.9];
-  const hs = maxRev => hsOf(P.run(lineBars(cs), { inner: true, maxRev }));
-  assert.equal(hs(0).length, 1);
-  assert.equal(hs(7).length, 1);
-  assert.equal(hs(6).length, 0);
-});
-
-test("after a pattern in its own direction, a reversal's head starts no new reversal", () => {
-  let n = 0;
-  for (const inner of [false, true])
-    for (const seed of [1, 2, 3, 4, 5, 7, 42])
-      for (const revScope of ["leg", "all"]) {
-        const r = P.run(walk(500, seed), { inner, revScope }),
-          pats = [...r.live, ...r.ended],
-          revs = [...r.revs, ...r.revDone].sort((a, b) => a.at - b.at);
-        for (let a = 0; a < revs.length; a++)
-          for (let b = a + 1; b < revs.length; b++) {
-            const x = revs[a], y = revs[b];
-            if (x.k !== y.k || x.headT !== y.headT) continue;
-            n++;
-            assert.ok(!pats.some(p => p.dir === -x.k && p.at > x.at && p.at < y.at), `seed ${seed}: same head after a ${x.k === 1 ? "BW" : "BM"}`);
-          }
-      }
-  assert.ok(n >= 0);
-});
-
-test("IC: a small body inside two bigger bodies of the other colour", () => {
-  const bar = (o, c) => ({ o, c, h: Math.max(o, c) + 0.1, l: Math.min(o, c) - 0.1 });
-  // red, small blue, red (colour vs previous close)
-  const ok = [bar(10, 10), bar(10, 8), bar(8.4, 8.6), bar(8.8, 7.5)];
-  assert.equal(P.isIC(ok, 2), true);
-  assert.equal(P.isIC([bar(10, 10), bar(10, 8), bar(8.4, 7.9), bar(8.8, 7.5)], 2), false, "same colour");
-  assert.equal(P.isIC([bar(10, 10), bar(10, 8), bar(8.4, 9.2), bar(8.8, 7.5)], 2), false, "body sticks out");
-  assert.equal(P.isIC([bar(10, 10), bar(10, 8), bar(8.4, 8.6), bar(8.8, 10)], 2), false, "neighbours differ");
-});
-
-test("IC shoulder: an IHS zone reaches at least the shoulder's body, an HS zone at most", () => {
-  let n = 0;
-  for (const inner of [false, true])
-    for (const seed of [1, 2, 3, 4, 5]) {
-      const bars = walk(500, seed),
-        r = P.run(bars, { inner, revScope: "all" });
-      for (const x of [...r.revs, ...r.revDone])
-        for (const z of x.zones) {
-          const b = bars[z.s1T],
-            edge = x.k === -1 ? Math.min(b.o, b.c) : Math.max(b.o, b.c);
-          if (z.zb !== edge) n++;
-          assert.ok(x.k === -1 ? z.zb >= edge : z.zb <= edge);
-        }
-    }
-  assert.ok(n > 0, "no IC shoulder in the walks");
-});

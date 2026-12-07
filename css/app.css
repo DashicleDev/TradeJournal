@@ -219,6 +219,66 @@ input[name="invMs"]:checked + span b {
   z-index: 1;
   background: var(--surface);
 }
+/* Invest Lab Backtest: stacked (settings folds, then results); on wide screens a bench: the settings as one rail on
+   the left that stays in view, the results beside it, so a changed setting shows its result without scrolling */
+.invbench,
+.invrail,
+#invBtRes {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+  align-content: start;
+}
+@media (min-width: 1440px) {
+  .invbench {
+    grid-template-columns: 320px minmax(0, 1fr);
+    align-items: start;
+    width: min(1560px, calc(100vw - 48px));
+    margin-left: calc(50% - min(780px, 50vw - 24px));
+  }
+  .invrail {
+    position: sticky;
+    top: 76px; /* under the sticky header */
+    max-height: calc(100vh - 96px);
+    overflow: auto;
+    gap: 0;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    scrollbar-width: thin;
+  }
+  .invrail > details.panel {
+    border: 0;
+    border-radius: 0;
+    background: none;
+    padding: 14px 16px;
+  }
+  .invrail > details.panel + details.panel {
+    border-top: 1px solid var(--line);
+  }
+  .invrail > details[open] > summary .sumval {
+    display: none;
+  }
+  /* two scroll areas only: the rail (its wheel never moves the page) and the page (the Entries list grows with it,
+     its header sticking under the app's) */
+  .invrail {
+    overscroll-behavior: contain;
+  }
+  .invbench .invscanlist {
+    max-height: none;
+    overflow: visible;
+  }
+  .invbench .invscanlist thead th {
+    top: 63px;
+  }
+  .invrail .f.railwide {
+    grid-column: 1/-1; /* a number and its unit: too tight in half the rail */
+  }
+  .invrail .fields {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
+    gap: 12px;
+  }
+}
 /* Invest Lab Screener with a stock picked: its chart above the list; on wide screens the chart left (sticky) and the
    list right, wider than the page so the chart keeps its size */
 .invsplit {
