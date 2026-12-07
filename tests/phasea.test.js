@@ -153,8 +153,8 @@ test("entries: take profit sells a share at each key level, a passed level's sha
   const W = 7 * 864e5,
     rows = [[100, 101, 95, 96], [96, 97, 88, 92], [92, 99, 91, 98], [98, 106, 97, 105], [108, 112, 107, 110], [110, 111, 84, 85]],
     wk = rows.map(([o, h, l, c], i) => ({ t: i * W, o, h, l, c })),
-    // 6M BOC 105; the fib from H1's wick (101) to the 100 (80): -27 at 106.67
-    p = { key: "FS@1", lvl: "FS", price: 90, from: W, to: Infinity, boc: 105, bm: { p100: 80, pts: [[0, 70], [0, 101], [0, 0]] } },
+    // 6M BOC 105; the fib from the top's wick before the entry (week 0: 101; not H1, 95) to the 100 (80): -27 at 106.67
+    p = { key: "FS@1", lvl: "FS", price: 90, from: W, to: Infinity, boc: 105, bm: { p100: 80, pts: [[0, 70], [0, 95], [0, 80], [9 * W, 200]] } },
     // the M CS at the entry (week 1): 98 (120 comes later); the 3M CS (85) is under the entry at 90
     lv = { MCS: [{ t: 0, p: 98 }, { t: 3 * W, p: 120 }], "3MCS": [{ t: 0, p: 85 }], X: [{ t: 0, p: null }] },
     run = o => A.entries(wk, [p], { on: ["FS"], lv, ...o })[0],

@@ -875,7 +875,7 @@ const PhaseA = (() => {
   // 2026-12-07): on a weekly pattern seen after the stop, its low under that stop.
   // Take profit (user, 2026-12-07): a share of the position sold at each key level, the levels as they stand in the
   // entry week. tp: [{ k, f (the share, 0-1) }], k: "BOC6" (the period's 6M BOC) | "FC27" (the -27 of the fib from the
-  // BM's high, H1's wick, to its 100) | any key of lv (levels from
+  // BM's high, its top's (H2's) wick as it stood before the entry week: the highest weekly wick since L1, to its 100) | any key of lv (levels from
   // outside as steps in time [{ t, p }]: the M / 3M CS (room()'s csAt), the 3M BOC (bocs())). A level at or under the
   // entry price is passed: its share goes to the next level up. A level that isn't there (p null) sells nothing.
   // Sold on a weekly wick to the level (a week opening above it: at its open), from the week after the entry, in the
@@ -909,9 +909,12 @@ const PhaseA = (() => {
     const lvlPx = (k, p, hit, j) => {
       if (k === "BOC6") return p.boc ?? null;
       if (k !== "FC27") return stepAt(lv[k], hit.t);
-      // the fib from the BM's high (H1's wick) to its 100 (user, 2026-12-07)
-      const h1 = p.bm?.pts?.[1]?.[1];
-      return p.bm?.p100 != null && h1 > p.bm.p100 ? h1 + 0.27 * (h1 - p.bm.p100) : null;
+      // the fib from the BM's high (its top, H2's wick) to its 100 (user, 2026-12-07: not H1), the top as it stood: the
+      // highest weekly wick from L1's 6M candle to the week before the entry (a later top is not known yet)
+      const l1T = p.bm?.pts?.[2]?.[0];
+      let h2 = -Infinity;
+      for (let k = j - 1; k >= 0 && wk[k].t >= l1T; k--) h2 = Math.max(h2, wk[k].h);
+      return p.bm?.p100 != null && h2 > p.bm.p100 ? h2 + 0.27 * (h2 - p.bm.p100) : null;
     };
     // the take-profit levels of an entry in week j, lowest first, the passed ones' shares moved up
     const targets = (p, hit, j) => {

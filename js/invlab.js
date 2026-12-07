@@ -753,7 +753,7 @@ const INV_BT_TP = [
   ["3MCS", "3M CS", "The 3M counter structure, as it stands in the entry week (Legs back as set in Analysis)"],
   ["BOC6", "6M BOC", "The body top of the 6M BM's top candle"],
   ["BOC3", "3M BOC", "While the 3M MS is bullish: the body top of the 3M candle that made the high of the leg up"],
-  ["FC27", "6M −27 FC", "The −27 of the fib from the 6M BM's high (H1's wick) to its 100"],
+  ["FC27", "6M −27 FC", "The −27 of the fib from the 6M BM's high (its top, H2's wick) to its 100"],
 ];
 // the exits with a level and a % set: [{ k, f }]
 const invBtTp = () => invSel.bt.tp.filter(x => INV_BT_TP.some(l => l[0] === x.k)).map(x => ({ k: x.k, f: Math.max(0, +x.pct || 0) / 100 })).filter(g => g.f > 0);
