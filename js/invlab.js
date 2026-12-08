@@ -1456,7 +1456,7 @@ function invBtDash(es, pl, sim) {
     <div style="margin-top:auto">${barChart(byYear, { label: "Median running result by entry year", fmt: v => `${v > 0 ? "+" : ""}${v}%` })}</div>
   </div>`
   }</div>
-  <div class="jcharts">
+  <div class="jcharts" style="max-width:820px">
     ${sim?.cap ? `<div class="panel"><span class="eyebrow">By calendar year</span><h2>Account result per year</h2><p class="hint" style="margin:0">What the account gained or lost in each year, on its value at the start of that year. Open positions count at their price at the year's end${sim.added ? "; money added is left out" : ""}.</p>${barChart(invBtYears(sim), { label: "Account result per calendar year", fmt: v => `${v > 0 ? "+" : ""}${v}%` })}</div>` : sim ? `<div class="panel"><span class="eyebrow">By the year a trade was opened</span><h2>Average result per trade</h2><p class="hint" style="margin:0">Each trade counts in the year it was bought, with its whole result, wherever it ended (the number of trades in brackets). Not what the account made in that year: that is the curve above.</p>${barChart(byYear, { label: "Average result by entry year", fmt: v => `${v > 0 ? "+" : ""}${v}%` })}</div>` : `<div class="panel"><span class="eyebrow">Activity</span><h2>Entries per year</h2>${barChart(perYear, { label: "Entries per year", fmt: v => v })}</div>`}
   </div>`;
 }

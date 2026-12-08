@@ -36,14 +36,16 @@ const PhaseA = (() => {
   const weeks = wk => wk.map(b => ({ ...b, end: b.t + 4.75 * 864e5 })).filter(b => b.end <= Date.now());
 
   // Market structure (user, 2026-12-06): bullish after a confirmed HH, bearish after a confirmed LL (outer swings,
-  // closed candles), so it turns against only after a close past the swing and a BoS. Per timeframe, as spans in time:
+  // closed candles). It turns on the BOS itself (user, 2026-12-08: "weekly turned bearish on the BOS but the LL just
+  // hasn't been confirmed yet"): from the close under the last HL / LL, or above the last LH / HH, not only once the
+  // new swing is confirmed (the engine's msEarly). Per timeframe, as spans in time:
   // ms(weekly, monthly) -> { "12M" | "6M" | "3M" | "M" | "W": [{ dir (1 | -1), from, to (Infinity = now) }] }
   const MS_TF = { "12M": mo => months(mo, 12), "6M": mo => months(mo, 6), "3M": mo => months(mo, 3), M: mo => months(mo, 1), W: (mo, wk) => weeks(wk) };
   function ms(wk, mo) {
     const out = {};
     for (const [tf, get] of Object.entries(MS_TF)) {
       const bars = get(mo, wk),
-        dirs = PE.run(bars).ms,
+        dirs = PE.run(bars).msEarly,
         spans = (out[tf] = []);
       bars.forEach((b, i) => {
         const cur = spans[spans.length - 1];
