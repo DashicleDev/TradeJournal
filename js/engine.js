@@ -1,4 +1,4 @@
-/* Blueprint engine (weekly phases): port of f_core() in weekly_phase_detector.pine (Pine v6).
+/* Blueprint engine (weekly phases): port of f_core() in blueprint.pine (Pine v6).
    Pure and deterministic, fed one candle at a time, no look-ahead. Runs in the browser
    (global PhaseEngine) and in Node (module.exports) for tests.
    Bars: {t (ms), o, h, l, c}. Pine's na is NaN here: comparisons with NaN are false, as in Pine.
@@ -401,6 +401,8 @@ const PhaseEngine = (() => {
       trend: s.trend, // 2 HH / 2 LL in a row
       swing: newSwing ? s.lastSwing : 0, // swing confirmed on this bar
       leg, // { from, mid, to }: [bar index, price] points of the MS line leg confirmed on this bar (mid = HL / LH)
+      piv: na(s.pivI) ? null : [s.pivI, s.pivP], // last confirmed swing: [bar index, wick]
+      run: s.lastSwing === 1 ? (na(s.runLowIdx) ? null : [s.runLowIdx, s.runLow]) : s.lastSwing === -1 ? (na(s.runHighIdx) ? null : [s.runHighIdx, s.runHigh]) : null, // HL / LH since it, so far
       bos: s.bos,
       ext: s.ext,
       base: s.base,
@@ -435,6 +437,30 @@ const PhaseEngine = (() => {
     return bars.map((b, i) => e.step(b, !(opts && opts.lastOpen && i === last)));
   }
 
-  return { RULES, DEFAULTS, create, run };
+  // Journal check: what the engine saw around a trade. date = "YYYY-MM-DD"; logged = { fase (1-4), ms ("for" / "against" the trade), dir (1 long, -1 short) }.
+  // Two moments count: the last week closed before the trade (prev) and the week the trade fell in (cur), because a phase often
+  // changes inside the trade's own week (the 61.8 touch that gives the entry). A tag agrees when it matches either moment.
+  // -> null when the candles do not reach the date, else { prev, cur, phases, phaseOk, ms, msOk } (an Ok is null when that tag was not logged)
+  function check(bars, out, date, logged) {
+    const ts = Date.parse(date + "T12:00:00Z"),
+      W = 7 * 864e5;
+    let i = -1;
+    for (let k = bars.length - 1; k >= 0; k--)
+      if (bars[k].t <= ts) {
+        i = k;
+        break;
+      }
+    if (isNaN(ts) || i < 0 || ts >= bars[i].t + 2 * W) return null;
+    const inWeek = ts < bars[i].t + W, // else the trade's week is not in the candles yet: only the week before it is known
+      cur = inWeek ? out[i] : null,
+      prev = inWeek ? out[i - 1] || null : out[i];
+    const phases = [...new Set([...(prev ? [prev.phase] : []), ...(cur ? cur.changes.concat(cur.phase) : [])])],
+      rel = o => (o && o.structure && logged.dir ? (o.structure === logged.dir ? "for" : "against") : null),
+      ms = [...new Set([rel(prev), rel(cur)].filter(Boolean))],
+      fase = Number(logged.fase);
+    return { prev, cur, phases, phaseOk: fase ? phases.includes(fase) : null, ms, msOk: logged.ms && ms.length ? ms.includes(logged.ms) : null };
+  }
+
+  return { RULES, DEFAULTS, create, run, check };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = PhaseEngine;

@@ -224,3 +224,36 @@ test("baseBos: set on a BOS swing, cleared on a swing in the same direction", ()
   }
   assert.ok(bos > 5 && cont > 5);
 });
+
+// Journal check: the engine around a trade date
+test("check: compares logged phase and MS with the week before and the week of the trade", () => {
+  const S = Date.parse("2026-01-04T22:00:00Z"), // a Sunday evening: the week of Monday 2026-01-05
+    B = [0, 1, 2].map(i => ({ t: S + i * W })),
+    O = [
+      { phase: 1, changes: [], structure: 1 },
+      { phase: 3, changes: [2, 3], structure: 1 },
+      { phase: 3, changes: [], structure: -1 },
+    ];
+  // Wednesday of the second week: phase 1 before it, 2 and 3 inside it
+  let r = E.check(B, O, "2026-01-14", { fase: 2, ms: "for", dir: 1 });
+  assert.deepEqual(r.phases, [1, 2, 3]);
+  assert.equal(r.phaseOk, true);
+  assert.equal(r.msOk, true);
+  r = E.check(B, O, "2026-01-14", { fase: 4, ms: "for", dir: -1 });
+  assert.equal(r.phaseOk, false);
+  assert.equal(r.msOk, false);
+  // the structure turned in the trade's week: either side agrees
+  assert.deepEqual(E.check(B, O, "2026-01-20", { fase: 3, ms: "against", dir: 1 }).ms, ["for", "against"]);
+  // a tag that was not logged is not judged
+  r = E.check(B, O, "2026-01-14", { dir: 1 });
+  assert.equal(r.phaseOk, null);
+  assert.equal(r.msOk, null);
+  // the week after the last candle: only the week before is known
+  r = E.check(B, O, "2026-01-27", { fase: 3, ms: "against", dir: 1 });
+  assert.equal(r.cur, null);
+  assert.equal(r.phaseOk, true);
+  assert.equal(r.msOk, true);
+  // outside the candles
+  assert.equal(E.check(B, O, "2025-12-30", { fase: 1, dir: 1 }), null);
+  assert.equal(E.check(B, O, "2026-03-01", { fase: 1, dir: 1 }), null);
+});

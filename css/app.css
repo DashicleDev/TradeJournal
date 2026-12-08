@@ -205,7 +205,8 @@ header {
   margin-top: 0;
 }
 /* Invest Lab MS filter arrows: blue / red, white on a ticked button */
-input[name="invMs"]:checked + span b {
+input[name="invMs"]:checked + span b,
+input[name="fxMs"]:checked + span b {
   color: #fff !important;
 }
 /* Invest Lab Screener: the list scrolls on its own under the chart, its header stays */
@@ -235,6 +236,9 @@ input[name="invMs"]:checked + span b {
     align-items: start;
     width: min(1560px, calc(100vw - 48px));
     margin-left: calc(50% - min(780px, 50vw - 24px));
+    /* eats the space under it (main's 96px + body's 48px) down to the rail's 20px: with short results the page's end
+       would otherwise push the sticky rail up over the header */
+    margin-bottom: -124px;
   }
   .invrail {
     position: sticky;
@@ -379,7 +383,8 @@ input[name="invMs"]:checked + span b {
 .invtools .eyebrow {
   margin: 0 auto 0 0;
 }
-#invInfo {
+#invInfo,
+#fxInfo {
   margin: 10px 0 6px;
   font-size: 12px;
   white-space: nowrap;
@@ -6184,3 +6189,32 @@ nav button .dot {
   }
 }
 
+
+/* forex lab filters: a timeframe's filters on one line, what a ticked one opens nested under it */
+.fxrow,
+.fxnest {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 14px 28px;
+}
+.fxnest {
+  flex-basis: 100%;
+  padding: 2px 0 2px 16px;
+  border-left: 2px solid var(--line);
+}
+.fxnest input[type="number"] {
+  padding-block: 6px;
+}
+.fxsep {
+  align-self: center;
+  width: 10px;
+  height: 1px;
+  background: var(--line);
+}
+.fxtag {
+  align-self: center;
+  min-width: 92px;
+  font: 600 12px var(--body);
+  color: var(--muted);
+}

@@ -173,6 +173,7 @@ const PatternsEngine = (() => {
     // seed ("Start at the first low / high"): before the first swing, the lowest low and highest high so far. The first
     // HH takes that low as the swing before it (the first LL: that high), so a young chart (an IPO low) still starts
     // leg 1 there and its first pullback can be an HL instead of a break. Off: the Blueprint's swings (strategy runner)
+    let early = 0;
     let fLow = NA, fLowBody = NA, fLowIdx = NA, fHigh = NA, fHighBody = NA, fHighIdx = NA;
     // line chart swings (inner): swings no close has passed yet, latest 50
     let lnRun = 0, lastPT = NA, lastPC = NA, lastPB = NA;
@@ -181,7 +182,12 @@ const PatternsEngine = (() => {
     const live = [],
       ended = [],
       hhs = [], // confirmed HHs (outer): { at: confirming bar, t: the HH's bar, p: its wick }
-      ms = []; // market structure after each bar (outer): 1 last swing an HH, -1 an LL, 0 none yet
+      ms = [], // market structure after each bar (outer): 1 last swing an HH, -1 an LL, 0 none yet
+      // msEarly (user, 2026-12-08: the structure can turn before the high is confirmed; the HH itself only forms when
+      // it is): as ms, but already 1 from a close above the level a new HH has to pass (the last LH, or the last HH), and
+      // -1 from a close under the last HL / LL, until the next swing confirms
+      msEarly = [],
+      msLine = []; // the MS line (outer): its swing points in order, { i: the swing's bar, p: its wick }
     const end = (k, i) => {
       const p = live[k];
       p.end = i;
@@ -278,6 +284,9 @@ const PatternsEngine = (() => {
           startWick = pivSW;
           toWick = candHH;
           toT = candHHIdx;
+          if (!msLine.length && !na(prevT)) msLine.push({ i: prevT, p: prevWick });
+          if (cont) msLine.push({ i: midT, p: midWick });
+          msLine.push({ i: toT, p: toWick });
           lastLH = NA;
           if (cont) lastHL = runLow;
           hhStreak = lastSwing === 1 ? hhStreak + 1 : 1;
@@ -311,6 +320,9 @@ const PatternsEngine = (() => {
           startWick = pivSW;
           toWick = candLL;
           toT = candLLIdx;
+          if (!msLine.length && !na(prevT)) msLine.push({ i: prevT, p: prevWick });
+          if (cont) msLine.push({ i: midT, p: midWick });
+          msLine.push({ i: toT, p: toWick });
           lastHL = NA;
           if (cont) lastLH = runHigh;
           llStreak = lastSwing === -1 ? llStreak + 1 : 1;
@@ -397,7 +409,13 @@ const PatternsEngine = (() => {
       RS[1].M.push({ o: -go, h: -gl, l: -gh, c: -c });
       revStep(RS[-1], i, mk && mk.dir === 1 ? mk.p100 : -Infinity, o);
       revStep(RS[1], i, mk && mk.dir === -1 ? -mk.p100 : -Infinity, o);
+      if (newSwing) early = 0;
+      if (i >= o.from) {
+        if (lastSwing === -1 && ((trend !== 1 && !na(lastLH) && c > lastLH) || (!na(lastHH) && c > lastHH))) early = 1;
+        else if (lastSwing === 1 && ((trend !== -1 && !na(lastHL) && c < lastHL) || (!na(lastLL) && c < lastLL))) early = -1;
+      }
       ms.push(lastSwing);
+      msEarly.push(early || lastSwing);
     }
     live.forEach((q, k) => (q.lv = k));
     const revs = [],
@@ -406,7 +424,7 @@ const PatternsEngine = (() => {
       if (RS[k].r) revs.push(revOut(RS[k].r, k));
       for (const x of RS[k].done) revDone.push(revOut(x, k));
     }
-    return { live, ended, revs, revDone, hhs, ms };
+    return { live, ended, revs, revDone, hhs, ms, msEarly, msLine };
   }
 
   return { run };

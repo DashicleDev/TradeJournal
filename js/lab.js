@@ -1,10 +1,10 @@
 /* Lab tab: the Blueprint indicator (weekly phases) on price history, phase statistics and strategy tests (feat "lab").
    Candles come from the Lab's shared data account (ctrader function, action "bars"; never a user's own, possibly prop-firm,
    cTrader link) and are kept in IndexedDB too. */
-const LAB_FROM = { W1: Date.parse("2012-01-01"), H1: Date.parse("2020-04-01") }; // broker history starts (see HANDOFF)
+const LAB_FROM = { W1: Date.parse("2012-01-01"), H1: Date.parse("2020-04-01"), H4: Date.parse("2020-04-01"), D1: Date.parse("2020-04-01") }; // broker history starts (see HANDOFF)
 const LAB_PH = ["#9aa0b4", "#4a63ff", "#5aad5a", "#f5c242", "#e5484d"]; // phase 0-4, same colours as the Pine indicator
-// the indicator's settings (same names and defaults as weekly_phase_detector.pine): keep the two in step
-const LAB_IND = { startWeeks: 50, line: "dots", labels: true, bg: false, levels: true, fc: true, fcA: 27, fcB: 68, msLine: true, swings: true, msColor: "#787b86", pcColor: true, avgLen: 10, bodyMult: 1.0, distMult: 0.5, c1: "#4a63ff", c2: "#5aad5a", c3: "#f5c242", c4: "#e5484d" };
+// the indicators' settings (same names and defaults as blueprint.pine, fib.pine, market_structure.pine): keep them in step
+const LAB_IND = { startWeeks: 100, line: "dots", labels: true, bg: false, fibSrc: "outer", levels: true, boc: true, fc: true, fcA: 27, fcB: 68, msLine: true, swings: true, msColor: "#787b86", msTable: true, msPc: true, fibColor: "#1f3fb8", fibPc: true, fibHist: "faded", fibKeep: 10, patSrc: "outer", patPc: true, patDepth: 2, patHist: "faded", patKeep: 10, patLegs: true, patZone: true, cBM: "#2e9e5b", cBW: "#e5484d", pcColor: true, avgLen: 10, bodyMult: 1.0, distMult: 0.5, c1: "#4a63ff", c2: "#5aad5a", c3: "#f5c242", c4: "#e5484d" };
 const labInd = () => ({ ...LAB_IND, ...(labSel.ind || {}), fcA: 27, fcB: 68 }); // the FCs are fixed at −27 / −68 (user, 2026-12-05)
 const labEngOpts = () => {
   const s = labInd();
@@ -34,12 +34,14 @@ const LAB_MAJORS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF", "USDCAD", "AUDUSD", 
 const labPairList = () => [...new Set([...trades().map(t => (t.pair || "").toUpperCase()).filter(p => /^[A-Z]{6}$/.test(p)), ...LAB_MAJORS])].sort();
 let labSel = (() => {
   try {
-    return { pair: "EURUSD", span: 104, from: "2012-01-01", to: "", ...JSON.parse(localStorage.getItem("tj-lab") || "{}") };
+    const s = { pair: "EURUSD", span: 104, chart: null, ...JSON.parse(localStorage.getItem("tj-lab") || "{}") };
+    return { ...s, pairs: Array.isArray(s.pairs) && s.pairs.length ? s.pairs : [s.pair] }; // the Blueprint page's ticked pairs
   } catch {
-    return { pair: "EURUSD", span: 104, from: "2012-01-01", to: "" };
+    return { pair: "EURUSD", pairs: ["EURUSD"], span: 104, chart: null };
   }
 })();
-let labRes = null, // { pair, bars (all loaded weeks), open, test: { from, to, bars, out } }
+let labResAll = {}, // pair -> { pair, bars (all loaded weeks), open, test: { from, bars, out } }: the engine on all history
+  labRes = null, // the pair whose chart is open (labResAll[labSel.chart])
   labBusy = "",
   labErr = "";
 
@@ -151,39 +153,59 @@ async function labWeekly(pair, onStep) {
   return { bars, open };
 }
 
-async function labLoad() {
+// load every ticked pair (cached candles, then only what is new) and run the engine on all of its history
+async function labLoad(pairs = labSel.pairs.slice()) {
   if (labBusy) return;
-  const pair = labSel.pair;
   labErr = "";
-  labBusy = "Loading " + pair + "…";
-  labRender();
-  try {
-    const { bars, open } = await labWeekly(pair, p => {
-      labBusy = `Loading ${pair}… ${Math.round(p * 100)}%`;
-      const s = $("#labBusy");
-      if (s) s.textContent = labBusy;
-    });
-    if (!bars.length) throw new Error("no weekly candles for " + pair + " at this broker");
-    labRes = { pair, bars, open, at: Date.now() };
-    labRun();
-  } catch (e) {
-    labErr = e.message || String(e);
+  const errs = [];
+  for (const [k, pair] of pairs.entries()) {
+    labBusy = `Loading ${pairs.length > 1 ? `${k + 1}/${pairs.length} ` : ""}${pair}…`;
+    const s = $("#labBusy");
+    if (s) s.textContent = labBusy;
+    else labRender();
+    try {
+      const { bars, open } = await labWeekly(pair, p => {
+        labBusy = `Loading ${pairs.length > 1 ? `${k + 1}/${pairs.length} ` : ""}${pair}… ${Math.round(p * 100)}%`;
+        const el = $("#labBusy");
+        if (el) el.textContent = labBusy;
+      });
+      if (!bars.length) throw new Error("no weekly candles for " + pair + " at this broker");
+      labResAll[pair] = { pair, bars, open, at: Date.now() };
+      labRun(pair);
+      // Situations' Daily section: daily candles built from the 1H candles (from 2020-04), only when a daily filter is on
+      if (labSel.sit && labSitDailyOn(labSel.sit)) {
+        labBusy = `Loading ${pairs.length > 1 ? `${k + 1}/${pairs.length} ` : ""}${pair} daily…`;
+        const el = $("#labBusy");
+        if (el) el.textContent = labBusy;
+        const h1 = await labBars(pair, "H1");
+        labResAll[pair].dR = { bars: labTfData(h1, "D1").bars };
+      }
+    } catch (e) {
+      errs.push(`${pair}: ${e.message || e}`);
+    }
   }
+  labErr = errs.join(" · ");
   labBusy = "";
   if (tab === "lab") labRender();
 }
 
-// the test: the engine starts fresh at "from" (like the indicator at the start of a chart) and runs to "to" (empty = now)
-function labRun() {
-  if (!labRes) return;
-  const f = Date.parse(labSel.from) || 0,
-    t = labSel.to ? Date.parse(labSel.to) + 864e5 : Infinity;
-  const bars = labRes.bars.filter(b => b.t + 864e5 >= f && b.t < t); // weekly bars open Sunday evening: +1 day = the Monday
-  const open = labRes.open && bars.length && bars[bars.length - 1] === labRes.bars[labRes.bars.length - 1];
-  labWin = null;
-  labRes.test = { from: labSel.from, to: labSel.to, bars, out: PhaseEngine.run(bars, { ...labEngOpts(), lastOpen: open }), eng: labEngOpts() };
+// the engine on all of a pair's history, from its first weekly candle
+function labRun(pair) {
+  const R = labResAll[pair];
+  if (!R) return;
+  if (labRes === R) labWin = null;
+  R.test = { from: labIso(R.bars[0].t), bars: R.bars, out: PhaseEngine.run(R.bars, { ...labEngOpts(), lastOpen: R.open }), eng: labEngOpts() };
+  // the Fib indicator (fib.pine): the chart's levels
+  R.test.fib = FibEngine.run(R.bars, { pcColor: labInd().pcColor, inner: labInd().fibSrc === "inner", lastOpen: R.open });
 }
+const labRunAll = () => Object.keys(labResAll).forEach(labRun);
 const labSave = () => localStorage.setItem("tj-lab", JSON.stringify(labSel));
+// lookbacks default to all history (user, 2026-12-05): once, saved settings still at the old default of 100 move to it
+if (!labSel.allHist) {
+  if (labSel.sit && labSel.sit.look === 100) labSel.sit.look = null;
+  labSel.allHist = true;
+  labSave();
+}
 const labIso = t => new Date(t + 864e5).toISOString().slice(0, 10);
 
 /* ---------- statistics ---------- */
@@ -208,18 +230,101 @@ const labDate = t => new Date(t).toISOString().slice(0, 10);
 
 // window of the chart (first bar, number of bars), changed by zoom / pan; null = the span preset
 let labWin = null;
+let labMark = null; // Situations: [first, last] week of the situation whose chart is open, marked on the chart
+let labBare = false; // Situations: the chart shows candles only, no indicator
 const LAB_CH = { W: 1000, H: 340, L: 8, R: 64, T: 10, Bm: 22, k: 1 };
 // i0 may be negative or run past the last bar (panned beyond the data): those slots stay empty
-function labChart(bars, out, i0, n) {
+// Situations: which indicators the chart shows (the legend's eyes), remembered with the Lab's settings
+const LAB_SIT_INDS = [
+  ["blueprint", "Blueprint"],
+  ["ms", "Market Structure"],
+  ["fib", "Fib"],
+  ["patterns", "Patterns"],
+];
+// off by default (user, 2026-12-05): the chart shows what the filters use; the legend turns an indicator on
+const labSitShow = () => ({ blueprint: false, ms: false, fib: false, patterns: false, ...((labSel.sit || {}).layers || {}) });
+// the chart's settings in Situations: the indicator settings, minus what a hidden indicator draws
+function labSitInd() {
+  const I = labInd(),
+    v = labSitShow();
+  return {
+    ...I,
+    line: v.blueprint ? I.line : "off",
+    labels: v.blueprint && I.labels,
+    bg: v.blueprint && I.bg,
+    levels: v.fib && I.levels,
+    boc: v.fib && I.boc,
+    fc: v.fib && I.fc,
+    msLine: v.ms && I.msLine,
+    swings: v.ms && I.swings,
+    pats: v.patterns,
+  };
+}
+// Patterns (patterns.pine) as the indicator draws them on the last bar. By nesting level: 0 full (thick legs, zone,
+// FS / 100 with labels), 1 thin legs and thin FS / 100, 2+ dotted legs and a small tag; deeper than the max depth not
+// shown. Ended patterns: faded, tag only or none; only the latest "kept" ones.
+function labPatsSvg(P, ind, bars, s0, nB, x, y, dx, px) {
+  if (!P) return "";
+  const last = P.last,
+    X = gi => x(gi - s0),
+    ended = ind.patHist === "none" ? [] : P.ended.slice(-Math.max(1, ind.patKeep || 10)),
+    sz = lv => (lv === 0 ? 12 : lv === 1 ? 10 : 8.5);
+  let out = "";
+  for (const p of [...ended, ...P.live]) {
+    const isEnd = p.end != null,
+      lv = p.lv,
+      vis = lv <= (ind.patDepth ?? 2),
+      op = isEnd ? 0.3 : 1,
+      col = p.dir > 0 ? ind.cBM : ind.cBW,
+      right = isEnd ? Math.max(p.at, p.end - 1) : last;
+    if (!vis || Math.max(right, p.topT) < s0 - 1 || p.st > s0 + nB) continue;
+    const name = () => {
+      const f = +px(sz(lv)),
+        w = f * 2,
+        h = f * 1.35,
+        cx = X(p.topT),
+        yy = p.dir > 0 ? y(p.top) - h - +px(3) : y(p.top) + +px(3);
+      return `<g opacity="${op}"><rect x="${cx - w / 2}" y="${yy}" width="${w}" height="${h}" rx="${px(3)}" fill="${col}"/><text x="${cx}" y="${yy + h * 0.74}" text-anchor="middle" style="font-size:${f.toFixed(1)}px" fill="#fff">${p.dir > 0 ? "BM" : "BW"}</text></g>`;
+    };
+    if (isEnd && ind.patHist === "tag") {
+      out += name();
+      continue;
+    }
+    const w = lv === 0 ? 2 : 1,
+      a = X(right) + dx / 2;
+    if (lv === 0 && ind.patZone) {
+      const t1 = y(Math.max(p.fs, p.p100)), t2 = y(Math.min(p.fs, p.p100)), xa = X(p.at) - dx / 2;
+      out += `<rect x="${xa}" y="${t1}" width="${Math.max(0, a - xa)}" height="${Math.max(0, t2 - t1)}" fill="${col}" fill-opacity="${isEnd ? 0.05 : 0.12}"/>`;
+    }
+    if (ind.patLegs)
+      out += `<path d="M${X(p.st)},${y(p.sw)}L${X(p.h1)},${y(p.h1w)}L${X(p.l1)},${y(p.p100)}L${X(p.topT)},${y(p.top)}" fill="none" stroke="${col}" stroke-opacity="${op}" stroke-width="${w}"${lv >= 2 ? ' stroke-dasharray="1 3"' : ""}/>`;
+    if (lv <= 1) {
+      const f = +px(lv === 0 ? 11 : 9);
+      out += `<path d="M${X(p.h1) - dx / 2},${y(p.fs)}H${a}" stroke="${col}" stroke-opacity="${op}" stroke-width="${w}"/><path d="M${X(p.l1) - dx / 2},${y(p.p100)}H${a}" stroke="${col}" stroke-opacity="${op}" stroke-width="1" stroke-dasharray="4 3"/>`;
+      out += `<text x="${a + +px(3)}" y="${y(p.fs) + f / 3}" style="font-size:${f.toFixed(1)}px" fill="${col}" fill-opacity="${op}">FS</text><text x="${a + +px(3)}" y="${y(p.p100) + f / 3}" style="font-size:${f.toFixed(1)}px" fill="${col}" fill-opacity="${op}">100</text>`;
+    }
+    out += name();
+  }
+  return out;
+}
+// X (Situations): { msOut: Market Structure's own run, pats: Patterns (PatternsEngine.run), at: the bar of the tables }
+function labChart(bars, out, fib, i0, n, X = {}) {
+  // Situations: the Blueprint and Market Structure as on the situation's last week (like bar replay), nothing drawn after it
+  if (X.at != null) {
+    const cut = A => A && A.map((o, gi) => (gi > X.at ? { ...o, phase: 0, dot3: false, swing: 0, leg: null } : o));
+    out = cut(out);
+    X = { ...X, msOut: cut(X.msOut) };
+  }
   const s0 = Math.max(0, Math.ceil(i0 - 0.5)),
     B = bars.slice(s0, Math.max(s0, Math.floor(i0 + n + 0.5))),
     O = out.slice(s0, s0 + B.length),
+    Fo = fib.slice(s0, s0 + B.length),
     off = s0 - i0;
   const px = n => (n * (LAB_CH.k || 1)).toFixed(1); // screen pixels -> chart units
   const { W, H, L, R, T, Bm } = LAB_CH,
-    ind0 = labInd(),
-    fcOn = labFcOn(out),
-    lv = O.flatMap((o, i) => [o.lvl, o.boc, o.base, ...(ind0.fc && fcOn[s0 + i] ? [labFc(o, ind0.fcA), labFc(o, ind0.fcB)] : [])]).filter(v => !Number.isNaN(v));
+    ind0 = labBare ? labSitInd() : labInd(),
+    fcOn = fib.map(f => f.touched && !f.prov), // Fib: FC lines once the 61.8 was touched since the fib was set
+    lv = labBare && !labSitShow().fib ? [] : Fo.flatMap((o, i) => [o.lvl, o.boc, o.base, o.ext, ...(ind0.fc && fcOn[s0 + i] ? [labFc(o, ind0.fcA), labFc(o, ind0.fcB)] : [])]).filter(v => !Number.isNaN(v));
   // price range: fitted to the visible bars once (new view, double-click), then fixed: zooming and moving
   // sideways keep it; dragging up/down moves it, dragging the price axis stretches it
   if (labWin.lo == null && B.length) {
@@ -235,8 +340,113 @@ function labChart(bars, out, i0, n) {
     x = i => L + dx * (i + off + 0.5),
     bw = Math.max(1, dx * 0.6);
   const d = digitsOf(B),
-    ind = labInd();
+    ind = ind0;
   const bg = ind.bg ? O.map((o, i) => (o.phase ? `<rect x="${x(i) - dx / 2}" y="${T}" width="${dx + 0.5}" height="${H - T - Bm}" fill="${LAB_PH[o.phase]}" fill-opacity=".15"/>` : "")).join("") : "";
+  // Situations: the situation's candle on a band, a
+  // label with what it is (drawn over the indicators)
+  let mark = "",
+    band = "",
+    axTags = ""; // labels on the price axis, drawn outside the plot's clip
+  if (labMark) {
+    const ia = B.findIndex(b => b.t >= labMark[0]),
+      iz = B.findLastIndex(b => b.t <= labMark[1]),
+      xa = ia < 0 ? W : x(ia) - dx / 2,
+      xz = iz < 0 ? L - dx : x(iz) + dx / 2,
+      lab = labMark[2] || "",
+      tw = px(lab.length * 6.6 + 14);
+    // the situation is a moment (user, 2026-12-05): its candle on a band behind the candles, nothing faded
+    if (xz > xa) band = `<rect x="${xa}" y="${T}" width="${xz - xa}" height="${H - T - Bm}" fill="#f5c518" fill-opacity=".28"/>`;
+    // the Fib levels the situation needs: the level from where its fib was set to the candle that hit it, that candle marked
+    // each fib they come from: its leg from the 100 to the 0, and those two lines, up to the last hit of that fib
+    const at = t => (t < B[0].t || t > B[B.length - 1].t + 7 * 864e5 ? -1 : B.findLastIndex(b => b.t <= t)), // the bar holding t (a daily time on weekly candles)
+      xAt = t => (at(t) < 0 ? (t < B[0].t ? 0 : W) : x(at(t))),
+      tag = (x0, v, t) => `<text x="${x0 - +px(4)}" y="${y(v) + +px(4)}" text-anchor="end" style="font-size:${px(10)}px;fill:#131722">${t}</text>`,
+      fibs = new Map();
+    for (const h of labMark[3] || []) {
+      const k = [h.fib.dir, h.fib.base, h.fib.ext].join("|");
+      fibs.set(k, { ...h.fib, end: Math.max(h.i, (fibs.get(k) || {}).end || 0) });
+    }
+    const pt = labMark[4],
+      cy = labMark[6];
+    if (cy) {
+      // the Blueprint cycle: its leg from the 100 (base) to the 0 (extreme), the 61.8 and the BOC, until the cycle changes
+      const col = LAB_PH[1],
+        xb = xAt(cy.baseT),
+        xe = xAt(cy.extT),
+        xr = xAt(cy.end) + dx / 2,
+        hl = (v, x0, l, dash, c = col) => (Number.isNaN(v) ? "" : `<line x1="${x0}" x2="${xr}" y1="${y(v)}" y2="${y(v)}" stroke="${c}" stroke-width="1.5"${dash ? ` stroke-dasharray="${dash}"` : ""}/><text x="${xr - +px(3)}" y="${y(v) - +px(3)}" text-anchor="end" style="font-size:${px(10)}px;fill:${c}">${l}</text>`);
+      mark += `<line x1="${xb}" y1="${y(cy.base)}" x2="${xe}" y2="${y(cy.ext)}" stroke="${col}" stroke-width="2"/>` + (cy.baseBos ? "" : hl(cy.base, xb, "100")) + hl(cy.ext, xe, "0") + hl(cy.lvl, xe, "61.8", "6 3") + hl(cy.boc, xAt(cy.bocT), "BOC", "2 3", "#131722");
+      if (cy.touch) mark += `<circle cx="${xAt(cy.touch.t)}" cy="${y(cy.touch.v)}" r="${px(4.5)}" fill="#f5c518" stroke="#131722" stroke-width="1.5"/>`; // its text: in the situation's label
+    }
+    if (pt && pt.pts.length > 1) {
+      // the situation's pattern: its legs, H1 / L1 / H2, and the FS and 100 to the situation's end
+      const xe = xAt(labMark[1]) + dx / 2,
+        x1 = t => xAt(t);
+      // one colour for the pattern (BM blue, BW red), its points numbered: 1 at H1 (HH / LL), 2 at L1 (HL / LH), 3 at H2
+      const col = pt.dir > 0 ? "#2962ff" : "#f23645";
+      mark += `<path d="M${pt.pts.map(([t, v]) => `${x1(t).toFixed(1)},${y(v).toFixed(1)}`).join("L")}" fill="none" stroke="${col}" stroke-width="2.5" stroke-linejoin="round"/>`;
+      pt.pts.forEach(([t, v, l]) => {
+        const n = { H1: 1, L1: 2, H2: 3 }[l];
+        if (!n) return;
+        const up = (n !== 2) === pt.dir > 0, // a high: the tag above it
+          yy = Math.max(+T + +px(9), Math.min(H - Bm - +px(9), up ? y(v) - +px(12) : y(v) + +px(12))); // inside the chart
+        mark += `<g><rect x="${x1(t) - +px(8)}" y="${yy - +px(8)}" width="${px(16)}" height="${px(16)}" rx="${px(3)}" fill="${col}"/><text x="${x1(t)}" y="${yy + +px(4)}" text-anchor="middle" style="font-size:${px(10)}px;font-weight:600;fill:#fff">${n}</text></g>`;
+      });
+      const h1 = pt.pts.find(q => q[2] === "H1"),
+        l1 = pt.pts.find(q => q[2] === "L1");
+      for (const [q, v, l] of [[h1, pt.fs, "FS"], [l1, pt.p100, "100"]])
+        if (q && !Number.isNaN(v)) mark += `<line x1="${x1(q[0])}" x2="${xe}" y1="${y(v)}" y2="${y(v)}" stroke="#131722" stroke-width="1" stroke-dasharray="2 3"/><text x="${xe - +px(3)}" y="${y(v) - +px(3)}" text-anchor="end" style="font-size:${px(10)}px;fill:#131722">${l}</text>`;
+    }
+    const ps = labMark[5];
+    if (ps) {
+      // how long the phase lasted: a light tint behind its weeks, a strip along the bottom and its length in the date row after the situation's label (passed through within the week: no length)
+      const pa = Math.max(0, xAt(ps.a) - dx / 2),
+        pz = Math.min(W, xAt(ps.z) + dx / 2),
+        c = LAB_PH[ps.ph],
+        t = `${ps.n} week${ps.n === 1 ? "" : "s"}${ps.running ? " so far" : ""}`,
+        w = +px(t.length * 6.6 + 14);
+      if (pz > pa) {
+        band = `<rect x="${pa}" y="${T}" width="${pz - pa}" height="${H - T - Bm}" fill="${c}" fill-opacity=".1"/>` + band;
+        mark += `<rect x="${pa}" y="${H - Bm - +px(5)}" width="${pz - pa}" height="${px(5)}" fill="${c}"/>`;
+        if (ps.n) {
+          // in the date row under the chart, after the situation's label
+          const lx = Math.max(pz, xa + +tw) + +px(4),
+            px0 = lx + w > W - R ? Math.max(L, xa - w - +px(4)) : lx;
+          axTags += `<g><rect x="${px0}" y="${H - Bm + +px(1)}" width="${w}" height="${px(18)}" fill="${c}"/><text x="${px0 + +px(7)}" y="${H - Bm + +px(14)}" style="font-size:${px(11)}px;fill:#fff">${t}</text></g>`;
+        }
+      }
+    }
+    for (const F of fibs.values()) {
+      if (pt && F.base === pt.p100 && F.ext === pt.pts.at(-1)[1]) continue; // the pattern's own leg 3: drawn above
+      const xb = xAt(F.baseT),
+        xe = xAt(F.extT),
+        xr = xAt(F.end);
+      mark += `<line x1="${xb}" y1="${y(F.base)}" x2="${xe}" y2="${y(F.ext)}" stroke="#131722" stroke-width="2"/>`;
+      for (const [v, t] of [[F.base, "100"], [F.ext, "0"]]) mark += `<line x1="${xb}" x2="${xr}" y1="${y(v)}" y2="${y(v)}" stroke="#131722" stroke-width="1"/>` + tag(xb, v, t);
+    }
+    // the hits: each level dashed to the candle that hit it and dotted on to its label on the price axis (never over the
+    // candles; labels that would overlap are stacked); one dot per candle, on the furthest level it hit
+    const dotAt = new Map(),
+      tags = [];
+    for (const h of labMark[3] || []) {
+      const hi = at(h.i);
+      if (hi < 0) continue;
+      const x0 = xAt(h.fib.baseT),
+        x1 = x(hi),
+        yv = y(h.v),
+        dv = dotAt.get(hi);
+      mark += `<line x1="${x0}" x2="${x1}" y1="${yv}" y2="${yv}" stroke="#131722" stroke-width="1.5" stroke-dasharray="5 3"/><line x1="${x1}" x2="${W - R}" y1="${yv}" y2="${yv}" stroke="#131722" stroke-width="1" stroke-dasharray="1 3"/>`;
+      if (dv == null || Math.abs(yv - y(h.fib.ext)) > Math.abs(dv - y(h.fib.ext))) dotAt.set(hi, yv);
+      tags.push({ yv, label: h.label });
+    }
+    for (const [hi, yv] of dotAt) mark += `<circle cx="${x(hi)}" cy="${yv}" r="${px(4.5)}" fill="#f5c518" stroke="#131722" stroke-width="1.5"/>`;
+    tags.sort((a, b) => a.yv - b.yv).forEach((t, k, A) => {
+      if (k && t.yv < A[k - 1].yv + +px(19)) t.yv = A[k - 1].yv + +px(19);
+      axTags += `<g><rect x="${W - R + +px(1)}" y="${t.yv - +px(9)}" width="${Math.min(+px(t.label.length * 6.6 + 14), R - +px(2))}" height="${px(18)}" rx="${px(3)}" fill="#131722"/><text x="${W - R + +px(7)}" y="${t.yv + +px(4)}" style="font-size:${px(11)}px;fill:#fff">${esc(t.label)}</text></g>`;
+    });
+    // the situation's label: in the date row under the chart, never over the candles
+    if (lab && xz > xa) axTags += `<g><rect x="${xa}" y="${H - Bm + +px(1)}" width="${tw}" height="${px(18)}" fill="#131722"/><text x="${xa + +px(7)}" y="${H - Bm + +px(14)}" style="font-size:${px(11)}px;fill:#fff">${esc(lab)}</text></g>`;
+  }
   const pline =
     ind.line !== "line"
       ? ""
@@ -247,13 +457,14 @@ function labChart(bars, out, i0, n) {
   let lvTags = "";
   const pxu = LAB_CH.k || 1;
   // at the right end of the piece, just above the line, in the line's colour
-  const lvTag = (px, v, tag) => tag && (lvTags += `<text x="${(px - 2 * pxu).toFixed(1)}" y="${(y(v) - 2 * pxu).toFixed(1)}" text-anchor="end" style="font-size:${(10 * pxu).toFixed(1)}px" fill="#1f3fb8">${tag}</text>`);
-  const step = (k, tag) => {
+  const fibC = ind.fibColor || "#1f3fb8",
+    lvTag = (px, v, tag) => tag && (lvTags += `<text x="${(px - 2 * pxu).toFixed(1)}" y="${(y(v) - 2 * pxu).toFixed(1)}" text-anchor="end" style="font-size:${(10 * pxu).toFixed(1)}px" fill="${fibC}">${tag}</text>`);
+  const step = (k, tag, src = O) => {
     let s = "",
       last = NaN,
       endX = 0;
     const close = () => !Number.isNaN(last) && lvTag(Math.min(endX, W - R), last, tag);
-    O.forEach((o, i) => {
+    src.forEach((o, i) => {
       const v = typeof k === "function" ? k(o, i) : o[k];
       if (v !== last) close();
       if (Number.isNaN(v)) return (last = NaN);
@@ -278,7 +489,7 @@ function labChart(bars, out, i0, n) {
   ).join("");
   // P1-P4 labels where the phase changes, once the bars are wide enough to read them (bullish: P2 below, the rest above)
   const tags =
-    !ind.labels || dx < 9
+    !ind.labels || (ind.line !== "dots" && ind.line !== "line") || dx < 9
       ? ""
       : O.map((o, i) => {
           const prev = i + s0 > 0 ? out[i + s0 - 1].phase : 0;
@@ -291,7 +502,7 @@ function labChart(bars, out, i0, n) {
   let ms = "",
     swl = "";
   if (ind.msLine || ind.swings)
-    out.forEach(o => {
+    (X.msOut || out).forEach(o => {
       const g = o.leg;
       if (!g || !g.from) return;
       const pts = [g.from, g.mid, g.to].filter(Boolean);
@@ -323,8 +534,8 @@ function labChart(bars, out, i0, n) {
       }
       cur = null;
     };
-    out.forEach((o, gi) => {
-      if (Number.isNaN(o[vk]) || (skipProv && o.prov) || (skip && skip(o))) return end(cur ? cur.last : gi);
+    fib.forEach((o, gi) => {
+      if (Number.isNaN(o[vk]) || (skipProv && o.prov) || (skip && skip(o, gi))) return end(cur ? cur.last : gi);
       if (cur && cur.v === o[vk] && cur.t === o[tk]) return (cur.last = gi);
       end(gi);
       cur = { v: o[vk], t: o[tk], a: at.has(o[tk]) ? Math.min(at.get(o[tk]), gi) : gi, last: gi };
@@ -332,8 +543,80 @@ function labChart(bars, out, i0, n) {
     end(cur ? cur.last : 0);
     return d;
   };
-  const bocP = ind.levels ? fromCandle("boc", "bocT", true) : "",
-    b100P = ind.levels ? fromCandle("base", "baseT", false, "100", o => o.baseBos) : "";
+  // the fib on the reference bar (Situations: the situation's last week, nothing drawn after it, like bar replay; else
+  // the last bar) in full; old fibs, the latest "Old fibs kept" of them, faded or not drawn
+  const ref = X.at ?? fib.length - 1,
+    fk = gi => (fib[gi] && fib[gi].dir && !fib[gi].prov ? `${fib[gi].dir}|${fib[gi].ext}|${fib[gi].base}` : null),
+    cf = fib[ref],
+    isCur = gi => !!cf && !!fib[gi] && fib[gi].dir === cf.dir && fib[gi].ext === cf.ext && fib[gi].base === cf.base,
+    oldKeys = new Set();
+  if (ind.fibHist !== "none")
+    for (let gi = ref; gi >= 0 && oldKeys.size < Math.max(1, ind.fibKeep || 10); gi--) {
+      const k = fk(gi);
+      if (k && !isCur(gi)) oldKeys.add(k);
+    }
+  const show = (gi, cur) => gi <= ref && (cur ? isCur(gi) : !isCur(gi) && oldKeys.has(fk(gi))),
+    only = (cur, f) => (o, i) => (show(s0 + i, cur) ? f(o, i) : NaN);
+  const fibSvg = cur => {
+    const op = cur ? "" : ' stroke-opacity=".3"',
+      tg = t => (cur ? t : ""), // level tags on the current fib only
+      bocP = ind.boc ? fromCandle("boc", "bocT", true, "", (o, gi) => !show(gi, cur)) : "",
+      b100P = ind.levels ? fromCandle("base", "baseT", false, tg("100"), (o, gi) => o.baseBos || !show(gi, cur)) : "";
+    return `${ind.levels ? `<path d="${step(only(cur, o => (o.prov ? NaN : o.ext)), tg("0"), Fo)}${step(only(cur, o => (o.prov ? NaN : o.lvl)), tg("61.8"), Fo)}${b100P}" fill="none" stroke="${fibC}" stroke-width="1"${op}/>` : ""}
+  ${bocP ? `<path d="${bocP}" fill="none" stroke="#000" stroke-width="2"${op}/>` : ""}
+  ${ind.fc ? `<path d="${step(only(cur, (o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcA) : NaN)), tg(`-${ind.fcA}`), Fo)}${step(only(cur, (o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcB) : NaN)), tg(`-${ind.fcB}`), Fo)}" fill="none" stroke="${fibC}" stroke-width="1" stroke-dasharray="5 4"${op}/>` : ""}`;
+  };
+  const fibOld = fibSvg(false),
+    fibCur = fibSvg(true);
+  // Blueprint "MS line": the market structure line, cut and coloured where each phase starts (P labels at the cuts);
+  // the live leg from the last swing to the close dashed (blueprint.pine f_drawPiece)
+  let pms = "";
+  if (ind.line === "ms") {
+    const X0 = gi => x(gi - s0),
+      piece = (a, va, z, vz, live) => {
+        if (z <= a || z < s0 - 1 || a > s0 + B.length) return;
+        const cuts = [a];
+        for (let k = a + 1; k < z; k++) if (out[k].phase && out[k].phase !== out[k - 1].phase) cuts.push(k);
+        cuts.push(z);
+        for (let k = 0; k + 1 < cuts.length; k++) {
+          const x1 = cuts[k], x2 = cuts[k + 1], at = g => va + ((vz - va) * (g - a)) / (z - a), ph = out[x1].phase || 0;
+          pms += `<line x1="${X0(x1)}" y1="${y(at(x1))}" x2="${X0(x2)}" y2="${y(at(x2))}" stroke="${LAB_PH[ph]}" stroke-width="2"${live ? ' stroke-dasharray="5 4"' : ""}/>`;
+          if (ind.labels && k > 0 && dx >= 9) {
+            const above = ph === 2 ? out[x1].dir === -1 : out[x1].dir === 1,
+              yy = above ? y(at(x1)) - +px(10) : y(at(x1)) + +px(10);
+            pms += `<g><rect x="${X0(x1) - +px(9)}" y="${yy - +px(6)}" width="${px(18)}" height="${px(12)}" rx="${px(3)}" fill="${LAB_PH[ph]}"/><text x="${X0(x1)}" y="${yy + +px(3.5)}" text-anchor="middle" style="font-size:${px(8.5)}px" fill="#fff">P${ph}</text></g>`;
+          }
+        }
+      };
+    let last = null;
+    out.forEach(o => {
+      const g = o.swing && o.leg;
+      if (!g || !g.from) return;
+      const pts = [g.from, g.mid, g.to].filter(Boolean);
+      for (let k = 0; k + 1 < pts.length; k++) piece(pts[k][0], pts[k][1], pts[k + 1][0], pts[k + 1][1], false);
+      last = g.to;
+    });
+    const lb = X.at ?? bars.length - 1;
+    if (last) piece(last[0], last[1], lb, bars[lb].c, true);
+  }
+  // tables on the situation's last week (X.at), like the indicators on their last bar: the Blueprint's phase top right,
+  // Market Structure's bottom right
+  let tables = "";
+  if (labBare) {
+    const cell = (xr, yy, txt, bg, w) => `<rect x="${xr - w}" y="${yy}" width="${w}" height="${px(18)}" fill="${bg}"/><text x="${xr - w / 2}" y="${yy + +px(12.5)}" text-anchor="middle" style="font-size:${px(11)}px" fill="#fff">${txt}</text>`;
+    const xr = W - R - +px(4);
+    if (ind.line !== undefined && labSitShow().blueprint) {
+      const ph = out[X.at ?? out.length - 1].phase || 0;
+      tables += cell(xr, T + +px(4), `Phase ${["Unclear", "1 - Corrective", "2 - Impulsive", "3 - Pause / reversal", "4 - Extensive"][ph]}`, ph ? LAB_PH[ph] : "#787b86", +px(150));
+    }
+    if (ind.msTable && labSitShow().ms && X.msOut) {
+      const m = X.msOut[X.at ?? X.msOut.length - 1],
+        f = (v, none) => (v === 1 ? "Bullish" : v === -1 ? "Bearish" : none),
+        c = v => (v === 1 ? "#2962ff" : v === -1 ? "#f23645" : "#787b86"),
+        y0 = H - Bm - +px(4) - 3 * +px(18);
+      tables += cell(xr, y0, `Structure: ${f(m.structure, "None")}`, c(m.structure), +px(130)) + cell(xr, y0 + +px(18), `Trend: ${f(m.trend, "Neutral")}`, c(m.trend), +px(130)) + (m.bos ? cell(xr, y0 + 2 * +px(18), "BOS", "#000", +px(130)) : "");
+    }
+  }
   const yt = [0, 0.25, 0.5, 0.75, 1].map(f => lo + (hi - lo) * f);
   const years = B.map((b, i) => [i, new Date(b.t).getUTCFullYear()]).filter(([i, yr], k, a) => k && yr !== a[k - 1][1]);
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Weekly candles of ${esc(labRes.pair)} with the phase of each week" style="display:block;background:#9c9c9c;border-radius:6px;--line:rgba(0,0,0,.14);--muted:#2b2b2b">
@@ -341,12 +624,11 @@ function labChart(bars, out, i0, n) {
   ${yt.map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${W - R + +px(6)}" y="${y(v) + +px(4)}" style="font-size:${px(11)}px" fill="var(--muted)">${labFmt(v, d)}</text>`).join("")}
   ${years.map(([i, yr]) => `<line x1="${x(i) - dx / 2}" x2="${x(i) - dx / 2}" y1="${T}" y2="${H - Bm}" stroke="var(--line)" stroke-dasharray="2 3"/><text x="${x(i) - dx / 2 + +px(3)}" y="${H - px(6)}" style="font-size:${px(11)}px" fill="var(--muted)">${yr}</text>`).join("")}
   <defs><clipPath id="labClip"><rect x="0" y="${T}" width="${W - R}" height="${H - T - Bm}"/></clipPath></defs>
-  <g clip-path="url(#labClip)">${bg}${candles}
-  ${ind.levels ? `<path d="${step(o => (o.prov ? NaN : o.lvl), "61.8")}${b100P}" fill="none" stroke="#1f3fb8" stroke-width="1"/>
-  <path d="${bocP}" fill="none" stroke="#000" stroke-width="2"/>` : ""}
-  ${ind.fc ? `<path d="${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcA) : NaN), `-${ind.fcA}`)}${step((o, i) => (fcOn[s0 + i] ? labFc(o, ind.fcB) : NaN), `-${ind.fcB}`)}" fill="none" stroke="#1f3fb8" stroke-width="1" stroke-dasharray="5 4"/>` : ""}
+  <g clip-path="url(#labClip)">${bg}${band}${candles}
+  ${fibOld}
+  ${fibCur}
   ${ms ? `<path d="${ms}" fill="none" stroke="${esc(ind.msColor)}" stroke-width="2" stroke-linejoin="round"/>` : ""}
-  ${lvTags}${pline}${dots}${tags}${swl}</g>
+  ${lvTags}${pline}${dots}${tags}${swl}${labPatsSvg(ind.pats && X.pats && { ...X.pats, last: X.at ?? bars.length - 1 }, ind, bars, s0, B.length, x, y, dx, px)}${pms}${mark}</g>${axTags}${tables}
   <line id="labCross" x1="-10" x2="-10" y1="${T}" y2="${H - Bm}" stroke="var(--muted)" stroke-dasharray="3 3" pointer-events="none"/>
   <g id="labCrossY" visibility="hidden" pointer-events="none"><line x1="${L}" x2="${W - R}" y1="0" y2="0" stroke="var(--muted)" stroke-dasharray="3 3"/><rect x="${W - R + 1}" y="${-px(9)}" width="${R - 2}" height="${px(18)}" rx="${px(3)}" fill="#d1d4dc"/><text x="${W - R + +px(6)}" y="${px(4)}" style="font-size:${px(11)}px" fill="#131722"></text></g></svg>`;
 }
@@ -368,29 +650,37 @@ document.addEventListener("keydown", e => {
   if (labFull) labFullSet(false);
 });
 window.addEventListener("resize", () => {
-  const box = labFull && document.getElementById("labChartBox");
+  const box = (labFull || (labBare && labSel.view === "sit")) && document.getElementById("labChartBox");
   if (box) box.innerHTML = labChartNow();
 });
 
+const labHeadH = () => document.querySelector("body > header, header")?.offsetHeight || 0; // the app's sticky header
 function labChartNow() {
   LAB_CH.H = labFull ? Math.max(340, Math.round((LAB_CH.W * (innerHeight - 90)) / Math.max(300, innerWidth - 40))) : 340;
   // the chart is stretched to its box: k = chart units per screen pixel, so text, tags and margins keep their
   // screen size (price column 60 px, years row 20 px) at any width
   const boxW = labFull ? innerWidth - 40 : document.getElementById("labChartBox")?.clientWidth || (document.getElementById("view-lab")?.clientWidth || LAB_CH.W) - 36;
   LAB_CH.k = LAB_CH.W / Math.max(200, boxW);
+  // Situations: 90% of its width, at most the window's height under the app's sticky header (screen pixels)
+  if (labBare && !labFull) LAB_CH.H = Math.round(LAB_CH.k * Math.max(300, Math.min(innerHeight - labHeadH() - (innerWidth >= 1000 ? 110 : 200), Math.max(200, boxW) * 0.9)));
   LAB_CH.R = Math.round(60 * LAB_CH.k);
   LAB_CH.Bm = Math.round(20 * LAB_CH.k);
   LAB_CH.T = Math.round(10 * LAB_CH.k);
   const t = labRes.test,
     len = t.bars.length;
   if (!labWin) {
-    const n = Math.min(len, labSel.span);
-    labWin = { i0: len - n, n };
+    // Situations: at least a year, wide enough for the whole situation with some weeks before it and about a third
+    // of the view after it (what came next)
+    const a = labMark ? t.bars.findIndex(b => b.t >= Math.min(labMark[0], ...(labMark[3] || []).map(h => h.fib.baseT), ...(labMark[4] ? [labMark[4].pts[0][0]] : []), ...(labMark[6] ? [labMark[6].baseT] : []))) : -1, // with the fibs the situation's levels come from
+      z = labMark ? t.bars.findLastIndex(b => b.t <= labMark[1]) : -1,
+      n = Math.min(len, labBare ? Math.max(52, Math.round((z - a + 1) * 1.5) + 6) : labSel.span),
+      pre = Math.max(4, Math.round((n - (z - a + 1)) * 0.3));
+    labWin = { i0: a < 0 ? len - n : Math.max(0, Math.min(len - n, a - pre)), n };
   }
   labWin.n = Math.max(Math.min(len, 8), Math.min(len * 2, labWin.n));
   const keep = Math.min(3, len); // drag past either end, keeping a few bars in view
   labWin.i0 = Math.max(keep - labWin.n, Math.min(len - keep, labWin.i0));
-  return labChart(t.bars, t.out, labWin.i0, labWin.n);
+  return labChart(t.bars, t.out, t.fib, labWin.i0, labWin.n, { pats: t.pats, msOut: t.msOut, at: t.at });
 }
 // a week's details as one line: shown on hover, copied on click (to paste when something looks wrong)
 function labWeekLine(i) {
@@ -399,6 +689,7 @@ function labWeekLine(i) {
     o = t.out[i],
     d = digitsOf(t.bars),
     sd = v => (v === 1 ? "bullish" : v === -1 ? "bearish" : "none");
+  if (labBare) return `${labRes.pair} ${t.tf === "D" ? "day" : "week"} ${labIso(b.t)}: O ${labFmt(b.o, d)} H ${labFmt(b.h, d)} L ${labFmt(b.l, d)} C ${labFmt(b.c, d)}`;
   return `${labRes.pair} week ${labIso(b.t)}: O ${labFmt(b.o, d)} H ${labFmt(b.h, d)} L ${labFmt(b.l, d)} C ${labFmt(b.c, d)} · phase ${o.phase}${o.changes.length ? ` (changes ${o.changes.join(" > ")})` : ""} · cycle ${o.dir > 0 ? "bullish" : o.dir < 0 ? "bearish" : "none"} · structure ${sd(o.structure)} · trend ${sd(o.trend)}${o.swing ? ` · new ${o.swing > 0 ? "HH" : "LL"}` : ""}${o.bos ? " · BOS" : ""} · 61.8 ${labFmt(o.lvl, d)} · BOC ${labFmt(o.boc, d)} · ${labFcName(labInd().fcA)} ${labFmt(labFc(o, labInd().fcA), d)} · ${labFcName(labInd().fcB)} ${labFmt(labFc(o, labInd().fcB), d)}${o.dot3 ? " · BOC touched" : ""}${o.prov ? " · provisional" : ""}${o.closed ? "" : " · open week"} · test from ${t.from} · rules ${PhaseEngine.RULES}`;
 }
 // short version for hovering: one line, so the chart never moves
@@ -408,6 +699,7 @@ function labWeekShort(i) {
     o = t.out[i],
     d = digitsOf(t.bars),
     sd = v => (v === 1 ? "↑" : v === -1 ? "↓" : "–");
+  if (labBare) return `${labIso(b.t)} · O ${labFmt(b.o, d)} H ${labFmt(b.h, d)} L ${labFmt(b.l, d)} C ${labFmt(b.c, d)}`;
   return `${labIso(b.t)} · P${o.phase}${o.changes.length > 1 ? ` (${o.changes.join(">")})` : ""} · cycle ${sd(o.dir)} · MS ${sd(o.structure)} · trend ${sd(o.trend)}${o.swing ? ` · ${o.swing > 0 ? "HH" : "LL"}` : ""}${o.bos ? " · BOS" : ""} · 61.8 ${labFmt(o.lvl, d)} · 100 ${labFmt(o.base, d)} · BOC ${labFmt(o.boc, d)} · FC ${labFmt(labFc(o, labInd().fcA), d)} / ${labFmt(labFc(o, labInd().fcB), d)} · C ${labFmt(b.c, d)}`;
 }
 function labChartBind() {
@@ -593,34 +885,77 @@ let labCog = false;
   document.head.appendChild(st);
 })();
 let labCogTab = "style";
-function labIndPanel() {
+// only: one indicator's settings (Situations' legend ⚙: blueprint, ms, fib, patterns), no Style / Rules tabs
+function labIndPanel(only = null) {
   const I = labInd(),
     sw = (k, t) => `<input type="color" data-ind="${k}" value="${I[k]}" title="${t}" aria-label="${t}">`,
     tog = (k, l, extra = "") => `<div class="ls-row"><label class="ls-tog"><input type="checkbox" data-ind="${k}" ${I[k] ? "checked" : ""}><span>${l}</span></label>${extra}</div>`,
     num = (k, l, st, mn, unit = "", hint = "") =>
       `<div class="ls-row"><label for="labI-${k}" ${hint ? `title="${hint}"` : ""}>${l}</label><span class="ls-num"><input type="number" id="labI-${k}" data-ind="${k}" value="${I[k]}" step="${st}" min="${mn}">${unit}</span></div>`,
     sec = (t, body) => `<div class="ls-sec"><div class="ls-h">${t}</div>${body}</div>`;
-  const style = `
-    ${sec("Phases", `
-      <div class="ls-row"><span>Line</span><div class="segs ls-segs" role="radiogroup" aria-label="Line">${[["dots", "Dots"], ["line", "Line"], ["off", "Off"]]
+  const radio = (k, l, opts) =>
+    `<div class="ls-row"><span>${l}</span><div class="segs ls-segs" role="radiogroup" aria-label="${l}">${opts
+      .map(([v, t]) => `<label class="seg"><input type="radio" name="labI-${k}" data-ind="${k}" value="${v}" ${I[k] === v ? "checked" : ""}><span>${t}</span></label>`)
+      .join("")}</div></div>`;
+  // Start N back: the situation's lookback (Weekly), the same for every indicator on the chart
+  const lookRow = l =>
+    `<div class="ls-row"><label for="lsLookI" title="The situation's lookback (Weekly): every indicator on the chart starts there">${l}</label><span class="ls-num"><input type="number" id="lsLookI" data-lslook value="${(labSel.sit || {}).look ?? ""}" step="1" min="5" placeholder="All"></span></div>`;
+  const S = {};
+  S.phases = sec("Phases", `
+      <div class="ls-row"><span>Line</span><div class="segs ls-segs" role="radiogroup" aria-label="Line">${[["dots", "Price dots"], ["line", "Price line"], ["ms", "MS line"], ["off", "Off"]]
         .map(([v, l]) => `<label class="seg"><input type="radio" name="labI-line" data-ind="line" value="${v}" ${I.line === v ? "checked" : ""}><span>${l}</span></label>`).join("")}</div></div>
       ${tog("labels", "Phase labels P1–P4")}
       ${tog("bg", "Background shading")}
-      <div class="ls-row"><span>Colours</span><span class="ls-sws">${[1, 2, 3, 4].map(n => `<span class="ls-sw">${n}${sw("c" + n, ["", "1 Corrective", "2 Impulsive", "3 Pause / reversal", "4 Extensive"][n])}</span>`).join("")}</span></div>`)}
-    ${sec("Levels", `
-      ${tog("levels", "61.8 · 100 · BOC")}
-      ${tog("fc", "Fib completions −27 / −68")}`)}
-    ${sec("Market structure", `
+      <div class="ls-row"><span>Colours</span><span class="ls-sws">${[1, 2, 3, 4].map(n => `<span class="ls-sw">${n}${sw("c" + n, ["", "1 Corrective", "2 Impulsive", "3 Pause / reversal", "4 Extensive"][n])}</span>`).join("")}</span></div>`);
+  S.fib = sec("Fib", `
+      ${only ? "" : `<div class="ls-row"><span>Swings</span><div class="segs ls-segs" role="radiogroup" aria-label="Fib swings">${[["outer", "Outer"], ["inner", "Inner"]]
+        .map(([v, l]) => `<label class="seg"><input type="radio" name="labI-fibSrc" data-ind="fibSrc" value="${v}" ${I.fibSrc === v ? "checked" : ""}><span>${l}</span></label>`).join("")}</div></div>`}
+      ${tog("levels", "0 · 61.8 · 100")}
+      ${tog("boc", "BOC (outer)")}
+      ${tog("fc", "Fib completions −27 / −68")}
+      ${only ? `<div class="ls-row"><span>Colour</span>${sw("fibColor", "Fib colour")}</div>
+      ${radio("fibHist", "Old fibs", [["faded", "Faded"], ["none", "None"]])}
+      ${num("fibKeep", "Old fibs kept", 1, 1)}` : ""}`);
+  S.ms = sec("Market structure", `
       ${tog("msLine", "MS line", sw("msColor", "MS line colour"))}
-      ${tog("swings", "Swing labels HH · HL · LL · LH")}`)}`;
-  const rules = `
-    ${sec("History", `
-      <div class="ls-row"><label for="labI-startWeeks">Start N weeks back</label><span class="ls-num"><input type="number" id="labI-startWeeks" data-ind="startWeeks" value="${I.startWeeks}" step="1" min="5"><button type="button" class="btn small ghost" id="labStartN" title="Set the range start to N weeks before now, like the indicator">Apply</button></span></div>
-      ${tog("pcColor", "Candle colour vs previous close")}`)}
-    ${sec("Impulsive close (phase 4)", `
+      ${tog("swings", "Swing labels HH · HL · LL · LH")}
+      ${only ? tog("msTable", "Table") : ""}`);
+  // the TradingView inputs, in its order (Situations' legend ⚙)
+  S.patterns = sec("Patterns", `
+      ${only ? "" : radio("patSrc", "Swings", [["outer", "Outer"], ["inner", "Inner"]])}
+      ${lookRow("Start N candles back (outer)")}
+      ${tog("patPc", "Candle colour vs previous close")}
+      ${num("patDepth", "Max nesting depth shown", 1, 0, "", "0 = only the outermost patterns")}
+      ${radio("patHist", "Ended patterns", [["faded", "Faded"], ["tag", "Tag only"], ["none", "None"]])}
+      ${num("patKeep", "Ended patterns kept", 1, 1)}
+      ${tog("patLegs", "Legs 1-3")}
+      ${tog("patZone", "Zone between FS and 100")}
+      <div class="ls-row"><span>Colours</span><span class="ls-sws"><span class="ls-sw">BM${sw("cBM", "BM colour")}</span><span class="ls-sw">BW${sw("cBW", "BW colour")}</span></span></div>`);
+  S.msRules = sec("Rules", `
+      ${lookRow("Start N candles back")}
+      ${tog("msPc", "Candle colour vs previous close")}`);
+  S.fibRules = sec("Rules", `
+      ${lookRow("Start N candles back")}
+      ${tog("fibPc", "Candle colour vs previous close")}`);
+  S.bpRules = sec("Rules", `
+      ${lookRow("Start N weeks back")}
+      ${tog("pcColor", "Candle colour vs previous close")}`);
+  S.history = sec("History", `
+      ${tog("pcColor", "Candle colour vs previous close")}`);
+  S.impulse = sec("Impulsive close (phase 4)", `
       ${num("avgLen", "Average body over", 1, 1, "wk")}
       ${num("bodyMult", "Min body", 0.1, 0, "× avg")}
-      ${num("distMult", "Min close past BOC", 0.1, 0, "× avg")}`)}`;
+      ${num("distMult", "Min close past BOC", 0.1, 0, "× avg")}`);
+  const style = S.phases + S.fib + S.ms,
+    rules = S.history + S.impulse;
+  if (only) {
+    const body = { blueprint: S.phases + S.bpRules + S.impulse, ms: S.ms + S.msRules, fib: S.fib + S.fibRules, patterns: S.patterns }[only];
+    return `<div id="labIndPanel" class="labset" role="dialog" aria-label="${esc(LAB_SIT_INDS.find(([k]) => k === only)[1])} settings">
+    <div class="ls-top"><b style="font-size:13px">${esc(LAB_SIT_INDS.find(([k]) => k === only)[1])}</b><button type="button" class="ls-x" id="labCogX" aria-label="Close settings">×</button></div>
+    <div class="ls-body">${body}</div>
+    <div class="ls-foot"><span>Kept for the next visit</span></div>
+  </div>`;
+  }
   return `<div id="labIndPanel" class="labset" role="dialog" aria-label="Indicator settings">
     <div class="ls-top"><div class="segs ls-segs" role="tablist">${[["style", "Style"], ["rules", "Rules"]]
       .map(([v, l]) => `<label class="seg"><input type="radio" name="labCogTab" value="${v}" data-cogtab ${labCogTab === v ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>
@@ -630,62 +965,195 @@ function labIndPanel() {
   </div>`;
 }
 
-function labView() {
-  const r = { pair: labRes.pair, ...labRes.test },
-    o = r.out;
-  if (!o.length) return `<div class="panel"><p class="hint">No weeks in this range.</p></div>`;
-  const all = labRes.bars,
-    cur = o[o.length - 1],
-    d = digitsOf(r.bars);
-  const struct = v => (v === 1 ? "Bullish" : v === -1 ? "Bearish" : "None");
-  const m = labTransitions(o);
-  const row = f => {
-    const tot = m[f].reduce((a, b) => a + b, 0);
-    return `<tr><th style="text-align:left"><span style="color:${LAB_PH[f]}">●</span> ${f}</th>${[1, 2, 3, 4]
-      .map(t => (t === f ? `<td class="r hint">—</td>` : `<td class="r num">${m[f][t] ? `${m[f][t]} <small class="hint">${fmtP(m[f][t] / tot)}</small>` : "0"}</td>`))
-      .join("")}<td class="r num">${tot}</td></tr>`;
-  };
-  const closedN = o.filter(x => x.closed).length;
-  const pre = [
-    ["All", labIso(all[0].t), ""],
-    ["Last 500 weeks", labIso(all[Math.max(0, all.length - 500)].t), ""],
-    ["Last 50 weeks", labIso(all[Math.max(0, all.length - 50)].t), ""],
-    ...[0, 1, 2].map(k => new Date().getUTCFullYear() - 1 - k).map(y => [String(y), y + "-01-01", y + "-12-31"]),
-  ];
-  return `<div class="panel"><span class="eyebrow">Test range</span>
-    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
-      <label class="hint" style="margin:0">From <input type="date" id="labFrom" value="${esc(labSel.from)}" min="${labIso(all[0].t)}"></label>
-      <label class="hint" style="margin:0">To <input type="date" id="labTo" value="${esc(labSel.to)}"></label>
-      <button type="button" class="btn" id="labRun">Run test</button>
-    </div>
-    <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">${pre
-      .map(([l, f, t]) => `<button type="button" class="btn small ${labSel.from === f && labSel.to === t ? "" : "ghost"}" data-labpre="${f}|${t}">${l}</button>`)
-      .join("")}</div>
-    <p class="hint">The engine starts fresh at From, like the indicator at the first bar of your chart, so the first weeks are warm-up until the first swings are found. To match TradingView, pick the same first week as the indicator's "Start structure N bars back". Empty To = up to now.</p></div>
-  <div class="panel"><span class="eyebrow">${esc(r.pair)} · weekly · ${cur.closed ? "end of range" : "now"}</span>
-    <div class="row" style="margin-top:8px;gap:10px;flex-wrap:wrap;align-items:center">
-      <span class="btn small" style="background:${LAB_PH[cur.phase]};color:#fff;border-color:transparent">Phase ${LAB_PHN[cur.phase]}</span>
-      <span>Structure <b>${struct(cur.structure)}</b></span><span>Trend <b>${struct(cur.trend)}</b></span>${cur.bos ? "<span><b>BOS</b></span>" : ""}${cur.prov ? `<span class="hint" style="margin:0">provisional swing</span>` : ""}
-      <span class="hint" style="margin:0">61.8 ${labFmt(cur.lvl, d)}${cur.baseBos ? "" : ` · 100 ${labFmt(cur.base, d)}`} · BOC ${labFmt(cur.boc, d)}${labInd().fc && labFcOn(o).at(-1) ? ` · ${labFcName(labInd().fcA)} ${labFmt(labFc(cur, labInd().fcA), d)} · ${labFcName(labInd().fcB)} ${labFmt(labFc(cur, labInd().fcB), d)}` : ""}</span>
-    </div>
-    <p class="hint">Week of ${labDate(cur.t)}${cur.closed ? "" : " (still open: phase 4 only counts at the weekly close)"} · ${closedN} closed weeks from ${labIso(r.bars[0].t)} · engine rules ${esc(PhaseEngine.RULES)}</p></div>
-  <div class="panel" ${labFull ? `style="position:fixed;inset:0;z-index:100;margin:0;border-radius:0;overflow:auto"` : ""}><div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><span class="eyebrow">Weekly chart${labFull ? ` · ${esc(r.pair)}` : ""}</span>
-    <div class="row" style="gap:6px">${[
+// Situations: the chart's indicator legend, top left like TradingView's: a name per indicator, an eye to show or
+// hide it, ⚙ for its settings
+function labSitLegend() {
+  const v = labSitShow(),
+    eye = on =>
+      on
+        ? `<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>`
+        : `<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M4 4l16 16" stroke="currentColor" stroke-width="1.6"/></svg>`,
+    gear = `<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
+  return `<div class="ls-legend" role="group" aria-label="Indicators">${LAB_SIT_INDS.map(
+    ([k, l]) => `<div class="ls-leg${v[k] ? "" : " off"}"><span>${l}</span>
+      <button type="button" data-lsshow="${k}" aria-pressed="${v[k]}" title="${v[k] ? "Hide" : "Show"} ${l}" aria-label="${v[k] ? "Hide" : "Show"} ${l}">${eye(v[k])}</button>
+      <button type="button" data-lscog="${k}" aria-expanded="${labCog === k}" title="${l} settings" aria-label="${l} settings">${gear}</button></div>`
+  ).join("")}</div>`;
+}
+// the weekly chart panel (span buttons, ⚙, full screen, close) of the Blueprint page and Situations: r = labRes
+function labChartPanel(r, title, close) {
+  return `<div class="panel" ${labFull ? `style="position:fixed;inset:0;z-index:100;margin:0;border-radius:0;overflow:auto"` : ""}><div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><span class="eyebrow">${title}</span>
+    <div class="row" style="gap:6px">${labBare ? `<div class="segs" role="radiogroup" aria-label="Candles">${[["W", "Weekly"], ["D", "Daily"]].map(([v, l]) => `<label class="seg"><input type="radio" name="lsCtf" data-lsctf="${v}" ${(labSel.sit.ctf || "W") === v ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>` : ""}${labBare ? "" : [
       [52, "1Y"],
       [104, "2Y"],
       [260, "5Y"],
       [1e9, "All"],
     ]
       .map(([n, l]) => `<button type="button" class="btn small ${labSel.span === n ? "" : "ghost"}" data-labspan="${n}">${l}</button>`)
-      .join("")}<button type="button" class="btn small ${labCog ? "" : "ghost"}" id="labCog" title="Indicator settings" aria-label="Indicator settings" aria-expanded="${labCog}">⚙</button><button type="button" class="btn small ${labFull ? "" : "ghost"}" id="labFull" title="${labFull ? "Exit full screen (Esc)" : "Full screen"}" aria-label="Full screen" aria-pressed="${labFull}">⛶</button></div></div>
-    <div style="position:relative">${labCog ? labIndPanel() : ""}
+      .join("")}${labBare ? "" : `<button type="button" class="btn small ${labCog ? "" : "ghost"}" id="labCog" title="Indicator settings" aria-label="Indicator settings" aria-expanded="${labCog}">⚙</button>`}<button type="button" class="btn small ${labFull ? "" : "ghost"}" id="labFull" title="${labFull ? "Exit full screen (Esc)" : "Full screen"}" aria-label="Full screen" aria-pressed="${labFull}">⛶</button>${close}</div></div>
+    <div style="position:relative">${labCog ? labIndPanel(labBare ? labCog : null) : ""}${labBare ? labSitLegend() : ""}
       <div id="labInfo" class="hint num" style="position:absolute;top:0;left:8px;right:72px;margin:0;font-size:12px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;background:var(--paper);opacity:.92;padding:2px 6px;border-radius:6px">Scroll to zoom · drag to move · double-click to reset · click a week to copy its details</div>
       <div id="labChartBox" style="touch-action:none;cursor:crosshair;user-select:none">${labChartNow()}</div>
     </div>
-    <p class="hint" ${labFull ? "hidden" : ""}>Dots: phase at the weekly close (${[1, 2, 3, 4].map(p => `<span style="color:${LAB_PH[p]}">●</span> ${p}`).join(" ")}). Blue lines: 61.8 and 100 levels, black: BOC, blue dashed: fib completions, small yellow dot: BOC touched on the way to phase 4.</p></div>
-  <div class="panel"><span class="eyebrow">Phase changes · ${closedN} closed weeks</span>
+    <p class="hint" ${labFull || labBare ? "hidden" : ""}>Dots: phase at the weekly close (${[1, 2, 3, 4].map(p => `<span style="color:${LAB_PH[p]}">●</span> ${p}`).join(" ")}). Fib: blue lines 0, 61.8 and 100, black: BOC, blue dashed: fib completions (once the 61.8 is touched). Small yellow dot: BOC touched on the way to phase 4.</p></div>`;
+}
+
+// the Blueprint page: a row per ticked pair (its state now), the chart of one pair, phase changes over all of them
+function labView() {
+  const sel = labSel.pairs.filter(p => labResAll[p] && labResAll[p].test && labResAll[p].test.out.length);
+  if (!sel.length) return "";
+  const struct = v => (v === 1 ? "Bullish" : v === -1 ? "Bearish" : "None"),
+    I = labInd();
+  const rows = sel
+    .map(p => {
+      const R = labResAll[p],
+        o = R.test.out,
+        cur = o[o.length - 1],
+        d = digitsOf(R.test.bars),
+        fc = I.fc && labFcOn(o).at(-1),
+        open = labSel.chart === p;
+      return `<tr${open ? ' style="background:var(--soft,rgba(127,127,127,.08))"' : ""}><th style="text-align:left">${esc(p)}</th>
+        <td><span class="btn small" style="background:${LAB_PH[cur.phase]};color:#fff;border-color:transparent;pointer-events:none">${LAB_PHN[cur.phase]}</span></td>
+        <td>${struct(cur.structure)}</td><td>${struct(cur.trend)}${cur.bos ? " · <b>BOS</b>" : ""}${cur.prov ? ` <span class="hint" style="margin:0">provisional</span>` : ""}</td>
+        <td class="r num">${labFmt(cur.lvl, d)}</td><td class="r num">${cur.baseBos ? "—" : labFmt(cur.base, d)}</td><td class="r num">${labFmt(cur.boc, d)}</td>
+        <td class="r num">${fc ? `${labFmt(labFc(cur, I.fcA), d)} / ${labFmt(labFc(cur, I.fcB), d)}` : "—"}</td>
+        <td class="hint" style="margin:0">${labDate(cur.t)}${cur.closed ? "" : " · open"}</td>
+        <td class="r"><button type="button" class="btn small ${open ? "" : "ghost"}" data-labchart="${esc(p)}">${open ? "Close chart" : "Open chart"}</button></td></tr>`;
+    })
+    .join("");
+  // phase changes summed over the pairs
+  const m = [0, 1, 2, 3, 4].map(() => [0, 0, 0, 0, 0]);
+  let closedN = 0;
+  for (const p of sel) {
+    const o = labResAll[p].test.out,
+      t = labTransitions(o);
+    t.forEach((r, f) => r.forEach((n, k) => (m[f][k] += n)));
+    closedN += o.filter(x => x.closed).length;
+  }
+  const row = f => {
+    const tot = m[f].reduce((a, b) => a + b, 0);
+    return `<tr><th style="text-align:left"><span style="color:${LAB_PH[f]}">●</span> ${f}</th>${[1, 2, 3, 4]
+      .map(t => (t === f ? `<td class="r hint">—</td>` : `<td class="r num">${m[f][t] ? `${m[f][t]} <small class="hint">${fmtP(m[f][t] / tot)}</small>` : "0"}</td>`))
+      .join("")}<td class="r num">${tot}</td></tr>`;
+  };
+  labRes = sel.includes(labSel.chart) ? labResAll[labSel.chart] : null;
+  labMark = null;
+  labBare = false;
+  const r = labRes;
+  return `<div class="panel"><span class="eyebrow">Now · weekly · all history</span>
+    <div class="tbl"><table><thead><tr><th style="text-align:left">Pair</th><th style="text-align:left">Phase</th><th style="text-align:left">Structure</th><th style="text-align:left">Trend</th><th class="r">61.8</th><th class="r">100</th><th class="r">BOC</th><th class="r">${labFcName(I.fcA)} / ${labFcName(I.fcB)}</th><th style="text-align:left">Week of</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="hint">The engine runs on each pair's full history, from its first weekly candle. An open week: phase 4 only counts at the weekly close. Engine rules ${esc(PhaseEngine.RULES)}.</p></div>
+  ${r ? labChartPanel(r, `Weekly chart · ${esc(r.pair)}`, `<button type="button" class="btn small ghost" data-labchart="${esc(r.pair)}" title="Close the chart">✕</button>`) : ""}
+  <div class="panel"><span class="eyebrow">Phase changes · ${sel.length} pair${sel.length > 1 ? "s" : ""} · ${closedN} closed weeks</span>
     <div class="tbl"><table><thead><tr><th style="text-align:left">From \\ to</th><th class="r">1</th><th class="r">2</th><th class="r">3</th><th class="r">4</th><th class="r">Total</th></tr></thead><tbody>${[1, 2, 3, 4].map(row).join("")}</tbody></table></div>
     <p class="hint">Every change counts, also several inside one week (2 → 3 → 4). Percentages are of all changes out of that phase. A new swing that restarts phase 1 while already in phase 1 is not a change.</p></div>`;
+}
+
+/* ---------- Journal check: Blueprint against the phase and weekly MS logged on the user's own trades ---------- */
+let labChk = null; // { rows: [{ t (trade), c (PhaseEngine.check or null) }] } after a run
+const labChkTrades = () => trades().filter(t => /^[A-Z]{6}$/.test((t.pair || "").toUpperCase()) && t.date && (t.fase || (t.weekly && t.weekly.ms)));
+// weekly candles of every traded pair (a pair already loaded on the Blueprint page is reused; else the cached candles, topped up), then the check
+async function labChkRun() {
+  if (labBusy) return;
+  labErr = "";
+  const ts = labChkTrades(),
+    pairs = [...new Set(ts.map(t => t.pair.toUpperCase()))].sort(),
+    W = {},
+    errs = [];
+  for (const [k, p] of pairs.entries()) {
+    labBusy = `Loading ${k + 1}/${pairs.length} ${p}…`;
+    const el = $("#labBusy");
+    if (el) el.textContent = labBusy;
+    try {
+      const T = labResAll[p] && labResAll[p].test;
+      if (T) W[p] = { bars: T.bars, out: T.out };
+      else {
+        const bars = (await labBars(p, "W1")).map(r => ({ t: r[0], o: r[1], h: r[2], l: r[3], c: r[4] }));
+        W[p] = { bars, out: PhaseEngine.run(bars, labEngOpts()) };
+      }
+    } catch (e) {
+      errs.push(p + ": " + ((e && e.message) || e));
+    }
+  }
+  labChk = {
+    rows: ts.map(t => {
+      const w = W[t.pair.toUpperCase()];
+      return { t, c: w ? PhaseEngine.check(w.bars, w.out, t.date, { fase: t.fase, ms: t.weekly && t.weekly.ms, dir: t.dir === "long" ? 1 : t.dir === "short" ? -1 : 0 }) : null };
+    }),
+  };
+  labBusy = "";
+  labErr = errs.join(" · ");
+  if (tab === "lab") labRender();
+}
+function labChkView(signed) {
+  const n = labChkTrades().length;
+  const head = `<div class="panel"><span class="eyebrow">Lab</span><h2>Journal check</h2>
+    <p class="hint">Runs Blueprint on the weekly candles of every pair you traded and compares it with the phase and weekly MS you logged on each trade. A tag agrees when it matches the engine at the close of the week before the trade, or at any moment in the trade's own week.</p>
+    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
+      <button type="button" class="btn" id="labChkGo" ${labBusy || !signed || !n ? "disabled" : ""}>${labChk ? "Run again" : "Run check"}</button>
+      <span class="hint" id="labBusy" style="margin:0">${esc(labBusy)}</span>
+      <span class="hint" style="margin:0">${n} forex trade${n === 1 ? "" : "s"} with a logged phase or weekly MS</span>
+    </div>
+    ${labErr ? `<p class="hint" style="color:#e5484d">${esc(labErr)}</p>` : ""}
+    ${!signed ? `<p class="hint">Sign in to load candles.</p>` : ""}</div>`;
+  if (!labChk) return head;
+  const seen = labChk.rows.filter(r => r.c),
+    cell = (a, k) => {
+      const j = a.filter(r => r.c[k] != null),
+        ok = j.filter(r => r.c[k]).length;
+      return `<td class="r num">${j.length ? `${ok} / ${j.length} <small class="hint">${fmtP(ok / j.length)}</small>` : "—"}</td>`;
+    },
+    line = (l, a) => `<tr><th style="text-align:left">${l}</th><td class="r num">${a.length}</td>${cell(a, "phaseOk")}${cell(a, "msOk")}</tr>`;
+  const groups = [
+    ["All trades", seen],
+    ["Live", seen.filter(r => r.t.mode === "live")],
+    ["Backtest", seen.filter(r => r.t.mode === "backtest")],
+    ...[1, 2, 3, 4].map(f => [`<span style="color:${LAB_PH[f]}">●</span> Logged phase ${f}`, seen.filter(r => Number(r.t.fase) === f)]),
+  ].filter(g => g[1].length);
+  const bad = seen.filter(r => r.c.phaseOk === false || r.c.msOk === false).sort((a, b) => (a.t.date < b.t.date ? 1 : -1)),
+    red = (no, x) => (no ? `<b style="color:#e5484d">${x}</b>` : x),
+    ph = c => [...(c.prev ? [c.prev.phase] : []), ...(c.cur ? c.cur.changes : [])].map(p => p || "unclear").join(" → ") || "—",
+    msN = { for: "With", against: "Against" };
+  const rows = bad
+    .map(
+      ({ t, c }) => `<tr class="clickrow" data-edit="${esc(t.id)}" tabindex="0" title="Open trade"><td class="num">${esc(t.date)}</td>
+        <td><b>${esc(t.pair)}</b> ${esc(t.dir || "")}${t.mode === "backtest" ? ` <span class="hint" style="margin:0">backtest</span>` : ""}</td>
+        <td class="num">${t.fase || "—"}</td><td class="num">${red(c.phaseOk === false, ph(c))}</td>
+        <td>${msN[t.weekly && t.weekly.ms] || "—"}</td><td>${red(c.msOk === false, c.ms.map(m => msN[m]).join(" / ") || "—")}</td>
+        <td class="r"><button type="button" class="btn small ghost" data-labchk="${esc(t.pair.toUpperCase())}|${esc(t.date)}">Chart</button></td></tr>`
+    )
+    .join("");
+  const miss = labChk.rows.length - seen.length;
+  return `${head}<div class="panel"><span class="eyebrow">Agreement · ${seen.length} trades</span>
+    <div class="tbl"><table><thead><tr><th style="text-align:left"></th><th class="r">Trades</th><th class="r">Phase agrees</th><th class="r">Weekly MS agrees</th></tr></thead><tbody>${groups.map(g => line(g[0], g[1])).join("")}</tbody></table></div>
+    <p class="hint">${miss ? `${miss} trade${miss === 1 ? "" : "s"} left out: no weekly candles around the trade date. ` : ""}Engine rules ${esc(PhaseEngine.RULES)}, on each pair's full history.</p></div>
+  <div class="panel"><span class="eyebrow">Disagreements · ${bad.length}</span>
+    ${bad.length ? `<div class="tbl"><table><thead><tr><th style="text-align:left">Date</th><th style="text-align:left">Trade</th><th style="text-align:left">Your phase</th><th style="text-align:left">Engine phase</th><th style="text-align:left">Your weekly MS</th><th style="text-align:left">Engine</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="hint">Engine phase: the phase at the close of the week before the trade, then every phase entered in the trade's week. Red is where the engine never matched your tag. Click a row to open the trade; Chart opens the pair on the Blueprint page at that date.</p>` : `<p class="hint">None: the engine matched every logged tag.</p>`}</div>`;
+}
+function labChkBind() {
+  const go = $("#labChkGo");
+  if (go) go.onclick = () => labChkRun();
+  $("#view-lab")
+    .querySelectorAll("[data-labchk]")
+    .forEach(
+      b =>
+        (b.onclick = async e => {
+          e.stopPropagation(); // not the row's "open trade"
+          const [p, date] = b.dataset.labchk.split("|");
+          if (!labSel.pairs.includes(p)) labSel.pairs.push(p);
+          labSel.view = "phases";
+          labSel.chart = p;
+          labSave();
+          if (!labResAll[p]) await labLoad([p]);
+          const R = labResAll[p];
+          if (R && R.test) {
+            const i = R.test.bars.findIndex(x => x.t + 7 * 864e5 > Date.parse(date + "T12:00:00Z"));
+            labWin = { i0: Math.max(0, (i < 0 ? R.test.bars.length : i) - 45), n: 60 };
+          }
+          labRender();
+        })
+    );
 }
 
 /* ---------- the Lab's data account: one cTrader login, linked by an admin, fetches the candles for everyone ---------- */
@@ -749,31 +1217,1319 @@ document.addEventListener("click", e => e.target.closest && e.target.closest("[d
   if (typeof show === "function") show("lab");
 })();
 
+// Situations: built step by step; lists the market situations a filter finds, to check on the chart (no trades).
+// The weeks come from the Blueprint engine on each pair's full history, with the ⚙ settings of the Blueprint page.
+function labSitView() {
+  const S = (labSel.sit = { phase: [], cont: false, fibHit: [], d: { cont: false, fibHit: [], inner: false }, look: null, pairs: [...labSel.pairs], period: null, from: "2020-04-01", to: "", ...labSel.sit }),
+    signed = typeof SB !== "undefined" && SB,
+    _ = S.cont || (S.fibHit = S.fibHit.filter(k => !LAB_SIT_PATK.includes(k))), // the pattern's levels only with a pattern (older settings had the weekly fib's 100)
+    ph = [1, 2, 3, 4].map(n => `<label class="seg"><input type="checkbox" data-lsph="${n}" ${S.phase.includes(n) ? "checked" : ""}><span>${n}</span></label>`).join(""),
+    I0 = labInd(),
+    sw = [["outer", "Outer"], ["inner", "Inner"]].map(([v, l]) => `<label class="seg"><input type="radio" name="lsSwing" data-lsswing="${v}" ${I0.fibSrc === v && I0.patSrc === v ? "checked" : ""}><span>${l}</span></label>`).join(""),
+    seg = (A, k, l, attr) => `<label class="seg"><input type="checkbox" ${attr}="${k}" ${A.includes(k) ? "checked" : ""}><span>${l}</span></label>`,
+    fh = LAB_SIT_FIB.filter(f => !LAB_SIT_PATK.includes(f[0])).map(([k, l]) => `<label class="seg"><input type="checkbox" data-lsfib="${k}" ${S.fibHit.includes(k) ? "checked" : ""}><span>${l}</span></label>`).join(""),
+    pt = `<label class="seg"><input type="checkbox" id="lsCont" ${S.cont ? "checked" : ""}><span>Continuation</span></label>`;
+  // wide screens: the filters in one bar, then the chart with the week list on its right, together one
+  // window high under the app's header (the list scrolls); narrow: everything stacked, the chart above the list
+  return `<style>
+    #view-lab{--ls-top:${labHeadH() + 12}px}
+    .ls-bar{display:flex;flex-wrap:wrap;gap:12px 16px;align-items:flex-end}
+    .ls-bar>.f{margin:0}
+    .ls-scope{display:grid;grid-template-columns:160px 1fr;column-gap:20px;margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}
+    .ls-rail{display:flex;flex-direction:column;gap:14px;padding-right:20px;border-right:2px solid var(--accent)}
+    .ls-rail .f{margin:0}
+    .ls-tf{font-family:var(--display);font-stretch:78%;font-weight:600;font-size:22px;line-height:1}
+    .ls-ind{display:grid;grid-template-columns:auto 1fr;column-gap:20px;align-items:end}
+    .ls-ind+.ls-ind{margin-top:12px}
+    .ls-ind>h3{margin:0;font-size:14px;font-weight:600;align-self:start;padding-top:1px;min-width:76px}
+    .ls-ind>div{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:flex-end}
+    .ls-ind .f{margin:0}
+    @media (max-width:599px){
+      .ls-scope,.ls-ind{grid-template-columns:1fr;row-gap:10px}
+      .ls-rail{border-right:0;padding:0 0 12px;border-bottom:2px solid var(--accent)}
+    }
+    .ls-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px}
+    .ls-head b{font-family:var(--display);font-stretch:78%;font-weight:600;font-size:22px;color:var(--ink)}
+    .ls-head>span{color:var(--muted);font-weight:500}
+    .ls-split{display:grid;gap:16px;margin-top:16px}
+    .ls-list{display:flex;flex-direction:column}
+    .ls-scroll{overflow:auto;min-height:0;flex:1}
+    .ls-list table{width:100%}
+    .ls-list th,.ls-list td{padding-left:6px;padding-right:6px;white-space:nowrap}
+    .ls-list thead th{position:sticky;top:0;z-index:1;background:var(--surface)}
+    .ls-list tbody tr{cursor:pointer}
+    .ls-list tbody tr:hover{background:rgba(127,127,127,.06)}
+    .ls-list tbody tr[aria-selected="true"]{background:rgba(127,127,127,.16);box-shadow:inset 3px 0 0 var(--accent)}
+    .ls-ph{display:inline-flex;align-items:center;gap:6px}
+    .ls-list td.ls-phc{white-space:normal;min-width:84px}
+    .ls-phc .ls-ph{gap:3px;margin-right:8px}
+    .ls-ph i{width:9px;height:9px;border-radius:50%;display:inline-block}
+    .ls-legend{position:absolute;top:26px;left:8px;z-index:2;display:flex;flex-direction:column;gap:1px;font-size:13px;color:#131722}
+    .ls-leg{display:flex;align-items:center;gap:2px;padding:1px 4px;border-radius:4px;width:max-content}
+    .ls-leg>span{margin-right:4px}
+    .ls-leg.off>span{color:rgba(19,23,34,.45)}
+    .ls-leg button{all:unset;cursor:pointer;display:inline-flex;padding:2px;border-radius:3px;color:#131722;opacity:0}
+    .ls-leg:hover,.ls-leg:focus-within{background:rgba(255,255,255,.35)}
+    .ls-leg:hover button,.ls-leg:focus-within button,.ls-leg.off button[data-lsshow],.ls-leg button[aria-expanded="true"]{opacity:1}
+    .ls-leg button:hover{background:rgba(0,0,0,.1)}
+    .ls-leg button:focus-visible{outline:2px solid #2962ff;opacity:1}
+    .ls-scroll{max-height:60vh}
+    @media (min-width:1000px){
+      .ls-split{grid-template-columns:1fr minmax(300px,400px);align-items:start}
+      .ls-list{max-height:calc(100vh - var(--ls-top,16px) - 16px)}
+      .ls-scroll{max-height:none}
+    }
+    .ls-chart>.panel,.ls-list.panel{margin:0}
+  </style>
+  <div class="panel"><h2 style="margin:0 0 12px">Situations</h2>
+    <div class="ls-bar">
+      <div class="f" style="flex:1 1 260px;max-width:420px"><span>Pairs</span>${labPairsPick(S.pairs)}</div>
+      <div class="f"><span>Period</span>${labPeriodPick(S)}</div>
+      <div class="row" style="gap:8px;align-items:center">
+        <button type="button" class="btn" id="lsGo" ${labBusy || !signed || !S.pairs.length ? "disabled" : ""}>${S.pairs.every(p => labResAll[p]) ? "Refresh" : "Load"}</button>
+        <span class="hint" id="labBusy" style="margin:0">${esc(labBusy)}</span>
+      </div>
+    </div>
+    <div class="ls-scope" role="group" aria-labelledby="lsTfW">
+      <div class="ls-rail"><div class="ls-tf" id="lsTfW">Weekly</div>
+        <div class="f"><span>Lookback (candles)</span><input type="number" min="5" step="1" id="lsLook" value="${S.look ?? ""}" placeholder="All history" style="width:136px" title="For every weekly indicator: each week is read as the indicators show it with Start N candles back set to this, on a chart at that week. Empty: all history."></div>
+        <div class="f"><span>Swings</span><div class="segs" role="radiogroup" aria-label="Weekly swings" title="For every weekly indicator that reads swings (Fib, Patterns): outer = the market structure, inner = the line chart (closes only)">${sw}</div></div></div>
+      <div>
+        <div class="ls-ind" role="group" aria-label="Blueprint"><h3>Blueprint</h3><div>
+          <div class="f"><span>Phase</span><div class="segs">${ph}</div></div>
+        </div></div>
+        <div class="ls-ind" role="group" aria-label="Fib"><h3>Fib</h3><div>
+          <div class="f"><span>Hit</span><div class="segs" title="Levels the current weekly fib has hit by the weekly close, since it was set (a new fib starts over); with Continuation, the fib of the pattern's leg 3. An FC is the previous fib's: once hit, it stays hit through the fib that follows. Ticked: all of them. None: any week.">${fh}</div></div>
+        </div></div>
+        <div class="ls-ind" role="group" aria-label="Patterns"><h3>Patterns</h3><div>
+          <div class="f"><span>Pattern</span><div class="segs" title="A weekly continuation live at the weekly close on the side the phase looks for (a BM for longs, a BW for shorts); each situation is one whole pattern (smaller ones inside it don't count). Not ticked: any week.">${pt}</div></div>
+          <div class="f"><span>Hit</span><div class="segs" title="The pattern's own levels leg 4 has come back to by the weekly close (wicks): its FS and its 100 (L1's body). Ticking one turns Continuation on.">${LAB_SIT_FIB.filter(f => LAB_SIT_PATK.includes(f[0])).map(([k, l]) => seg(S.fibHit, k, l, "data-lsfib")).join("")}</div></div>
+        </div></div>
+      </div>
+    </div>
+    <div class="ls-scope" role="group" aria-labelledby="lsTfD">
+      <div class="ls-rail"><div class="ls-tf" id="lsTfD">Daily</div>
+        <div class="f"><span>Swings</span><div class="segs" role="radiogroup" aria-label="Daily swings" title="For the daily Patterns: outer = the market structure, inner = the line chart (closes only)">${[[false, "Outer"], [true, "Inner"]].map(([v, l]) => `<label class="seg"><input type="radio" name="lsDSwing" data-lsdswing="${v ? 1 : 0}" ${!!S.d.inner === v ? "checked" : ""}><span>${l}</span></label>`).join("")}</div></div></div>
+      <div>
+        <div class="ls-ind" role="group" aria-label="Daily Fib"><h3>Fib</h3><div>
+          <div class="f"><span>Hit</span><div class="segs" title="Levels of the daily BM / BW's leg 3 (L1 to H2) hit on a day of the week: the 61.8 by leg 4, an FC by leg 5. Ticked: all of them, on the same day's pattern.">${LAB_SIT_FIB.filter(f => !LAB_SIT_PATK.includes(f[0])).map(([k, l]) => `<label class="seg"><input type="checkbox" data-lsdfib="${k}" ${S.d.fibHit.includes(k) ? "checked" : ""}><span>${l}</span></label>`).join("")}</div></div>
+        </div></div>
+        <div class="ls-ind" role="group" aria-label="Daily Patterns"><h3>Patterns</h3><div>
+          <div class="f"><span>Pattern</span><div class="segs" title="A daily BM or BW live at a daily close on any day of the week. Not ticked (and no daily Fib): any week."><label class="seg"><input type="checkbox" id="lsDCont" ${S.d.cont ? "checked" : ""}><span>Continuation</span></label></div></div>
+          <div class="f"><span>Hit</span><div class="segs" title="The daily pattern's own levels leg 4 has come back to on a day of the week (wicks): its FS and its 100 (L1's body).">${LAB_SIT_FIB.filter(f => LAB_SIT_PATK.includes(f[0])).map(([k, l]) => `<label class="seg"><input type="checkbox" data-lsdfib="${k}" ${S.d.fibHit.includes(k) ? "checked" : ""}><span>${l}</span></label>`).join("")}</div></div>
+        </div></div>
+      </div>
+    </div>
+    ${labSitDailyOn(S) && S.pairs.some(p => labResAll[p] && labResAll[p].test && !labResAll[p].dR) ? `<p class="hint" style="margin:8px 0 0">Refresh to load the daily candles (built from the 1H candles).</p>` : ""}
+    ${labErr ? `<p class="hint" style="color:#e5484d;margin:8px 0 0">${esc(labErr)}</p>` : ""}
+    ${!signed ? `<p class="hint" style="margin:8px 0 0">Sign in to load candles.</p>` : ""}</div>
+  ${labSitBody(S)}`;
+}
+// the weeks of the ticked pairs whose phase at the weekly close is a ticked phase (none ticked: every week), inside the period
+function labSitWeeks(S) {
+  const from = Date.parse(S.from || "2020-04-01"),
+    to = S.to ? Date.parse(S.to) + 864e5 : Infinity,
+    P = S.period && S.period.years.length ? S.period : null,
+    [mA, mB] = P ? Backtest.subMonths(P.sub) : [0, 12],
+
+    fibs = S.fibHit.length && !S.cont ? labSitFib : () => null, // with Continuation the Fib levels are the pattern's (labSitLegHits)
+    inPeriod = t => {
+      const d = new Date(t + 864e5); // the week's Monday (bars start Sunday evening UTC)
+      if (d < from || d >= to) return false;
+      return !P || (P.years.includes(d.getUTCFullYear()) && d.getUTCMonth() >= mA && d.getUTCMonth() < mB);
+    };
+  return S.pairs.flatMap(pair => {
+    const R = labResAll[pair];
+    if (!R || !R.test) return [];
+    const d = digitsOf(R.test.bars),
+      O = labSitOut(R, S.look),
+      // the phase it matches: the phase at the close, else one the candle passed through (a phase 2 that reaches the BOC
+      // is phase 3 there, even when it closes as phase 4); and the side that phase looks for (labSitSide)
+      PH = O.map((o, i) => (!S.phase.length || S.phase.includes(o.phase) ? o.phase : labSitPath(O, R.bars, i).find(c => S.phase.includes(c)))),
+      SD = O.map((o, i) => labSitSide({ ph: PH[i], a: o })),
+      // with Continuation: the weekly pattern on that side (a BM for longs, a BW for shorts, user 2026-12-05)
+      PU = S.cont && labSitPats(R, S.look, undefined, 1),
+      PD = S.cont && labSitPats(R, S.look, undefined, -1),
+      P = S.cont ? O.map((o, i) => (SD[i] > 0 ? PU[i] : SD[i] < 0 ? PD[i] : null)) : null,
+      F = fibs(R, S.look),
+      // with Continuation: the Fib levels of the pattern's leg 3 (its fib starts at L1 or later), so a 61.8 hit is leg 4's
+      // an FC is the previous leg's: leg 5 runs past H2 and the next pattern takes over, so the FCs of the pattern it
+      // replaced carry into it
+      prevOf = [],
+      fhOf = i => {
+        if (F) return F[i];
+        if (!P || !P[i] || !S.fibHit.length) return null;
+        const h = labSitLegHits(R.bars, P[i], i),
+          q = prevOf[i] && labSitLegHits(R.bars, prevOf[i], i);
+        return q ? { ...h, fc1: h.fc1 || q.fc1, fc2: h.fc2 || q.fc2 } : h;
+      };
+    // a replaced pattern's FCs carry only into the next one of the same direction
+    if (P) for (let i = 1, prev = null; i < P.length; i++) prevOf[i] = prev = P[i] && P[i - 1] && P[i].dir === P[i - 1].dir ? (P[i].key !== P[i - 1].key ? P[i - 1] : prev) : null;
+    return O.flatMap((o, i) => {
+      const ph = PH[i];
+      if (!o.phase || !ph || (P && !P[i]) || !inPeriod(o.t)) return [];
+      const fh = fhOf(i);
+      return !S.fibHit.length || (fh && S.fibHit.every(k => fh[k])) ? [{ pair, o, i, ph, side: SD[i], d, p: P && P[i], O, fh, inPeriod }] : [];
+    });
+  });
+}
+// situations: moments, not spans (user, 2026-12-05): the week where everything first holds, after a week where it didn't
+// or when a new weekly pattern takes over { pair, d, a = z (that week's Blueprint), n: 1, phases, p (the weekly pattern
+// with Continuation), fh, unit }. With the Daily section on: labSitDays.
+// the phases a week entered, in order (the engine's changes). One candle can pass several: a phase 2 that reaches the BOC
+// is phase 3 there and can close as phase 4, and a phase 2 that touches the BOC and comes back to the 61.8 in the same
+// candle was phase 3 there too: the engine keeps it phase 2 without logging it, so it is added here as 3 then 2 (user,
+// 2026-12-05)
+function labSitPath(O, B, i) {
+  const o = O[i],
+    p = O[i - 1];
+  if (o.changes && o.changes.length) return o.changes;
+  if (p && p.phase === 2 && o.phase === 2 && p.dir && p.boc === o.boc && !Number.isNaN(p.boc) && B[i] && (p.dir > 0 ? B[i].h >= p.boc : B[i].l <= p.boc)) return [3, 2];
+  return [];
+}
+// a week where the phase moved on: it closed in another phase or entered one
+const labSitMoved = (O, B, k, ph) => O[k].phase !== ph || labSitPath(O, B, k).length > 0;
+// what a phase did next: the first later week where it moved on { path: the phases entered that week, in order, ph: the
+// last, n: weeks later } (none yet: null). ph: the situation's phase; one the candle only passed through moves on in that
+// same week (n: 0)
+function labSitNext(O, B, i, ph = O[i].phase) {
+  if (ph !== O[i].phase) {
+    const P = labSitPath(O, B, i),
+      path = P.slice(P.lastIndexOf(ph) + 1);
+    return { path, ph: path.at(-1), n: 0 };
+  }
+  for (let k = i + 1; k < O.length; k++)
+    if (labSitMoved(O, B, k, O[i].phase)) {
+      const P = labSitPath(O, B, k),
+        path = P.length ? P : [O[k].phase];
+      return { path, ph: path.at(-1), n: k - i };
+    }
+  return null;
+}
+// the side a situation looks for (user, 2026-12-05): phases 2 and 4 with the weekly cycle, 1 and 3 against it (a bullish
+// cycle: 1 shorts, 2 longs, 3 shorts, 4 longs). 1 long, -1 short, 0 none
+const labSitSide = r => {
+  const ph = r.ph || r.a.phase,
+    d = r.a.dir || 0;
+  return !ph || !d ? 0 : ph === 2 || ph === 4 ? d : -d;
+};
+function labSitRuns(S) {
+  const pi = Object.fromEntries(S.pairs.map((p, k) => [p, k]));
+  if (labSitDailyOn(S)) return labSitDays(S).sort((x, y) => pi[x.pair] - pi[y.pair] || x.a.t - y.a.t);
+  const runs = [];
+  let last = null; // the week before: a situation is the first week of a run (same pattern) that matches
+  for (const w of labSitWeeks(S)) {
+    const cont = last && last.pair === w.pair && last.i === w.i - 1 && (last.p && last.p.key) === (w.p && w.p.key);
+    last = w;
+    if (!cont) runs.push({ pair: w.pair, d: w.d, a: w.o, z: w.o, zi: w.i, n: 1, ph: w.ph, phases: [w.ph], p: w.p, fh: w.fh, unit: "week", next: labSitNext(w.O, labResAll[w.pair].bars, w.i, w.ph) });
+  }
+  return runs.sort((x, y) => pi[x.pair] - pi[y.pair] || x.a.t - y.a.t);
+}
+// the Blueprint per week with a lookback: at every week the engine starts `look` weeks back (the Blueprint's Start N
+// weeks back on a chart at that week, like the strategy runner's lookback). Empty: all history (the Blueprint page's run).
+function labSitOut(R, look) {
+  if (!(look > 0)) return R.test.out;
+  const key = look + "|" + JSON.stringify(labEngOpts());
+  if (R.sitRoll && R.sitRoll.key === key && R.sitRoll.test === R.test) return R.sitRoll.out;
+  const B = R.bars,
+    W = 7 * 864e5,
+    last = B.length - 1,
+    pad = (labEngOpts().avgLen || 10) + 5; // weeks before the start: the average body
+  const out = B.map((b, i) => {
+    const e = PhaseEngine.create({ ...labEngOpts(), start: b.t + W - look * W });
+    let o = null;
+    for (let k = Math.max(0, i - look - pad); k <= i; k++) o = e.step(B[k], !(R.open && k === last));
+    return o;
+  });
+  R.sitRoll = { key, test: R.test, out };
+  return out;
+}
+// the weekly Patterns per week: { pat: "BM" / "BW", key } for the outermost continuation live at that week's close (a situation is a whole
+// pattern: smaller ones inside it don't split it) (null: none), as the
+// chart's Patterns shows it on a chart at that week. Empty lookback: one run over all history (every pattern's
+// at..end); a lookback: a run per week from that many candles back (like the chart's Start N back).
+// dir: only BMs (1) or BWs (-1); 0: either
+function labSitPats(R, look, inner = labInd().patSrc === "inner", dir = 0) {
+  const I = labInd(),
+    o = { inner, pcColor: I.patPc },
+    key = [look, o.inner, o.pcColor].join("|"),
+    C = (R.sitPats = R.sitPats && R.sitPats.key === key && R.sitPats.bars === R.bars ? R.sitPats : { key, bars: R.bars });
+  if (C[dir]) return C[dir];
+  const ok = p => !dir || p.dir === dir;
+  const B = R.bars,
+    // key: the pattern (its direction and H1); st: leg 1's first bar; dir, l1 (L1's bar), p100, top / topT (leg 3's extreme: H2)
+    tag = p => (p ? { pat: p.dir > 0 ? "BM" : "BW", key: p.dir + "|" + p.h1, st: p.st, sw: p.sw, h1: p.h1, h1w: p.h1w, fs: p.fs, dir: p.dir, l1: p.l1, brk: p.brk, p100: p.p100, top: p.top, topT: p.topT } : null);
+  let out;
+  if (look > 0) out = B.map((b, i) => tag(PatternsEngine.run(B.slice(0, i + 1), { ...o, from: Math.max(0, i - look + 2) }).live.find(ok)));
+  else {
+    const { live, ended } = PatternsEngine.run(B, o),
+      all = [...ended, ...live].filter(ok);
+    out = B.map((b, i) => tag(all.filter(p => p.at <= i && (p.end == null || p.end > i)).reduce((a, p) => (!a || p.at < a.at ? p : a), null)));
+  }
+  return (C[dir] = out);
+}
+// Situations' Daily section: on when Continuation or a Fib level is ticked there
+const labSitDailyOn = S => !!(S.d && (S.d.cont || S.d.fibHit.length));
+// with the Daily section on, a situation is one daily continuation: a daily BM / BW (the Daily swings) inside a weekly
+// situation (its week matches the Weekly filters at the weekly close), going its way (the weekly pattern's direction, else
+// the weekly fib's), its leg 1 in or after the first week of that weekly situation, and with Daily Fib levels ticked, all
+// of them hit on its leg 3 (an FC: also the pattern it replaced). The situation is the daily close where that first
+// holds (again after a day it didn't, or for a new daily or weekly pattern). It carries what the weekly ones do (a = z:
+// the weekly Blueprint of the day's week, at the day's time) plus the daily pattern (dm: { j, p, fh }), unit "day", and
+// wa = wz: the day's weekly bar.
+function labSitDays(S) {
+  const M = {};
+  for (const w of labSitWeeks(S)) (M[w.pair] = M[w.pair] || new Map()).set(w.i, w);
+  const runs = [],
+    wk = Backtest.KEY.W1;
+  for (const pair of S.pairs) {
+    const R = labResAll[pair],
+      W = M[pair];
+    if (!R || !R.dR || !W) continue;
+    const B = R.dR.bars,
+      PS = { 1: labSitPats(R.dR, null, !!S.d.inner, 1), "-1": labSitPats(R.dR, null, !!S.d.inner, -1), 0: labSitPats(R.dR, null, !!S.d.inner) }, // per direction
+      at = new Map(R.bars.map((b, i) => [wk(b.t), i])),
+      start = new Map(); // a matching week -> the time its weekly situation started
+    for (let i = 0, st = null; i < R.bars.length; i++) {
+      const w = W.get(i),
+        pw = W.get(i - 1);
+      if (!w) st = null;
+      else start.set(i, (st = st == null || (w.p && pw && w.p.key !== pw.p.key) ? R.bars[i].t : st));
+    }
+    let r = null;
+    const prevs = { 1: null, "-1": null, 0: null }; // per direction: the pattern the live one replaced
+    for (let j = 1; j < B.length; j++) {
+      for (const k of [1, -1, 0]) {
+        const P = PS[k];
+        prevs[k] = P[j] && P[j - 1] && P[j].key !== P[j - 1].key ? P[j - 1] : P[j] && P[j - 1] ? prevs[k] : null;
+      }
+      const i = at.get(wk(B[j].t)),
+        w = i == null ? null : W.get(i),
+        dir = w ? w.side || (w.p && w.p.dir) || w.o.dir || 0 : 0, // the side the weekly phase looks for
+        p = PS[dir][j],
+        prev = prevs[dir];
+      let ok = !!(w && p && B[p.st] && B[p.st].t >= start.get(i)),
+        fh = null;
+      if (ok && S.d.fibHit.length) {
+        const h = labSitLegHits(B, p, j),
+          q = prev && labSitLegHits(B, prev, j);
+        fh = q ? { ...h, fc1: h.fc1 || q.fc1, fc2: h.fc2 || q.fc2 } : h;
+        ok = S.d.fibHit.every(k => fh[k]);
+      }
+      if (!ok) {
+        r = null;
+        continue;
+      }
+      const cont = r && r.zj === j - 1 && r.dm.p.key === p.key && (r.p && r.p.key) === (w.p && w.p.key);
+      if (cont) {
+        r.zj = j; // still holding: the same situation
+        continue;
+      }
+      const o = { ...w.o, t: B[j].t };
+      r = { pair, d: w.d, a: o, z: o, zj: j, wa: i, wz: i, n: 1, ph: w.ph, phases: [w.ph], p: w.p, fh: w.fh, dm: { j, p, fh }, unit: "day", next: labSitNext(w.O, R.bars, i, w.ph) };
+      runs.push(r);
+    }
+  }
+  return runs;
+}
+// Continuation's Fib: the pattern's leg 3, from its 100 (L1's body) to H2 (leg 3's extreme), as of week i. After H2, leg 4
+// hits the 61.8 / 100 (against the leg) and, once the 61.8 was touched, leg 5 the −27 / −68 FC (with it). Always by the
+// wicks: with inner swings the 100 is L1's close and a close there breaks the pattern, so closes could never hit it while
+// the pattern lives (inner only decides how the pattern is found). { k: { a: L1, i: the hit's bar, v: the level, fib } }.
+function labSitLegHits(B, p, i) {
+  const d = p.dir,
+    base = p.p100,
+    ext = p.top,
+    z = p.topT;
+  if (!d || !(i > z) || Number.isNaN(base) || Number.isNaN(ext)) return {};
+  const rng = Math.abs(ext - base),
+    lvl = ext - d * 0.618 * rng,
+    fc = r => ext + (d * r) / 100 * rng,
+    fib = { dir: d, base, ext, baseT: B[p.l1].t, extT: B[z].t },
+    h = {},
+    hit = (k, j, v) => h[k] || (h[k] = { a: p.l1, i: j, v, fib });
+  for (let j = z + 1; j <= i; j++) {
+    const b = B[j],
+      back = d > 0 ? b.l : b.h, // against the leg
+      fwd = d > 0 ? b.h : b.l; // with the leg
+    if (h["61.8"] && d * (fwd - fc(27)) >= 0) hit("fc1", j, fc(27));
+    if (h["61.8"] && d * (fwd - fc(68)) >= 0) hit("fc2", j, fc(68));
+    if (d * (back - lvl) <= 0) hit("61.8", j, lvl);
+    if (d * (back - base) <= 0) hit("100", j, base);
+    if (!Number.isNaN(p.fs) && d * (back - p.fs) <= 0) hit("fs", j, p.fs); // the FS: leg 4 back to it
+  }
+  return h;
+}
+// the weekly Fib per week: which of its levels the current fib has hit by that week's close, since it was set (a new fib
+// starts over): { "61.8", "100", fc1, fc2 } each the hit (see hits) or none. An FC is the previous fib's: hit once that
+// fib's 61.8 was touched, and it stays hit through the next fib. Every touch is by the wicks (a wick is a touch, also with inner swings, user 2026-12-05). As the chart's Fib shows it on a chart
+// at that week (lookback: a run per week).
+const LAB_SIT_FIB = [["61.8", "61.8"], ["fs", "FS"], ["100", "100"], ["fc1", "−27 FC"], ["fc2", "−68 FC"]];
+// of those, the pattern's own levels (in its Patterns row, they need a pattern): the rest are its Fib's
+const LAB_SIT_PATK = ["fs", "100"];
+function labSitFib(R, look) {
+  const I = labInd(),
+    o = { pcColor: I.fibPc, inner: I.fibSrc === "inner" },
+    key = [look, o.inner, o.pcColor].join("|");
+  if (R.sitFib && R.sitFib.key === key && R.sitFib.bars === R.bars) return R.sitFib.out;
+  const B = R.bars,
+    W = 7 * 864e5,
+    hits = F => {
+      // a hit: { a: the bar its fib was set, i: the bar that hit it, v: the level } (the first hit of that fib)
+      let id = null,
+        a0 = 0,
+        h = {},
+        prev = {}; // the FCs the previous fib reached: they carry into this one
+      const hit = (into, k, i, v, f) => into[k] || (into[k] = { a: a0, i, v, fib: { dir: f.dir, base: f.base, baseT: f.baseT, ext: f.ext } });
+      const fcs = (f, b, i, into) => {
+        // an FC belongs to the fib it extends: hit once that fib's 61.8 was touched
+        if (!f || !f.dir || !into["61.8"]) return;
+        const x = f.dir > 0 ? b.h : b.l,
+          beyond = v => !Number.isNaN(v) && f.dir * (x - v) >= 0;
+        if (beyond(labFc(f, 27))) hit(into, "fc1", i, labFc(f, 27), f);
+        if (beyond(labFc(f, 68))) hit(into, "fc2", i, labFc(f, 68), f);
+      };
+      return F.map((f, i) => {
+        const k = [f.dir, f.ext, f.base].join("|"),
+          b = B[i];
+        if (k !== id) {
+          if (id !== null) fcs(F[i - 1], b, i, h); // the candle that moved the fib still counts for the old one
+          prev = { fc1: h.fc1, fc2: h.fc2 };
+          id = k;
+          a0 = i;
+          h = {};
+        }
+        if (f.dir) {
+          const lo = b.l,
+            hi = b.h,
+            back = f.dir > 0 ? lo : hi; // against the leg
+          if (f.touched) hit(h, "61.8", i, f.lvl, f); // the indicator's own touch (a wick)
+          if (!Number.isNaN(f.base) && f.dir * (back - f.base) <= 0) hit(h, "100", i, f.base, f);
+          fcs(f, b, i, h);
+        }
+        return { ...h, fc1: h.fc1 || prev.fc1, fc2: h.fc2 || prev.fc2 };
+      });
+    };
+  const out = look > 0 ? B.map((b, i) => hits(FibEngine.run(B.slice(0, i + 1), { ...o, start: b.t - look * W }))[i]) : hits(FibEngine.run(B, o));
+  R.sitFib = { key, bars: R.bars, out };
+  return out;
+}
+// the list of situations and the chart of the picked one (S.chart = { pair, t: its first week }; not in the list: the first)
+function labSitBody(S) {
+  const loaded = S.pairs.filter(p => labResAll[p] && labResAll[p].test);
+  if (!loaded.length) return S.pairs.length ? `<div class="panel"><p class="hint" style="margin:0">Load the pairs to list their situations.</p></div>` : "";
+  const W = labSitRuns(S),
+    MAX = 500,
+    missing = S.pairs.length - loaded.length,
+    many = loaded.length > 1, // one pair: no Pair column (the chart says which)
+    on = r => S.chart && S.chart.pair === r.pair && S.chart.t === r.a.t,
+    dot = p => `<i style="background:${LAB_PH[p]}"></i>`,
+    or = a => (a.length > 1 ? `${a.slice(0, -1).join(", ")} or ${a.at(-1)}` : a[0]),
+    lvs = a => a.map(k => LAB_SIT_FIB.find(f => f[0] === k)[1]).join(" and "),
+    fibK = a => a.filter(k => !LAB_SIT_PATK.includes(k)),
+    patK = a => a.filter(k => LAB_SIT_PATK.includes(k)),
+    rule = [S.phase.length ? `the Blueprint is in phase ${or(S.phase)} (or passed through it in that candle)` : "the Blueprint has a phase", S.cont ? "a weekly continuation on the side the phase looks for is live (a BM for longs, a BW for shorts)" : "", fibK(S.fibHit).length ? `${S.cont ? "the fib of its leg 3 (L1 to H2)" : "the weekly fib"} has hit ${lvs(fibK(S.fibHit))}` : "", patK(S.fibHit).length ? `its leg 4 has come back to its ${lvs(patK(S.fibHit))}` : ""].filter(Boolean).join(" and "),
+    daily = labSitDailyOn(S),
+    how = daily
+      ? `Each is the daily close where a daily BM or BW (${S.d.inner ? "inner" : "outer"} swings) first lines up inside a weekly situation: a week where, at the weekly close, ${rule}. The daily goes the side the weekly phase looks for, its leg 1 is in or after the weekly situation's first week${fibK(S.d.fibHit).length ? `, the fib of its leg 3 has hit ${lvs(fibK(S.d.fibHit))}` : ""}${patK(S.d.fibHit).length ? `, its leg 4 has come back to its ${lvs(patK(S.d.fibHit))}` : ""}. Every daily BM or BW that lines up is listed once (again if it stops and lines up later).`
+      : `Each is the weekly close where, for the first time, ${rule}: the first such week after one that didn't match${S.cont ? ", or the first one of a new BM or BW" : ""}.`;
+  if (W.length && !W.some(on)) S.chart = { pair: W[0].pair, t: W[0].a.t };
+  if (!W.length) S.chart = null;
+  const rows = W.slice(0, MAX)
+    .map(
+      (r, k) => `<tr data-lsrow="${k}" aria-selected="${on(r)}"><td class="num">${labIso(r.a.t)}${r.z.closed || daily ? "" : ` <span class="hint" style="margin:0" title="The week is still open: this can change at its close">open</span>`}</td>
+      ${many ? `<th style="text-align:left;font-weight:500">${esc(r.pair)}</th>` : ""}
+      <td class="ls-phc" title="The phases in the order they came">${r.phases.map(p => `<span class="ls-ph">${dot(p)}${p}</span>`).join("")}</td>
+      ${S.phase.length ? `<td class="ls-phc" title="The weekly phase that came next, and how many weeks later">${r.next ? `${r.next.path.map(p => `<span class="ls-ph">${dot(p)}${p}</span>`).join(`<span class="hint" style="margin:0">→</span>`)}<span class="hint num" style="margin:0">${r.next.n ? r.next.n + "w" : "same week"}</span>` : `<span class="hint" style="margin:0">—</span>`}</td>` : ""}
+      <td title="${r.a.dir > 0 ? "Bullish" : r.a.dir < 0 ? "Bearish" : "No"} cycle, phase ${r.ph || r.a.phase}">${labSitSide(r) > 0 ? `<b style="color:#089981">Long</b>` : labSitSide(r) < 0 ? `<b style="color:#f23645">Short</b>` : "—"}${r.p ? ` <span class="hint" style="margin:0">${r.p.pat}</span>` : ""}</td></tr>`
+    )
+    .join("");
+  const list = `<div class="panel ls-list" id="lsList"><p style="margin:0 0 6px">${W.length} situation${W.length === 1 ? "" : "s"}${loaded.length > 1 ? ` in ${loaded.length} pairs` : ""}${missing ? `, ${missing} not loaded` : ""}${W.length > MAX ? `, the first ${MAX} shown` : ""}</p>
+    <p class="hint" style="margin:0 0 10px">${how} ↑ ↓ steps through them.</p>
+    ${W.length ? `<div class="ls-scroll" id="lsScroll"><table><thead><tr><th style="text-align:left">${daily ? "Day" : "Week"}</th>${many ? `<th style="text-align:left">Pair</th>` : ""}<th style="text-align:left">Phase</th>${S.phase.length ? `<th style="text-align:left">Then</th>` : ""}<th style="text-align:left" title="The side the phase asks for: phases 2 and 4 go with the cycle, 1 and 3 against it">Look for</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="hint">Nothing matches. Tick other phases or widen the period.</p>`}
+    <p class="hint" style="margin:8px 0 0">${S.look > 0 ? `Each week is read as the indicators show it with Start ${S.look} candles back.` : "Each week is read with the indicators on all history."} The chart highlights the situation and draws what the filters use; the indicators can be turned on in its legend.</p></div>`;
+  return `<div class="ls-split">${labSitChart(W.find(on))}${list}</div>`;
+}
+// the chart's indicators for a situation, set for its last week tz: each like its TradingView indicator on a chart whose
+// last candle is tz: Start N back for all of them = the situation's lookback counted from tz (empty: all history), each
+// with its own candle colour: Blueprint, Market Structure, Fib and Patterns. Patterns (patterns.pine,
+// PatternsEngine) and the tables as on tz (like TradingView's bar replay there); the other indicators draw every week.
+function labSitChartRun(R, tz, look) {
+  const I = labInd(),
+    key = [tz, look, JSON.stringify(I)].join("|");
+  if (R.sitChart && R.sitChart.key === key && R.sitChart.test0 === R.test) return R.sitChart.R;
+  const W = 7 * 864e5,
+    Z = Math.max(0, R.bars.findIndex(b => b.t === tz)),
+    out = look > 0 ? PhaseEngine.run(R.bars, { ...labEngOpts(), start: tz + W - look * W, lastOpen: R.open }) : R.test.out,
+    msOut = PhaseEngine.run(R.bars, { ...labEngOpts(), pcColor: I.msPc, start: look > 0 ? tz - look * W : -Infinity, lastOpen: R.open }),
+    fib = FibEngine.run(R.bars, { pcColor: I.fibPc, inner: I.fibSrc === "inner", start: look > 0 ? tz - look * W : -Infinity, lastOpen: R.open }),
+    pats = PatternsEngine.run(R.bars.slice(0, Z + 1), { inner: I.patSrc === "inner", pcColor: I.patPc, from: look > 0 ? Z - look + 2 : 0 });
+  R.sitChart = { key, test0: R.test, R: { ...R, test: { ...R.test, out, fib, msOut, pats, at: Z } } };
+  return R.sitChart.R;
+}
+// the Situations chart on daily candles (the Weekly / Daily switch): the weekly Blueprint's phase and levels on each of
+// its days, Market Structure, Fib and Patterns run on the daily candles (the Daily section's swings), cut after the
+// situation's last day
+function labSitChartRunD(R, zt) {
+  const D = R.dR,
+    I = labInd(),
+    inner = !!labSel.sit.d.inner,
+    key = [zt, inner, JSON.stringify(I)].join("|");
+  if (R.sitChartD && R.sitChartD.key === key && R.sitChartD.D === D && R.sitChartD.test0 === R.test) return R.sitChartD.R;
+  const wk = Backtest.KEY.W1,
+    O = R.test.out,
+    wi = new Map(R.bars.map((b, i) => [wk(b.t), i])),
+    none = { ...O[0], phase: 0, lvl: NaN, boc: NaN, base: NaN, ext: NaN, dir: 0 },
+    out = D.bars.map(b => {
+      const o = O[wi.get(wk(b.t))];
+      return o ? { ...o, dot3: false, swing: 0, leg: null, changes: [], bos: false } : none;
+    }),
+    Z = Math.max(0, D.bars.findLastIndex(b => b.t <= zt)),
+    msOut = PhaseEngine.run(D.bars, { ...labEngOpts(), pcColor: I.msPc }),
+    fib = FibEngine.run(D.bars, { pcColor: I.fibPc, inner }),
+    pats = PatternsEngine.run(D.bars.slice(0, Z + 1), { inner, pcColor: I.patPc, from: 0 });
+  R.sitChartD = { key, D, test0: R.test, R: { ...R, test: { ...R.test, bars: D.bars, out, fib, msOut, pats, at: Z, tf: "D" } } };
+  return R.sitChartD.R;
+}
+// the daily candles for the chart's Daily view (from the 1H candles), loaded on demand
+async function labSitLoadD(pair) {
+  const R = labResAll[pair];
+  if (!R || R.dR || labBusy) return;
+  labBusy = `Loading ${pair} daily…`;
+  labRender();
+  try {
+    R.dR = { bars: labTfData(await labBars(pair, "H1"), "D1").bars };
+  } catch (e) {
+    labErr = `${pair}: ${e.message || e}`;
+  }
+  labBusy = "";
+  labWin = null;
+  if (tab === "lab") labRender();
+}
+// the chart of the picked situation: its weeks marked, the indicators set for its last week; that week's phase and
+// levels in the title
+function labSitChart(r) {
+  const R0 = r && labResAll[r.pair],
+    dv = labSel.sit.ctf === "D" && R0 && R0.dR, // the Daily view
+    day = r && r.unit === "day",
+    zt = r && (day ? r.z.t : r.z.t + 7 * 864e5 - 1), // the situation's last moment
+    R = R0 && R0.test ? (dv ? labSitChartRunD(R0, zt) : labSitChartRun(R0, day ? R0.bars[r.wz].t : r.z.t, labSel.sit.look)) : null;
+  labRes = R;
+  // each view draws its own timeframe only (user, 2026-12-05): the weekly pattern and weekly Fib hits on weekly candles,
+  // the daily pattern and daily Fib hits (the Daily section's) on daily candles
+  const inner = labInd().fibSrc === "inner",
+    leg = h => {
+      if (h.fib.extT) return h.fib; // Continuation: the pattern's leg, its ends known
+      const F = h.fib,
+        B = R0.bars,
+        a = B.findIndex(b => b.t >= F.baseT),
+        x = B.findIndex((b, j) => j >= a && j <= h.i && (inner ? b.c : F.dir > 0 ? b.h : b.l) === F.ext); // the 0: the leg's extreme
+      return { ...F, baseT: a < 0 ? B[h.a].t : B[a].t, extT: B[x < 0 ? h.a : x].t };
+    },
+    name = k => LAB_SIT_FIB.find(f => f[0] === k)[1],
+    dm = r && r.dm,
+    DT = j => R0.dR.bars[Math.max(0, Math.min(R0.dR.bars.length - 1, j))].t,
+    T = j => R0.bars[Math.max(0, Math.min(R0.bars.length - 1, j))].t,
+    hits = !r ? [] : dv ? (dm && dm.fh ? labSel.sit.d.fibHit.flatMap(k => (dm.fh[k] ? [{ i: DT(dm.fh[k].i), v: dm.fh[k].v, label: name(k), fib: dm.fh[k].fib }] : [])) : []) : r.fh ? labSel.sit.fibHit.flatMap(k => (r.fh[k] ? [{ i: T(r.fh[k].i), v: r.fh[k].v, label: name(k), fib: leg(r.fh[k]) }] : [])) : [];
+  // the view's pattern, legs 1-3 (leg 1 start, H1, L1, H2) and its FS / 100 (bar times)
+  const P = dv ? dm && dm.p : r && r.p,
+    pat = P ? { dir: P.dir, name: P.pat, pts: [[(dv ? DT : T)(P.st), P.sw, ""], [(dv ? DT : T)(P.h1), P.h1w, "H1"], [(dv ? DT : T)(P.l1), P.brk, "L1"], [(dv ? DT : T)(P.topT), P.top, "H2"]].filter(q => !Number.isNaN(q[1])), fs: P.fs, p100: P.p100 } : null;
+  // on daily candles a weekly situation is its week's days; on weekly candles a daily one is its week
+  // with a phase ticked (weekly view): the Blueprint cycle the phase belongs to, as at the moment: its leg (100 to 0),
+  // 61.8 and BOC, drawn on until the cycle changes
+  // and how long the phase lasted from the moment (its first week) to the week before the next phase
+  let cyc = null,
+    span = null;
+  if (R && !dv && labSel.sit.phase.length) {
+    const O = R.test.out,
+      Z = R.test.at;
+    let e = Z;
+    while (e + 1 < O.length && !labSitMoved(O, R.test.bars, e + 1, O[Z].phase)) e++;
+    if (O[Z] && r.ph && r.ph !== O[Z].phase) span = { a: R.test.bars[Z].t, z: R.test.bars[Z].t, ph: r.ph, n: 0 }; // passed through within the week
+    else if (O[Z] && O[Z].phase) span = { a: R.test.bars[Z].t, z: R.test.bars[e].t, ph: O[Z].phase, n: e - Z + 1, running: e === O.length - 1 };
+  }
+  if (R && !dv && labSel.sit.phase.length && !pat) {
+    // (with a pattern drawn, its own levels say it: no Blueprint cycle on top, user 2026-12-05)
+    const B = R.test.bars,
+      O = R.test.out,
+      Z = R.test.at,
+      c = O[Z];
+    if (c && c.dir && !Number.isNaN(c.ext) && !Number.isNaN(c.base)) {
+      let e = Z;
+      while (e + 1 < O.length && O[e + 1].ext === c.ext && O[e + 1].base === c.base) e++;
+      const a = Math.max(0, B.findIndex(b => b.t >= c.baseT)),
+        x = B.findIndex((b, j) => j >= a && j <= Z && (c.dir > 0 ? b.h : b.l) === c.ext);
+      cyc = { dir: c.dir, base: c.base, ext: c.ext, lvl: c.lvl, boc: c.boc, baseT: B[a].t, extT: B[x < 0 ? Z : x].t, bocT: Number.isNaN(c.bocT) ? B[a].t : c.bocT, end: B[e].t, baseBos: c.baseBos };
+      // phase 2: the 61.8 touch (its first week)
+      if (c.phase === 2 && (r.ph || 2) === 2) cyc.touch = { t: B[Z].t, v: c.lvl, label: "61.8 touched" };
+      // phase 3: the BOC touch (the BOC as it stood before that week)
+      if ((r.ph || c.phase) === 3) {
+        const boc = O[Z - 1] && !Number.isNaN(O[Z - 1].boc) ? O[Z - 1].boc : c.boc;
+        if (!Number.isNaN(boc)) cyc.touch = { t: B[Z].t, v: boc, label: "BOC touched" };
+      }
+      // phase 4: the candle that broke, at its close: past the 0 (a new extreme), past the BOC, or a phase 2 that failed
+      // (closed back past its break level), each against the cycle as it stood before that week
+      if ((r.ph || c.phase) === 4 && O[Z - 1] && O[Z - 1].dir) {
+        const q = O[Z - 1],
+          v = B[Z].c,
+          past = l => !Number.isNaN(l) && q.dir * (v - l) > 0;
+        cyc.touch = { t: B[Z].t, v, label: past(q.ext) ? "Closed past the 0" : past(q.boc) ? "Closed past the BOC" : "Phase 2 failed" };
+      }
+    }
+  }
+  labMark = labRes ? [dv || !day ? r.a.t : R0.bars[r.wa].t, dv ? zt : day ? R0.bars[r.wz].t : r.z.t, [P ? (dv ? "D " : "") + P.pat : "", cyc && cyc.touch ? cyc.touch.label : "", labSitSide(r) > 0 ? "look for longs" : labSitSide(r) < 0 ? "look for shorts" : ""].filter(Boolean).join(", ") || "Here", hits, pat, span, cyc] : null;
+  labBare = true;
+  if (!labRes) return "";
+  const title = `<span class="ls-head" style="display:flex"><b>${esc(r.pair)}</b><span class="num">${labIso(r.a.t)}, ${day ? "daily" : "weekly"} close${r.z.closed || day ? "" : ", open week"}</span></span>`;
+  return `<div class="ls-chart">${labChartPanel(labRes, title, "")}</div>`;
+}
+function labSitBind() {
+  const S = labSel.sit;
+  $("#view-lab").querySelectorAll("[data-lsctf]").forEach(
+    el =>
+      (el.onchange = () => {
+        S.ctf = el.dataset.lsctf;
+        labSave();
+        labWin = null;
+        const r = labRes && labResAll[labRes.pair];
+        if (S.ctf === "D" && r && !r.dR) labSitLoadD(r.pair);
+        else labRender();
+      })
+  );
+  labPairsBind(() => S.pairs, ps => (S.pairs = ps));
+  labPeriodBind(() => (labSave(), labRender()), S);
+  $("#view-lab").querySelectorAll("[data-lsph]").forEach(
+    el =>
+      (el.onchange = () => {
+        const n = +el.dataset.lsph;
+        S.phase = (S.phase.includes(n) ? S.phase.filter(x => x !== n) : [...S.phase, n]).sort();
+        labSave();
+        labRender();
+      })
+  );
+  $("#view-lab").querySelectorAll("[data-lsswing]").forEach(
+    el =>
+      (el.onchange = () => {
+        labSel.ind = { ...(labSel.ind || {}), fibSrc: el.dataset.lsswing, patSrc: el.dataset.lsswing };
+        labSave();
+        labRunAll(); // the Fib runs with the engine
+        labWin = null;
+        labRender();
+      })
+  );
+  $("#view-lab").querySelectorAll("[data-lsfib]").forEach(
+    el =>
+      (el.onchange = () => {
+        const k = el.dataset.lsfib;
+        S.fibHit = S.fibHit.includes(k) ? S.fibHit.filter(x => x !== k) : LAB_SIT_FIB.map(f => f[0]).filter(x => x === k || S.fibHit.includes(x));
+        if (S.fibHit.some(x => LAB_SIT_PATK.includes(x))) S.cont = true; // the pattern's levels need a pattern
+        labSave();
+        labRender();
+      })
+  );
+  const dc = $("#lsDCont");
+  if (dc) dc.onchange = () => ((S.d = { ...S.d, cont: dc.checked }), labSave(), labRender());
+  $("#view-lab").querySelectorAll("[data-lsdswing]").forEach(el => (el.onchange = () => ((S.d = { ...S.d, inner: el.dataset.lsdswing === "1" }), labSave(), labRender())));
+  $("#view-lab").querySelectorAll("[data-lsdfib]").forEach(
+    el =>
+      (el.onchange = () => {
+        const k = el.dataset.lsdfib,
+          f = S.d.fibHit;
+        S.d = { ...S.d, fibHit: f.includes(k) ? f.filter(x => x !== k) : LAB_SIT_FIB.map(q => q[0]).filter(x => x === k || f.includes(x)) };
+        labSave();
+        labRender();
+      })
+  );
+  const ct = $("#lsCont");
+  if (ct) ct.onchange = () => ((S.cont = ct.checked), S.cont || (S.fibHit = S.fibHit.filter(x => !LAB_SIT_PATK.includes(x))), labSave(), labRender());
+  $("#view-lab").querySelectorAll("[data-lslook]").forEach(el => (el.onchange = () => ((S.look = el.value === "" ? null : Math.max(5, Math.round(+el.value))), (labWin = null), labSave(), labRender())));
+  const lk = $("#lsLook");
+  if (lk) lk.onchange = () => ((S.look = lk.value === "" ? null : Math.max(5, Math.round(+lk.value))), (labWin = null), labSave(), labRender());
+  const go = $("#lsGo");
+  if (go) go.onclick = () => labLoad(S.pairs.slice());
+  $("#view-lab").querySelectorAll("[data-lsrow]").forEach(tr => (tr.onclick = () => labSitPick(+tr.dataset.lsrow)));
+  labSitShowRow();
+  $("#view-lab").querySelectorAll("[data-lsshow]").forEach(
+    b =>
+      (b.onclick = () => {
+        S.layers = { ...labSitShow(), [b.dataset.lsshow]: !labSitShow()[b.dataset.lsshow] };
+        labSave();
+        labRender();
+      })
+  );
+  $("#view-lab").querySelectorAll("[data-lscog]").forEach(b => (b.onclick = () => ((labCog = labCog === b.dataset.lscog ? false : b.dataset.lscog), labRender())));
+  if (labRes) {
+    labChartPanelBind();
+    // the chart was sized before the page had its layout: size it to its box now
+    const box = $("#labChartBox");
+    if (box) box.innerHTML = labChartNow();
+  }
+}
+// pick the k-th listed situation: its chart, the list keeps its scroll and shows the row
+function labSitPick(k) {
+  const S = labSel.sit,
+    W = labSitRuns(S).slice(0, 500),
+    r = W[Math.max(0, Math.min(W.length - 1, k))];
+  if (!r) return;
+  S.chart = { pair: r.pair, t: r.a.t };
+  labWin = null; // a new view, around the marked week
+  labSave();
+  const l0 = $("#lsScroll"),
+    st = l0 ? l0.scrollTop : 0,
+    y = scrollY;
+  labRender();
+  const l = $("#lsScroll");
+  if (l) l.scrollTop = st;
+  scrollTo(scrollX, y);
+  labSitShowRow();
+}
+// the picked week's row in view inside the list (the list scrolls, the page does not)
+function labSitShowRow() {
+  const l = $("#lsScroll"),
+    r = l && l.querySelector('tr[aria-selected="true"]');
+  if (!r || l.scrollHeight <= l.clientHeight) return;
+  const L = l.getBoundingClientRect(),
+    R = r.getBoundingClientRect(),
+    head = l.querySelector("thead").getBoundingClientRect().height;
+  if (R.top < L.top + head) l.scrollTop -= L.top + head - R.top + 8;
+  else if (R.bottom > L.bottom) l.scrollTop += R.bottom - L.bottom + 8;
+}
+// ↑ / ↓: the previous / next listed situation (not while typing in a field)
+document.addEventListener("keydown", e => {
+  if ((e.key !== "ArrowUp" && e.key !== "ArrowDown") || typeof tab === "undefined" || tab !== "lab" || labSel.view !== "sit" || labFull) return;
+  if (e.target.closest && e.target.closest("input,select,textarea,[contenteditable]")) return;
+  const cur = document.querySelector('#lsList tr[aria-selected="true"]');
+  if (!cur) return;
+  e.preventDefault();
+  labSitPick(+cur.dataset.lsrow + (e.key === "ArrowDown" ? 1 : -1));
+});
+
+/* ---------- the Forex Lab, redone on the Invest Lab's shape: filters per timeframe narrow down the times a setup is
+   valid (History: one pair, its chart and those periods). The old lab under labRender's return is kept, not shown ---------- */
+const FX_TF = [["W", "Weekly", "W", "W1"], ["D", "Daily", "D", "D1"], ["H4", "4 Hour", "4H", "H4"]]; // the funnel, top down: key, name, short, candle period; one with no filter is skipped
+const FX_DUR = { W: 5 * 864e5, D: 864e5, H4: 4 * 36e5 }; // the last candle's length (the others end where the next starts)
+// History's pairs: the 28 majors and crosses, gold, and any other pair in the journal
+const FX_PAIRS = "AUDCAD AUDCHF AUDJPY AUDNZD AUDUSD CADCHF CADJPY CHFJPY EURAUD EURCAD EURCHF EURGBP EURJPY EURNZD EURUSD GBPAUD GBPCAD GBPCHF GBPJPY GBPNZD GBPUSD NZDCAD NZDCHF NZDJPY NZDUSD USDCAD USDCHF USDJPY XAUUSD".split(" ");
+const fxPairList = () => [...new Set([...FX_PAIRS, ...labPairList()])].sort();
+const fxData = {}; // pair -> { loading, err, bars: { W, D, H4 }, ms: { W, D, H4 }, valid }
+let fxView = null, // the chart's view { i0, n (candles), lo, hi (prices) }; null = fit
+  fxFull = false; // the chart over the whole screen
+// closed candles, each with its end; the running one is left out
+const fxClosed = (rows, tf) => rows.map((r, i) => ({ t: r[0], o: r[1], h: r[2], l: r[3], c: r[4], end: rows[i + 1]?.[0] ?? r[0] + FX_DUR[tf] })).filter(b => b.end <= Date.now());
+// market structure as spans in time (as the Invest Lab's): bullish after a confirmed HH, bearish after a confirmed LL
+// (outer swings, closed candles) -> [{ dir (1 | -1), from, to (Infinity = now) }]
+function fxSpans(bars, dirs) {
+  const out = [];
+  bars.forEach((b, i) => {
+    const cur = out[out.length - 1];
+    if (!dirs[i] || cur?.dir === dirs[i]) return;
+    if (cur) cur.to = b.end;
+    out.push({ dir: dirs[i], from: b.end, to: Infinity });
+  });
+  return out;
+}
+// a pair's structure per timeframe: d.ms (the spans) and d.line (the MS line's swing points: { t, end of its candle, p })
+// the weekly lookback (the indicators' Start N candles back; empty: all history): every week is read as a chart at that
+// week shows it with the structure starting that many candles back
+const fxLook = () => Math.max(0, Math.round(+labSel.fxLook || 0));
+// the weekly MS line as the lookback reads it: for the picked period at its last week (the structure that held it),
+// with none picked at the latest week, as a chart there shows it with Start N candles back
+function fxLookLine(d, w) {
+  const B = d.bars.W,
+    look = fxLook(),
+    k = w && w.to !== Infinity ? B.findLastIndex(b => b.end < w.to) : B.length - 1,
+    i = Math.max(k, w ? B.findIndex(b => b.end > w.from) : 0, 0),
+    a = Math.max(0, i - look - 5);
+  if (d.lookLine?.key !== `${look}|${i}`) d.lookLine = { key: `${look}|${i}`, pts: PatternsEngine.run(B.slice(a, i + 1), { from: Math.max(0, i - look + 2 - a) }).msLine.map(q => ({ t: B[q.i + a].t, p: q.p })) };
+  return d.lookLine.pts;
+}
+function fxStruct(d) {
+  d.ms = {};
+  d.line = {};
+  const look = (d.look = fxLook());
+  for (const [tf] of FX_TF) {
+    const B = d.bars[tf],
+      r = PatternsEngine.run(B);
+    // weekly with a lookback: a run per week, from that many candles back
+    // the structure turns at the break, before the swing is confirmed (user, 2026-12-08: weekly, then all three)
+    const k = "msEarly";
+    const ms = tf === "W" && look ? B.map((b, i) => (a => PatternsEngine.run(B.slice(a, i + 1), { from: Math.max(0, i - look + 2 - a) })[k][i - a])(Math.max(0, i - look - 5))) : r[k];
+    d.ms[tf] = fxSpans(B, ms);
+    d.line[tf] = r.msLine.map(q => ({ t: B[q.i].t, end: B[q.i].end, p: q.p }));
+  }
+}
+async function fxLoad(pair) {
+  const d = (fxData[pair] = { loading: `Loading ${pair}…` });
+  labRender();
+  try {
+    d.bars = {};
+    for (const [tf, , short, period] of FX_TF) {
+      d.bars[tf] = fxClosed(await labBars(pair, period, p => {
+        d.loading = `Loading ${pair} ${short}… ${Math.round(p * 100)}%`;
+        const el = $("#fxBusy");
+        if (el) el.textContent = d.loading;
+      }), tf);
+      if (!d.bars[tf].length) throw new Error(`no ${short} candles for ${pair} at this broker`);
+    }
+    fxStruct(d);
+  } catch (e) {
+    d.err = e.message || String(e);
+  }
+  d.loading = "";
+  if (tab === "lab") labRender();
+}
+// the times every ticked filter holds, newest first: [{ key, from, to (Infinity = now), why (what ended it) }]
+function fxValid(d) {
+  if (d.look !== fxLook()) fxStruct(d), (d.valid = null);
+  const sel = labSel.fxMs || {},
+    lvls = fxLvls(),
+    sws = fxSws(),
+    fib = fxFib(),
+    fsFib = fxFsFib(),
+    s1 = fxS1Fib(),
+    memo = JSON.stringify([sel, fxContOn(), fxRevOn(), lvls, sws, fib, fsFib, s1, fxIhs(), fxRevSws(), fxLook(), fxRevS2()]);
+  if (d.valid?.memo !== memo) {
+    // the weekly continuation on: its periods (the Invest Lab's 6M BM rules on the weekly, touches read on the 4H:
+    // PhaseA.periodsOn), else all of time; then cut down to where the MS filters hold
+    // outer and inner swings: either one (both ticked: the periods of both, one found by both listed once, as outer)
+    // the Fib narrows them: only the part where the same pattern's fib level (Invest rules too) is touched and holds
+    const on = (sw, lv) => {
+      const o = { inner: sw === "inner", fib, zone: true, tf: "W", sub: FX_DUR.H4, slack: 0 },
+        // the FS fib: only the patterns whose FS lies inside that fib zone (at or under the level, top to 100)
+        inFs = q => !fsFib || q.lvl !== "FS" || (t => q.bm.fs <= t - (fsFib / 100) * (t - q.bm.p100))(q.bm.topP ?? q.bm.pts[3][1]),
+        ps = PhaseA.periodsOn(d.bars.W, d.bars.H4, { ...o, lvls: lv }).filter(inFs);
+      if (!fib) return ps;
+      const fs = PhaseA.periodsOn(d.bars.W, d.bars.H4, { ...o, lvls: ["FIB"] });
+      return ps.flatMap(q =>
+        fs
+          .filter(x => x.bm.pts[0][0] === q.bm.pts[0][0] && x.from < q.to && q.from < x.to)
+          .map(x => ({ ...q, key: `${q.key}|f${x.from}`, from: Math.max(q.from, x.from), to: Math.min(q.to, x.to), why: x.to < q.to ? x.why.replace("FIB", `fib ${fib}`) : q.why, fib: x.price }))
+      );
+    };
+    const cont = () => {
+      const out = [];
+      for (const sw of sws)
+        for (const q of on(sw, lvls)) if (!out.some(x => x.lvl === q.lvl && x.from === q.from && x.to === q.to && x.price === q.price)) out.push({ ...q, sw, key: sw === "inner" ? `i:${q.key}` : q.key });
+      return out;
+    };
+    // the weekly reversal (an IHS, the Patterns engine's): from the weekly close that breaks its neck until it completes
+    // or ends. Its level is S1: the body edge of the nearest shoulder zone. S1 inside fib: only the shoulders at or under
+    // that fib level count; the fib runs from the high of the candle that breaks the neck (wick) = 0 to the head (body)
+    // = 100 (user, 2026-12-08)
+    const rev = () => {
+      const out = [],
+        B = d.bars.W;
+      // its swings (user, 2026-12-08: "add outer / inner to reversals"; what they mean is my reading): the head and S1
+      // have to be swing lows of the ticked kind. Outer: lows of the market structure (the MS line's). Inner: lows of the
+      // line chart (a close under the closes on both sides), the candle itself or the one next to it, as the head is read
+      // by wick. A kink is no swing: it has its own toggle and passes
+      const r = PatternsEngine.run(B, { kinks: fxIhsOn("kinks"), kinkPace: +fxIhs().kinkPace || 0, pullbacks: fxIhsOn("pullbacks") }),
+        L = r.msLine,
+        outer = new Set(L.filter((q, j) => (j ? q.p < L[j - 1].p : L[1] && q.p < L[1].p)).map(q => q.i)),
+        inner = new Set();
+      for (let i = 1, k = 0, dir = 0; i < B.length; i++) {
+        const dd = Math.sign(B[i].c - B[i - 1].c);
+        if (!dd) continue;
+        if (dd === 1 && dir === -1) for (let j = k; j < i; j++) inner.add(j); // the low close (and its equals)
+        (dir = dd), (k = i);
+      }
+      // the candle itself or the one next to it: the engine marks a shoulder by its close, the swing low's wick can be a
+      // candle later (CADCHF 2014-01: shoulder candle 01-19, the structure's low 01-26)
+      const isSw = (sw, i) => (S => S.has(i) || S.has(i - 1) || S.has(i + 1))(sw === "outer" ? outer : inner);
+      for (const sw of fxRevSws()) {
+        for (const x of [...r.revs, ...r.revDone]) {
+          if (x.k !== -1) continue;
+          const hi = B[x.at].h,
+            hb = Math.min(B[x.headT].c, x.headT ? B[x.headT - 1].c : B[x.headT].o), // no-gap body: opens at the close before
+            lv = hi - (s1 / 100) * (hi - hb),
+            zs = isSw(sw, x.headT) && !(sw === "outer" && x.pull) ? x.zones.filter(z => (z.kink || z.pull ? sw === "inner" : isSw(sw, z.s1T)) && (!s1 || z.zb <= lv)) : [],
+            seen = B[x.at].end,
+            to = x.end == null ? Infinity : B[x.end].end,
+            headT = B[x.headT].t,
+            price = zs.length ? Math.max(...zs.map(z => z.zb)) : NaN,
+            // S2 (user, 2026-12-08): only from the right shoulder, the first 4H touch of S1's top edge after the break
+            from = !fxRevS2() || !zs.length ? seen : (q => (q ? q.t : Infinity))(d.bars.H4.find(q => q.t >= seen && q.l <= price));
+          if (!zs.length || to <= from || out.some(q => q.rev.headT === headT && q.from === from && q.to === to)) continue;
+          out.push({ key: `${sw === "inner" ? "i:" : ""}IHS@${from}`, lvl: "IHS", sw, price, from, to, why: to === Infinity ? "" : x.done ? "completed" : x.expired ? "continuation above the neck" : x.replaced ? "lower head" : "W close under the head", rev: { s2: fxRevS2(), seen, head: x.head, headT, hi, hiT: B[x.at].t, hb, fib: s1 ? lv : null, zones: zs.map(z => ({ t: B[z.s1T].t, zb: z.zb, zw: z.zw })) } });
+        }
+      }
+      return out;
+    };
+    // the lookback on a pattern (user, 2026-12-08: the structure matters when the pattern forms): it counts when, in the
+    // week it appears, its first candle (a continuation's leg 1 start, a reversal's first shoulder) is inside the
+    // lookback, as a chart at that week shows it with Start N candles back. After that it lives by its own rules
+    const look = fxLook(),
+      inLook = q => {
+        if (!look) return [q];
+        const W = d.bars.W,
+          t0 = q.rev ? Math.min(q.rev.headT, ...q.rev.zones.map(z => z.t)) : q.bm.pts[0][0],
+          seen = q.rev ? q.rev.seen : q.bm.seenT,
+          i = W.findIndex(b => b.end >= seen);
+        return i < 0 || W.findIndex(b => b.t >= t0) >= i - look + 2 ? [q] : [];
+      };
+    const base = fxPatOn() ? [...(fxContOn() ? cont() : []), ...(fxRevOn() ? rev() : [])].flatMap(inLook) : [{ key: "MS", lvl: "MS", price: null, from: -Infinity, to: Infinity, why: "" }];
+    d.valid = { memo, list: PhaseA.narrow(base, d.ms, sel, (tf, dir) => `${FX_TF.find(x => x[0] === tf)[2]} MS turned ${dir === 1 ? "bearish" : "bullish"}`).sort((x, y) => y.from - x.from) };
+  }
+  return d.valid.list;
+}
+const fxLvls = () => ["FS", "100"].filter(k => (labSel.fxLvl || []).includes(k)); // the continuation's ticked variants
+// its swings: outer (the market structure's) and / or inner (the line chart's); outer when nothing is saved
+const fxSws = () => (s => (s.length ? s : ["outer"]))(["outer", "inner"].filter(k => (labSel.fxSw || ["outer"]).includes(k)));
+// Pattern's Fib number (user, 2026-12-08): how far the correction has to come, 0 to 100 (0 or empty: none). It narrows
+// the continuation's periods, by the pattern's own fib under the Invest rules (PhaseA.periodsOn, "FIB"): 0 = the top as
+// it stood at the touch, 100 = the continuation's 100
+const fxFib = () => Math.max(0, Math.min(100, +labSel.fxFib || 0));
+// the FS fib (user, 2026-12-08: "does it lay inside"): the continuation's FS has to lie inside the fib zone, from this number to 100
+// only with the FS variant ticked, and only for its periods
+const fxFsFib = () => (fxLvls().includes("FS") ? Math.max(0, Math.min(100, +labSel.fxFsFib || 0)) : 0);
+// the weekly continuation filter is on: Pattern ticked, and Continuation under it
+const fxContOn = () => !!(labSel.fxPat && labSel.fxCont);
+// the reversal's IHS options, as the Invest Lab's and the Patterns indicator's: kinks as shoulders, their pace limit
+// (x the weeks from the kink to the head, "" = none), pullback IHSs
+const fxIhs = () => ({ kinks: true, kinkPace: 1, pullbacks: false, ...(labSel.fxIhs || {}) });
+// a kink and a pullback IHS are always inner (user, 2026-12-08): only with Inner ticked, and never as an outer reversal
+const fxIhsOn = k => fxRevSws().includes("inner") && !!fxIhs()[k];
+// the reversal's swings: outer and / or inner, both when nothing is saved; one always stays ticked
+const fxRevSws = () => (q => (q.length ? q : ["outer", "inner"]))(["outer", "inner"].filter(k => (labSel.fxRevSw || ["outer", "inner"]).includes(k)));
+const fxRevS2 = () => !!(fxRevOn() && labSel.fxRevS2);
+const fxRevOn = () => !!(labSel.fxPat && labSel.fxRev);
+const fxPatOn = () => fxContOn() || fxRevOn();
+// S1 inside fib (reversal): 0 or empty = any shoulder
+const fxS1Fib = () => (fxRevOn() ? Math.max(0, Math.min(100, +labSel.fxS1Fib || 0)) : 0);
+const fxRevSum = () => (fxRevOn() ? `reversal${fxRevS2() ? " S2" : ""}${fxRevSws().length === 1 ? ` ${fxRevSws()[0]}` : ""}${fxS1Fib() ? ` · S1 in ${fxS1Fib()}` : ""}` : "");
+const fxContSum = () => [fxContSum0(), fxRevSum()].filter(Boolean).join(" · ") + (fxContOn() && fxSws().join() !== "outer" ? ` · ${fxSws().join(" / ")}` : "");
+const fxContSum0 = () => (fxContOn() ? `continuation${fxLvls().length ? ` ${fxLvls().join(" / ")}` : ""}${fxFib() ? ` · fib ${fxFib()}` : ""}${fxFsFib() ? ` · FS in ${fxFsFib()}` : ""}` : "");
+const FX_LVL_COL = { BM: "#2962ff", FS: "#f5c518", 100: "#ff7a2f", IHS: "#2962ff", MS: "#fff" }; // as the Invest Lab's: bullish blue, FS yellow, 100 orange
+const fxFilterOn = () => fxPatOn() || FX_TF.some(([tf]) => (labSel.fxMs || {})[tf]);
+const fxWhen = t => (t === Infinity ? "now" : Number.isFinite(t) ? new Date(t).toISOString().slice(0, 16).replace("T", " ") : "–");
+const fxCnt = (B, t) => {
+  // candles closed at t
+  let lo = 0,
+    hi = B.length;
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (B[m].end <= t) lo = m + 1;
+    else hi = m;
+  }
+  return lo;
+};
+// History's chart, drawn and handled like the Invest Lab's (invPlot): grey paper, blue / red candles by the previous
+// close, scroll to zoom, drag to move, drag the prices to stretch, double-click to fit
+const FX_SPAN = { W: 156, D: 200, H4: 240 }; // candles in view at the start
+const fxTfNow = d => (d.bars[labSel.fxTf] ? labSel.fxTf : "D");
+const fxFirst = (B, t) => {
+  // the first candle starting at or after t
+  let a = 0,
+    z = B.length;
+  while (a < z) {
+    const m = (a + z) >> 1;
+    if (B[m].t < t) a = m + 1;
+    else z = m;
+  }
+  return a;
+};
+function fxPlot(d) {
+  const tf = fxTfNow(d),
+    bars = d.bars[tf],
+    len = bars.length,
+    W = 1000,
+    box = document.getElementById("fxChartBox"),
+    boxW = fxFull ? innerWidth - 40 : box?.clientWidth || ($("#view-lab")?.clientWidth || W) - 36,
+    K = W / Math.max(200, boxW), // chart units per screen pixel
+    px = n => +(n * K).toFixed(1),
+    H = fxFull ? Math.max(340, Math.round(K * (innerHeight - 90))) : Math.round((W * 9) / 16), // 16:9, like a standard monitor
+    R = Math.round(60 * K),
+    T = Math.round(10 * K),
+    Bm = Math.round(20 * K),
+    ps = fxFilterOn() ? fxValid(d) : [],
+    w = ps.find(p => p.key === labSel.fxPer);
+  if (!fxView) {
+    const n = Math.min(len, FX_SPAN[tf]);
+    fxView = { i0: len - n, n };
+    if (w) {
+      // the picked period, filling about two thirds of the chart: more of the run-up before it than of what came
+      // after, and one valid now at the right. On the weekly chart a continuation shows whole, from its first leg; on
+      // the daily and 4H that would be months of candles, so there the period itself is what is fitted
+      const now = w.to === Infinity,
+        a = Math.min(len - 1, fxCnt(bars, w.from), w.bm && tf === "W" ? fxFirst(bars, w.bm.pts[0][0]) : Infinity, w.rev && tf === "W" ? fxFirst(bars, Math.min(w.rev.headT, ...w.rev.zones.map(z => z.t))) : Infinity),
+        z = now ? len - 1 : Math.max(a, fxCnt(bars, w.to) - 1),
+        core = z - a + 1,
+        m = Math.max({ W: 40, D: 60, H4: 90 }[tf], Math.round(core * 1.5));
+      fxView = { i0: now ? z + Math.max(3, Math.round(m * 0.08)) + 1 - m : a - (m - core) * 0.6, n: m };
+    }
+  }
+  const v = fxView;
+  v.n = Math.max(Math.min(len, 8), Math.min(len * 2, v.n));
+  v.i0 = Math.max(Math.min(3, len) - v.n, Math.min(len - Math.min(3, len), v.i0));
+  const s0 = Math.max(0, Math.ceil(v.i0 - 0.5)),
+    B = bars.slice(s0, Math.max(s0, Math.floor(v.i0 + v.n + 0.5))),
+    off = s0 - v.i0;
+  if (v.lo == null && B.length) {
+    // the picked continuation's levels stay in view: all of them on the weekly chart, on the daily and 4H only the
+    // period's own level (a far 100 would squash the candles)
+    const lv = w?.rev ? (tf === "W" ? [w.rev.head, w.price] : [w.price]) : !w?.bm ? [] : tf === "W" ? [w.bm.fs, w.bm.p100, ...(w.bm.bocT === Infinity ? [] : [w.bm.boc])] : [w.price ?? w.fib ?? w.bm.fs],
+      a0 = Math.min(...B.map(b => b.l), ...lv),
+      a1 = Math.max(...B.map(b => b.h), ...lv),
+      r = a1 - a0 || 0.01;
+    v.lo = a0 - r * 0.05;
+    v.hi = a1 + r * 0.08;
+  }
+  const { lo, hi } = v,
+    y = p => T + ((hi - p) / (hi - lo)) * (H - T - Bm),
+    dx = (W - R) / v.n,
+    x = i => dx * (i + off + 0.5), // i: a candle's place in B
+    X = j => x(j - s0), // j: its place in all the candles
+    bw = Math.max(1, dx * 0.6),
+    dg = digitsOf(bars);
+  Object.assign(fxPlot, { W, H, R, T, Bm });
+  const candles = B.map((b, i) => {
+    const pc = i + s0 > 0 ? bars[i + s0 - 1].c : b.o,
+      // no gaps: each candle opens at the previous close, its wick stretched to reach it (drawing only)
+      o = labSel.fxNoGap !== false ? pc : b.o, // on unless switched off
+      top = y(Math.max(o, b.c));
+    return `<line x1="${x(i)}" x2="${x(i)}" y1="${y(Math.max(b.h, o))}" y2="${y(Math.min(b.l, o))}" stroke="#2e2e2e"/><rect x="${x(i) - bw / 2}" y="${top}" width="${bw}" height="${Math.max(1, y(Math.min(o, b.c)) - top)}" fill="${b.c >= pc ? "#4b77ef" : "#e75f61"}" stroke="#2e2e2e"/>`;
+  }).join("");
+  // only the picked period is marked (user, 2026-12-08, as the Invest chart): a band from its start to its end
+  const bands = (w ? [w] : [])
+    .map(p => {
+      const a = X(fxCnt(bars, p.from)) - dx / 2,
+        z = p.to === Infinity ? X(len - 1) + dx / 2 : X(fxCnt(bars, p.to)) - dx / 2;
+      return z > a && z > 0 && a < W - R ? `<rect x="${a}" y="${T}" width="${z - a}" height="${H - T - Bm}" fill="${FX_LVL_COL[p.lvl] || "#fff"}" fill-opacity="${p.lvl === "MS" ? 0.38 : 0.3}"><title>${p.lvl === "MS" ? "Filters match" : p.lvl === "IHS" ? "Weekly reversal" : p.price == null ? "Weekly continuation" : `Weekly continuation at the ${p.lvl} (${labFmt(p.price, dg)})`}: ${fxWhen(p.from)} to ${p.to === Infinity ? "now" : `${fxWhen(p.to)}, ${p.why}`}</title></rect>` : "";
+    })
+    .join("");
+  // the picked period's weekly continuation, drawn as the Invest chart draws its BM (so as the Patterns indicator
+  // does): the zone between the FS and the 100, FS solid from H1 and 100 dashed from L1 to the period's end with their
+  // names there, the BOC once it can be retested, the variant's level in the price column. Legs (4 and 5 dashed: still
+  // forming) and the BM tag on the weekly chart only
+  let bmLeg = "", // under the candles
+    bmSvg = "", // over them
+    axTag = ""; // in the price column
+  if (w?.bm && B.length) {
+    const col = FX_LVL_COL.BM,
+      // a weekly point on this timeframe: the candle inside that week with the high (or low)
+      at = (t, top) => {
+        let k = -1;
+        for (let i = fxFirst(bars, t); i < len && bars[i].t < t + 6.9 * 864e5; i++) if (k < 0 || (top ? bars[i].h > bars[k].h : bars[i].l < bars[k].l)) k = i;
+        return k < 0 ? Math.max(0, bars.findLastIndex(q => q.t <= t)) : k;
+      },
+      [st, h1, l1, top0] = w.bm.pts,
+      // an FS / 100 period has its own top: the body close as it stood at the touch, on the candle that made it
+      segTop = w.bm.topW != null,
+      top = segTop ? [top0[0], w.bm.topP] : top0,
+      ix = [at(st[0], false), at(h1[0], true), at(l1[0], false), segTop ? Math.max(0, bars.findLastIndex(q => q.t <= w.bm.topW)) : at(top0[0], true)],
+      end = w.to === Infinity ? len - 1 : Math.max(ix[2], bars.findLastIndex(q => q.t < w.to)),
+      a = X(end) + dx / 2, // the drawing's right end: the period's end
+      zx = X(ix[1]) - dx / 2, // the blue zone runs as far as the FS line: from H1's candle (user, 2026-12-08)
+      f = px(11),
+      yFs = y(w.bm.fs),
+      y100 = y(w.bm.p100),
+      yl = w.price == null ? NaN : y(w.price),
+      P = [st, h1, l1, top].map(([, q], k) => [X(ix[k]), y(q)]),
+      onW = tf === "W";
+    bmLeg = `<rect x="${zx}" y="${Math.min(yFs, y100)}" width="${Math.max(0, a - zx)}" height="${Math.abs(y100 - yFs)}" fill="${col}" fill-opacity=".12"/>`;
+    if (onW) {
+      bmLeg += `<path d="M${P.map(q => q.join(",")).join("L")}" fill="none" stroke="${col}" stroke-width="2"/>`;
+      const last = Math.min(w.bm.endT === Infinity ? len - 1 : bars.findLastIndex(q => q.t < w.bm.endT), segTop && w.to !== Infinity ? bars.findLastIndex(q => q.t <= w.to) : len - 1);
+      let k4 = -1,
+        k5 = -1;
+      for (let k = ix[3] + 1; k <= last; k++) if (k4 < 0 || bars[k].l < bars[k4].l) k4 = k;
+      for (let k = k4 + 1; k4 >= 0 && !w.bm.bos && k <= last; k++) if (k5 < 0 || bars[k].h > bars[k5].h) k5 = k;
+      if (k4 >= 0) bmLeg += `<path d="M${P[3].join(",")}L${X(k4)},${y(bars[k4].l)}${k5 >= 0 ? `L${X(k5)},${y(bars[k5].h)}` : ""}" fill="none" stroke="${col}" stroke-width="2" stroke-dasharray="6 4"/>`;
+    }
+    const tw = f * 2.2,
+      th = f * 1.45,
+      ty = P[3][1] - th - px(4),
+      yBoc = y(w.bm.boc),
+      iBoc = w.bm.bocAt == null ? ix[3] : at(w.bm.bocAt, true),
+      boc = w.bm.bocT <= Math.min(w.to, Date.now());
+    bmSvg = `<path d="M${X(ix[1]) - dx / 2},${yFs}H${a}" stroke="${col}" stroke-width="2"/><path d="M${X(ix[2]) - dx / 2},${y100}H${a}" stroke="${col}" stroke-width="1" stroke-dasharray="4 3"/>
+      <text x="${a + px(3)}" y="${yFs + f / 3}" style="font-size:${f}px" fill="${col}">FS</text><text x="${a + px(3)}" y="${y100 + f / 3}" style="font-size:${f}px" fill="${col}">100</text>
+      ${boc ? `<path d="M${X(iBoc) - dx / 2},${yBoc}H${a}" stroke="#000" stroke-width="1.5"/><text x="${a + px(3)}" y="${yBoc + f / 3}" style="font-size:${f}px" fill="#000">BOC</text>` : ""}
+      ${w.why === "new high" && w.bm.topP != null ? `<path d="M${X(ix[3]) - dx / 2},${y(w.bm.topP)}H${a}" stroke="#000" stroke-width="1" stroke-dasharray="2 3"/><text x="${a + px(3)}" y="${y(w.bm.topP) - px(4)}" style="font-size:${f}px" fill="#000">new high</text>` : ""}
+      ${w.fib != null ? `<path d="M${X(fxCnt(bars, w.from)) - dx / 2},${y(w.fib)}H${a}" stroke="${col}" stroke-width="1.5" stroke-dasharray="2 3"/><text x="${a + px(3)}" y="${y(w.fib) + f / 3}" style="font-size:${f}px" fill="${col}">${fxFib()}</text>` : ""}
+      ${onW ? `<rect x="${P[3][0] - tw / 2}" y="${ty}" width="${tw}" height="${th}" rx="${px(3)}" fill="${col}"/><text x="${P[3][0]}" y="${ty + th * 0.74}" text-anchor="middle" style="font-size:${f}px" fill="#fff">BM</text>` : ""}`;
+    if (yl > T && yl < H - Bm) axTag = `<rect x="${W - R + 1}" y="${yl - px(9)}" width="${R - 2}" height="${px(18)}" rx="${px(3)}" fill="${col}"/><text x="${W - R + px(6)}" y="${yl + px(4)}" style="font-size:${f}px" fill="#fff">${labFmt(w.price, dg)}</text>`;
+  }
+  // the picked reversal, as the Invest Lab draws an IHS: its shoulder zones to the period's end, its head, S1's price tag
+  if (w?.rev && B.length) {
+    const col = FX_LVL_COL.IHS,
+      f = px(11),
+      a = X(w.to === Infinity ? len - 1 : Math.max(0, bars.findLastIndex(q => q.t < w.to))) + dx / 2,
+      inWk = (t, top) => (k => (k < 0 ? 0 : k))(bars.reduce((m, q, i) => (q.t >= t && q.t < t + 6.9 * 864e5 && (m < 0 || (top ? q.h > bars[m].h : q.l < bars[m].l)) ? i : m), -1)),
+      hx = X(inWk(w.rev.headT, false)),
+      bx = X(inWk(w.rev.hiT, true)),
+      yl = y(w.price);
+    bmLeg = w.rev.zones.map(z => `<rect x="${X(fxFirst(bars, z.t)) - dx / 2}" y="${Math.min(y(z.zb), y(z.zw))}" width="${Math.max(0, a - X(fxFirst(bars, z.t)) + dx / 2)}" height="${Math.max(1, Math.abs(y(z.zw) - y(z.zb)))}" fill="${col}" fill-opacity=".18" stroke="${col}" stroke-opacity=".5"/>`).join("");
+    bmSvg = `<path d="M${hx - dx},${y(w.rev.head)}H${hx + dx}" stroke="${col}" stroke-width="2"/><text x="${hx}" y="${y(w.rev.head) + f * 1.3}" text-anchor="middle" style="font-size:${f}px" fill="${col}">IHS</text>
+      <path d="M${X(fxCnt(bars, w.from)) - dx / 2},${yl}H${a}" stroke="${col}" stroke-width="2"/><text x="${a + px(3)}" y="${yl + f / 3}" style="font-size:${f}px" fill="${col}">S1</text>
+      ${w.rev.fib != null ? `<path d="M${hx},${y(w.rev.hb)}L${bx},${y(w.rev.hi)}" stroke="${col}" stroke-width="1" stroke-dasharray="4 3"/><path d="M${bx},${y(w.rev.fib)}H${a}" stroke="${col}" stroke-width="1.5" stroke-dasharray="2 3"/><text x="${a + px(3)}" y="${y(w.rev.fib) + f / 3}" style="font-size:${f}px" fill="${col}">${fxS1Fib()}</text>` : ""}`;
+    if (yl > T && yl < H - Bm) axTag = `<rect x="${W - R + 1}" y="${yl - px(9)}" width="${R - 2}" height="${px(18)}" rx="${px(3)}" fill="${col}"/><text x="${W - R + px(6)}" y="${yl + px(4)}" style="font-size:${f}px" fill="#fff">${labFmt(w.price, dg)}</text>`;
+  }
+  // the MS line, on its own timeframe only: drawn while this chart's timeframe has its MS filter ticked
+  const rank = FX_TF.findIndex(q => q[0] === tf),
+    pts = (labSel.fxMs || {})[tf] ? (tf === "W" && fxLook() ? fxLookLine(d, w) : d.line[tf]).map(q => [fxFirst(bars, q.t), q.p]) : [],
+    seg = pts.filter((q, j) => (pts[j + 1]?.[0] ?? q[0]) >= s0 && (pts[j - 1]?.[0] ?? q[0]) <= s0 + B.length),
+    lines = seg.length > 1 ? `<polyline fill="none" stroke="#fff" stroke-opacity=".4" stroke-width="${px(1.6)}" stroke-linejoin="round" points="${seg.map(([j, p]) => `${X(j)},${y(p)}`).join(" ")}"><title>${FX_TF[rank][2]} MS</title></polyline>` : "";
+  // round prices at least 55 screen pixels apart
+  const yt = [],
+    raw = ((hi - lo) * px(55)) / (H - T - Bm),
+    e10 = 10 ** Math.floor(Math.log10(raw)),
+    st = [1, 2, 5, 10].map(m => m * e10).find(q => q >= raw);
+  for (let p = Math.ceil(lo / st) * st; p < hi; p += st) y(p) > T + px(8) && y(p) < H - Bm - px(8) && yt.push(p);
+  // time marks where the year, month or day turns (by how much time is in view), at least 70 screen pixels apart
+  const days = B.length ? (B[B.length - 1].t - B[0].t) / 864e5 : 0,
+    MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+    part = t => {
+      const q = new Date(t + 3 * 36e5); // a day starts at 17:00 New York: its date is the day it ends in
+      return days > 900 ? [q.getUTCFullYear(), `${q.getUTCFullYear()}`] : days > 70 ? [q.getUTCFullYear() * 12 + q.getUTCMonth(), q.getUTCMonth() ? MON[q.getUTCMonth()] : `${q.getUTCFullYear()}`] : [Math.floor((t + 3 * 36e5) / 864e5), `${q.getUTCDate()} ${MON[q.getUTCMonth()]}`];
+    },
+    marks = [];
+  B.forEach((b, i) => {
+    if (!i || part(b.t)[0] === part(B[i - 1].t)[0]) return;
+    const xx = x(i) - dx / 2;
+    if (!marks.length || xx - marks[marks.length - 1][0] >= px(70)) marks.push([xx, part(b.t)[1]]);
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${FX_TF[rank][1]} candles of ${esc(labSel.fxPair)}" style="display:block;background:#9c9c9c;border-radius:6px;--line:rgba(0,0,0,.14);--muted:#2b2b2b">
+  <style>#fxChartBox line,#fxChartBox rect{vector-effect:non-scaling-stroke}</style>
+  ${yt.map(p => `<line x1="0" x2="${W - R}" y1="${y(p)}" y2="${y(p)}" stroke="var(--line)"/><text x="${W - R + px(6)}" y="${y(p) + px(4)}" style="font-size:${px(11)}px" fill="var(--muted)">${p.toFixed(dg)}</text>`).join("")}
+  ${marks.map(([xx, l]) => `<line x1="${xx}" x2="${xx}" y1="${T}" y2="${H - Bm}" stroke="var(--line)" stroke-dasharray="2 3"/><text x="${xx + px(3)}" y="${H - px(6)}" style="font-size:${px(11)}px" fill="var(--muted)">${l}</text>`).join("")}
+  <defs><clipPath id="fxClip"><rect x="0" y="${T}" width="${W - R}" height="${H - T - Bm}"/></clipPath></defs>
+  <g clip-path="url(#fxClip)">${bands}${bmLeg}${candles}${lines}${bmSvg}</g>${axTag}
+  <line id="fxCross" x1="-10" x2="-10" y1="${T}" y2="${H - Bm}" stroke="var(--muted)" stroke-dasharray="3 3" pointer-events="none"/>
+  <g id="fxCrossY" visibility="hidden" pointer-events="none"><line x1="0" x2="${W - R}" y1="0" y2="0" stroke="var(--muted)" stroke-dasharray="3 3"/><rect x="${W - R + 1}" y="${-px(9)}" width="${R - 2}" height="${px(18)}" rx="${px(3)}" fill="#d1d4dc"/><text x="${W - R + px(6)}" y="${px(4)}" style="font-size:${px(11)}px" fill="#131722"></text></g></svg>`;
+}
+// full screen, as the Invest chart's: the chart's panel over the whole screen, Esc leaves it
+function fxFullSet(on) {
+  fxFull = on;
+  const fs = document.fullscreenElement;
+  if (on && !fs && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+  if (!on && fs) document.exitFullscreen().catch(() => {});
+  fxView = null;
+  labRender();
+}
+document.addEventListener("fullscreenchange", () => !document.fullscreenElement && fxFull && fxFullSet(false));
+document.addEventListener("keydown", e => e.key === "Escape" && fxFull && fxFullSet(false));
+window.addEventListener("resize", () => typeof tab !== "undefined" && tab === "lab" && $("#fxChartBox") && labRender());
+function fxPlotBind(d) {
+  const box = $("#fxChartBox"),
+    info = $("#fxInfo");
+  if (!box) return;
+  const bars = d.bars[fxTfNow(d)],
+    dg = digitsOf(bars),
+    idle = info ? info.innerHTML : "",
+    redraw = () => (box.innerHTML = fxPlot(d));
+  redraw();
+  const at = e => {
+    const { W, R } = fxPlot,
+      r = box.getBoundingClientRect(),
+      u = (((e.clientX - r.left) / r.width) * W) / (W - R),
+      i = Math.floor(fxView.i0 + u * fxView.n);
+    return { u, i, r, ok: u >= 0 && u < 1 && i >= 0 && i < bars.length };
+  };
+  box.onwheel = e => {
+    e.preventDefault();
+    const { u } = at(e),
+      n = fxView.n * (e.deltaY > 0 ? 1.15 : 1 / 1.15);
+    Object.assign(fxView, { i0: fxView.i0 + u * fxView.n - u * n, n });
+    redraw();
+  };
+  let drag = null;
+  box.onpointerdown = e => {
+    drag = { x: e.clientX, y: e.clientY, i0: fxView.i0, lo: fxView.lo, hi: fxView.hi, axis: at(e).u >= 1, moved: false };
+    box.setPointerCapture(e.pointerId);
+  };
+  box.onpointermove = e => {
+    const { W, H, R, T, Bm } = fxPlot,
+      a = at(e);
+    if (drag) {
+      const dy = e.clientY - drag.y;
+      if (Math.abs(e.clientX - drag.x) > 3 || Math.abs(dy) > 3) drag.moved = true;
+      if (!drag.moved) return;
+      if (drag.axis) {
+        const mid = (drag.lo + drag.hi) / 2,
+          half = ((drag.hi - drag.lo) / 2) * Math.exp(dy * 0.006);
+        Object.assign(fxView, { lo: mid - half, hi: mid + half });
+      } else {
+        const shift = (dy / ((a.r.height * (H - T - Bm)) / H)) * (drag.hi - drag.lo);
+        fxView.i0 = drag.i0 - ((e.clientX - drag.x) / a.r.width) * (W / (W - R)) * fxView.n;
+        Object.assign(fxView, { lo: drag.lo + shift, hi: drag.hi + shift });
+      }
+      box.style.cursor = "grabbing";
+      return redraw();
+    }
+    const cy = $("#fxCrossY"),
+      fy = ((e.clientY - a.r.top) / a.r.height) * H,
+      inY = fy >= T && fy <= H - Bm;
+    if (cy) {
+      cy.setAttribute("visibility", inY && a.u >= 0 && a.u < 1 ? "visible" : "hidden");
+      cy.setAttribute("transform", `translate(0,${fy.toFixed(1)})`);
+      cy.querySelector("text").textContent = (fxView.hi - ((fy - T) / (H - T - Bm)) * (fxView.hi - fxView.lo)).toFixed(dg);
+    }
+    const cross = $("#fxCross");
+    if (!a.ok) return cross && (cross.setAttribute("x1", -10), cross.setAttribute("x2", -10));
+    const cx = (W - R) * ((a.i - fxView.i0 + 0.5) / fxView.n),
+      b = bars[a.i];
+    if (cross) cross.setAttribute("x1", cx), cross.setAttribute("x2", cx);
+    // the candle's time and every timeframe's MS then (as known at its start: turns at closes before it)
+    const msAt = FX_TF.map(([tf, , short]) => {
+      const q = d.ms[tf].find(z => z.from <= b.t && b.t < z.to);
+      return q ? `${short} <b style="color:${q.dir === 1 ? "#4b77ef" : "#e75f61"}">${q.dir === 1 ? "▲" : "▼"}</b>` : "";
+    })
+      .filter(Boolean)
+      .join(" ");
+    if (info) info.innerHTML = `${fxWhen(b.t)}${msAt ? ` · MS ${msAt}` : ""}`;
+  };
+  box.onpointerleave = () => {
+    $("#fxCrossY")?.setAttribute("visibility", "hidden");
+    $("#fxCross")?.setAttribute("x1", -10);
+    $("#fxCross")?.setAttribute("x2", -10);
+    if (info) info.innerHTML = idle;
+  };
+  box.onpointerup = () => ((drag = null), (box.style.cursor = "crosshair"));
+  box.ondblclick = () => ((fxView = null), redraw());
+}
+function fxHistory(signed) {
+  const pair = labSel.fxPair,
+    d = fxData[pair],
+    ready = d && !d.loading && !d.err,
+    tf = labSel.fxTf || "D";
+  let per = "";
+  if (ready && fxFilterOn()) {
+    const ps = fxValid(d),
+      MAX = 300;
+    per = `<div class="panel"><h2>Valid periods</h2>${
+      ps.length
+        ? `<p class="hint">${ps.length} on ${esc(pair)}${ps.length > MAX ? `, the last ${MAX} shown` : ""}. Click one to see it on the chart.</p><div class="invscanlist"><table class="invtab"><thead><tr>${fxPatOn() ? `<th>Variant</th>${fxSws().length > 1 ? "<th>Swings</th>" : ""}<th>Level</th>${fxFib() ? `<th>Fib ${fxFib()}</th>` : ""}` : ""}<th>Valid from</th><th>Until</th><th>Ended by</th></tr></thead><tbody>${ps
+            .slice(0, MAX)
+            .map(p => `<tr class="clickrow${p.key === labSel.fxPer ? " sel" : ""}" data-fxper="${p.key}" tabindex="0">${fxPatOn() ? `<td><i style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;background:${FX_LVL_COL[p.lvl]}"></i>${p.lvl === "BM" ? "Continuation" : p.lvl === "IHS" ? (p.rev.s2 ? "Reversal S2" : "Reversal") : p.lvl}</td>${fxSws().length > 1 ? `<td>${p.sw === "inner" ? "Inner" : "Outer"}</td>` : ""}<td class="num">${p.price == null ? "–" : labFmt(p.price, digitsOf(d.bars.W))}</td>${fxFib() ? `<td class="num">${p.fib == null ? "–" : labFmt(p.fib, digitsOf(d.bars.W))}</td>` : ""}` : ""}<td>${fxWhen(p.from)}</td><td>${p.to === Infinity ? "<b>valid now</b>" : fxWhen(p.to)}</td><td>${p.why}</td></tr>`)
+            .join("")}</tbody></table></div>`
+        : `<p class="hint">No time on ${esc(pair)} where every ticked filter holds.</p>`
+    }</div>`;
+  }
+  return {
+    bar: `<div class="panel"><form class="invbar" id="fxForm" style="margin:0"><select id="fxPair" aria-label="Pair" style="width:auto">${fxPairList().map(p => `<option${p === pair ? " selected" : ""}>${p}</option>`).join("")}</select><button class="btn small" type="submit" ${signed && !d?.loading ? "" : "disabled"}>Load</button><span class="hint" id="fxBusy" style="margin:0">${!signed ? "Sign in to load candles." : d?.loading ? esc(d.loading) : d?.err ? `<span style="color:var(--bad)">${esc(d.err)}</span>` : ""}</span></form></div>`,
+    body: ready
+      ? `<div class="panel" ${fxFull ? `style="position:fixed;inset:0;z-index:100;margin:0;border-radius:0;overflow:auto"` : ""}><div class="invtools"><span class="eyebrow">${esc(pair)}</span>
+        <div class="segs" role="radiogroup" aria-label="Candles">${FX_TF.map(([k, , s]) => `<label class="seg"><input type="radio" name="fxTf" value="${k}" ${tf === k ? "checked" : ""}><span>${s}</span></label>`).join("")}</div>
+        <button type="button" class="btn small ghost" id="fxFit" title="Fit: the picked period, else the latest candles (double-click the chart does the same)">Fit</button>
+        <button type="button" class="btn small ${fxFull ? "" : "ghost"}" id="fxFull" title="${fxFull ? "Exit full screen (Esc)" : "Full screen"}" aria-label="Full screen" aria-pressed="${fxFull}">⛶</button></div>
+        <p id="fxInfo" class="hint num">Scroll to zoom · drag to move · drag the prices to stretch · double-click to reset</p>
+        <div style="position:relative"><div id="fxChartBox" style="touch-action:none;cursor:crosshair;user-select:none"></div>
+        <div style="position:absolute;right:6px;bottom:6px;display:flex;gap:4px"><label class="seg" title="Each candle opens at the previous close"><input type="checkbox" id="fxNoGap" ${labSel.fxNoGap !== false ? "checked" : ""}/><span style="padding:3px 10px;font-size:12px">No gaps</span></label></div></div>${fxFilterOn() ? "" : `<p class="hint">Tick a filter in Analysis to see when it holds.</p>`}</div>${per}`
+      : "",
+  };
+}
+function fxHistoryBind(v, signed) {
+  const pair = labSel.fxPair,
+    d = fxData[pair],
+    go = () => (labSave(), labRender());
+  v.querySelector("#fxPair").onchange = e => ((labSel.fxPair = e.target.value), (labSel.fxPer = null), (fxView = null), go());
+  v.querySelector("#fxForm").onsubmit = e => (e.preventDefault(), signed && fxLoad(labSel.fxPair));
+  if (signed && !d) return void fxLoad(pair);
+  if (!d || d.loading || d.err) return;
+  v.querySelectorAll('input[name="fxTf"]').forEach(i => (i.onchange = () => ((labSel.fxTf = i.value), (fxView = null), go())));
+  fxPlotBind(d);
+  v.querySelector("#fxNoGap").onchange = e => ((labSel.fxNoGap = e.target.checked), go()); // the view stays as it is
+  v.querySelector("#fxFull").onclick = () => fxFullSet(!fxFull);
+  v.querySelector("#fxFit").onclick = () => ((fxView = null), labRender());
+  v.querySelectorAll("[data-fxper]").forEach(
+    tr =>
+      (tr.onclick = tr.onkeydown = e => {
+        if (e.type === "keydown" && e.key !== "Enter") return;
+        const p = fxValid(d).find(q => q.key === tr.dataset.fxper);
+        labSel.fxPer = p.key === labSel.fxPer ? null : p.key; // again: unpick it
+        fxView = null;
+        go();
+      })
+  );
+}
+
 function labRender() {
-  labPhCol();
   const v = $("#view-lab");
+  const fxTab = labSel.fxTab || "bt",
+    signed = typeof SB !== "undefined" && SB,
+    fxMs = labSel.fxMs || {}; // timeframe -> 1 bullish / -1 bearish / 0 off
+  labSel.fxPair ||= labSel.pair || "EURUSD";
+  const hist = fxTab === "ticker" ? fxHistory(signed) : null,
+    listY = v.querySelector(".invscanlist")?.scrollTop || 0;
+  v.innerHTML = `<nav class="invnav" role="tablist" aria-label="Forex lab">${[
+    ["bt", "Backtest"],
+    ["ticker", "History"],
+    ["scan", "Screener"],
+  ]
+    .map(([k, l]) => `<button role="tab" type="button" data-fxtab="${k}" aria-selected="${k === fxTab}">${l}</button>`)
+    .join("")}</nav>${hist ? hist.bar : ""}
+    <details class="panel" id="fxFoldA"${(v.querySelector("#fxFoldA")?.open ?? true) ? " open" : ""}><summary style="cursor:pointer;font-family:var(--display);font-stretch:85%;font-weight:600;font-size:16px"><span style="margin-left:4px">Analysis</span><span class="sumval" style="margin-left:12px">${
+      [...FX_TF.filter(([tf]) => fxMs[tf]).map(([tf, , s]) => `${s} ${fxMs[tf] === 1 ? "bullish" : "bearish"}`), fxContSum() && `W ${fxContSum()}`].filter(Boolean).join(" · ") || "no filters"
+    }</span></summary><div style="height:14px"></div>
+      ${FX_TF.map(([tf, name]) => {
+        const was = v.querySelector(`#fxMs${tf}`),
+          on = fxMs[tf] || 0,
+          sum = [on ? (on === 1 ? "MS bullish" : "MS bearish") : "", tf === "W" ? fxContSum() : ""].filter(Boolean).join(" · "),
+          // weekly: the continuation (a bullish M: leg 1 up, leg 2 down, leg 3 closing above leg 1's high), alone or at its FS / 100
+          pat =
+            tf !== "W"
+              ? ""
+              : `<div class="f"><span>Pattern</span><div class="segs"><label class="seg" title="Filter on a weekly pattern: ticking it shows the patterns to pick from"><input type="checkbox" id="fxPat" ${labSel.fxPat ? "checked" : ""}/><span>Pattern</span></label>${labSel.fxPat ? `<i class="fxsep" aria-hidden="true"></i><label class="seg" title="A weekly continuation is live: from the weekly close that makes it until it ends"><input type="checkbox" id="fxCont" ${labSel.fxCont ? "checked" : ""}/><span>Continuation</span></label><label class="seg" title="A weekly reversal (inverse head and shoulders) is live: from the weekly close that breaks its neck until it completes or ends"><input type="checkbox" id="fxRev" ${labSel.fxRev ? "checked" : ""}/><span>Reversal</span></label>` : ""}</div></div>
+            ${fxContOn() ? `<div class="fxnest" role="group" aria-label="Weekly continuation"><b class="fxtag">Continuation</b><div class="f"><span>Swings</span><div class="segs" role="group" aria-label="Swings (either one)">${[["outer", "Outer", "Swings of the market structure (candle-colour highs and lows)"], ["inner", "Inner", "Swings of the line chart (closes only)"]].map(([k, l, ti]) => `<label class="seg" title="${ti}"><input type="checkbox" name="fxSw" value="${k}" ${fxSws().includes(k) ? "checked" : ""}/><span>${l}</span></label>`).join("")}</div></div><div class="f"><span>Variants</span><div class="segs" role="group" aria-label="Variants (either one)">${["FS", "100"].map(k => `<label class="seg" title="From a touch of the continuation's ${k} (read on the 4H)"><input type="checkbox" name="fxLvl" value="${k}" ${fxLvls().includes(k) ? "checked" : ""}/><span>${k}</span></label>`).join("")}</div></div><div class="f"><span>Fib zone</span><input type="number" id="fxFib" min="0" max="100" step="any" inputmode="decimal" placeholder="any" value="${esc(String(labSel.fxFib ?? ""))}" style="width:6em" aria-label="How far the correction has to come" title="How far the correction has to come: the continuation only counts while price has come into its fib zone, from this level down (0 = the top, 100 = the continuation's 100). Empty: no matter how far"/></div>${fxLvls().includes("FS") ? `<div class="f"><span>FS inside fib</span><input type="number" id="fxFsFib" min="0" max="100" step="any" inputmode="decimal" placeholder="any" value="${esc(String(labSel.fxFsFib ?? ""))}" style="width:6em" aria-label="The FS has to lie inside this fib zone" title="Only continuations whose FS lies inside the fib zone: at or under this fib level (0 = the top, 100 = the continuation's 100). Empty: wherever the FS is"/></div>` : ""}</div>` : ""}
+            ${fxRevOn() ? `<div class="fxnest" role="group" aria-label="Weekly reversal"><b class="fxtag">Reversal</b><div class="f"><span>Swings</span><div class="segs" role="group" aria-label="Reversal swings (either one)">${[["outer", "Outer", "The head and S1 are lows of the market structure"], ["inner", "Inner", "The head and S1 are lows of the line chart (closes only)"]].map(([k, l, ti]) => `<label class="seg" title="${ti}"><input type="checkbox" name="fxRevSw" value="${k}" ${fxRevSws().includes(k) ? "checked" : ""}/><span>${l}</span></label>`).join("")}</div></div><div class="f"><span>Variants</span><div class="segs"><label class="seg" title="Only from the right shoulder: the first touch of S1's top edge after the neck break (read on the 4H)"><input type="checkbox" id="fxRevS2" ${labSel.fxRevS2 ? "checked" : ""}/><span>S2</span></label></div></div>${fxRevSws().includes("inner") ? `<div class="f"><span>IHS</span><div class="segs"><label class="seg" title="A flat stretch of 1 to 3 weeks in a leg down can be the left shoulder"><input type="checkbox" name="fxIhs" value="kinks" ${fxIhs().kinks ? "checked" : ""}/><span>Kinks</span></label><label class="seg" title="Riskier: the head's body goes under the shoulder's body, its wick does not go under the shoulder's wick"><input type="checkbox" name="fxIhs" value="pullbacks" ${fxIhs().pullbacks ? "checked" : ""}/><span>Pullback IHS</span></label></div></div>${fxIhs().kinks ? `<div class="f"><span>Kink pace (×)</span><input type="number" id="fxIhsPace" min="0" step="0.1" inputmode="decimal" placeholder="none" value="${esc(String(fxIhs().kinkPace))}" style="width:6em" aria-label="Kink pace limit" title="A kink IHS must break the neck within this many times the weeks from the kink to the head, counted from the last week with its low under the kink's low. Empty: no limit"/></div>` : ""}` : ""}<div class="f"><span>S1 inside fib</span><input type="number" id="fxS1Fib" min="0" max="100" step="any" inputmode="decimal" placeholder="any" value="${esc(String(labSel.fxS1Fib ?? ""))}" style="width:6em" aria-label="S1 has to lie inside this fib zone" title="Only shoulders inside the fib zone count as S1: at or under this fib level. 0 = the high of the candle that breaks the neck (wick), 100 = the head (body). Empty: any shoulder"/></div></div>` : ""}`;
+        return `<details class="subsec" id="fxMs${tf}"${(was ? was.open : sum) ? " open" : ""}><summary><span>${name}</span><span class="sumval">${sum}</span></summary><div class="wgrp"><div class="fxrow">${tf === "W" ? `<div class="f"><span>Lookback (candles)</span><input type="number" id="fxLook" min="5" step="1" inputmode="numeric" placeholder="All history" value="${esc(String(labSel.fxLook ?? ""))}" style="width:8em" aria-label="Weekly lookback in candles" title="For the weekly filters: each week is read as the indicators show it with Start N candles back set to this, on a chart at that week. Empty: all history"/></div>` : ""}<div class="f"><span>Market structure</span><div class="segs" role="group" aria-label="${name} market structure">${[
+          [1, "▲", "#4b77ef", "Bullish"],
+          [-1, "▼", "#e75f61", "Bearish"],
+        ]
+          .map(([dv, a, c, l]) => `<label class="seg"><input type="checkbox" name="fxMs" data-tf="${tf}" value="${dv}" ${on === dv ? "checked" : ""}/><span><b style="color:${c};font-size:.8em;margin-right:5px" aria-hidden="true">${a}</b>${l}</span></label>`)
+          .join("")}</div></div>${pat}</div></div></details>`;
+      }).join("")}</details>${hist ? hist.body : ""}`;
+  v.querySelectorAll("[data-fxtab]").forEach(b => (b.onclick = () => ((labSel.fxTab = b.dataset.fxtab), labSave(), labRender())));
+  // a timeframe's MS filter: one side at a time, click the ticked one again to clear
+  v.querySelectorAll('input[name="fxMs"]').forEach(i => (i.onchange = () => ((labSel.fxMs = { ...fxMs, [i.dataset.tf]: i.checked ? +i.value : 0 }), (labSel.fxPer = null), (fxView = null), labSave(), labRender())));
+  const refilter = () => ((labSel.fxPer = null), (fxView = null), labSave(), labRender());
+  v.querySelector("#fxPat").onchange = e => ((labSel.fxPat = e.target.checked), refilter());
+  if (v.querySelector("#fxFsFib")) v.querySelector("#fxFsFib").onchange = e => ((labSel.fxFsFib = e.target.value === "" ? "" : Math.max(0, Math.min(100, +e.target.value || 0)) || ""), refilter());
+  if (v.querySelector("#fxFib")) v.querySelector("#fxFib").onchange = e => ((labSel.fxFib = e.target.value === "" ? "" : Math.max(0, Math.min(100, +e.target.value || 0)) || ""), refilter());
+  v.querySelectorAll('input[name="fxIhs"]').forEach(i => (i.onchange = () => ((labSel.fxIhs = { ...fxIhs(), [i.value]: i.checked }), refilter())));
+  if (v.querySelector("#fxIhsPace")) v.querySelector("#fxIhsPace").onchange = e => ((labSel.fxIhs = { ...fxIhs(), kinkPace: Math.max(0, +e.target.value || 0) || "" }), refilter());
+  v.querySelectorAll('input[name="fxRevSw"]').forEach(i => (i.onchange = () => ((labSel.fxRevSw = (q => (q.length ? q : [i.value]))([...v.querySelectorAll('input[name="fxRevSw"]:checked')].map(x => x.value))), refilter())));
+  v.querySelector("#fxLook").onchange = e => ((labSel.fxLook = e.target.value === "" ? "" : Math.max(5, Math.round(+e.target.value || 0))), refilter());
+  if (v.querySelector("#fxRevS2")) v.querySelector("#fxRevS2").onchange = e => ((labSel.fxRevS2 = e.target.checked), refilter());
+  if (v.querySelector("#fxRev")) v.querySelector("#fxRev").onchange = e => ((labSel.fxRev = e.target.checked), refilter());
+  if (v.querySelector("#fxS1Fib")) v.querySelector("#fxS1Fib").onchange = e => ((labSel.fxS1Fib = e.target.value === "" ? "" : Math.max(0, Math.min(100, +e.target.value || 0)) || ""), refilter());
+  if (v.querySelector("#fxCont")) v.querySelector("#fxCont").onchange = e => ((labSel.fxCont = e.target.checked), refilter());
+  // swings: either one, and one always stays ticked
+  v.querySelectorAll('input[name="fxSw"]').forEach(i => (i.onchange = () => ((labSel.fxSw = (q => (q.length ? q : [i.value]))([...v.querySelectorAll('input[name="fxSw"]:checked')].map(x => x.value))), refilter())));
+  v.querySelectorAll('input[name="fxLvl"]').forEach(i => (i.onchange = () => ((labSel.fxLvl = [...v.querySelectorAll('input[name="fxLvl"]:checked')].map(x => x.value)), refilter())));
+  if (hist) {
+    if (listY && v.querySelector(".invscanlist")) v.querySelector(".invscanlist").scrollTop = listY;
+    fxHistoryBind(v, signed);
+  }
+  return;
+  labPhCol();
   const pairs = labPairList();
-  const signed = typeof SB !== "undefined" && SB;
   const strat = labSel.view === "strat";
   v.innerHTML = `<div class="row" style="gap:6px;margin-bottom:12px">${[
     ["phases", "Blueprint"],
     ["strat", "Strategies"],
+    ["sit", "Situations"],
+    ["check", "Journal check"],
   ]
     .map(([k, l]) => `<button type="button" class="btn small ${(labSel.view || "phases") === k ? "" : "ghost"}" data-labview="${k}">${l}</button>`)
     .join("")}<span class="hint" id="labData" style="margin:0 0 0 auto;align-self:center"></span></div>
-  ${strat ? labStratView(signed) : `<div class="panel"><span class="eyebrow">Lab</span><h2>Blueprint on price history</h2>
+  ${labSel.view === "check" ? labChkView(signed) : labSel.view === "sit" ? labSitView() : strat ? labStratView(signed) : `<div class="panel"><span class="eyebrow">Lab</span><h2>Blueprint on price history</h2>
     <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
-      <select id="labPair" aria-label="Pair" ${labBusy || !signed ? "disabled" : ""}>${[...new Set([...pairs, labSel.pair])].map(p => `<option ${p === labSel.pair ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
-      <button type="button" class="btn" id="labGo" ${labBusy || !signed ? "disabled" : ""}>${labRes && labRes.pair === labSel.pair ? "Refresh" : "Load"}</button>
+      <div style="flex:1;min-width:260px;max-width:520px">${labPairsPick(labSel.pairs)}</div>
+      <button type="button" class="btn" id="labGo" ${labBusy || !signed || !labSel.pairs.length ? "disabled" : ""}>${labSel.pairs.every(p => labResAll[p]) ? "Refresh" : "Load"}</button>
       <span class="hint" id="labBusy" style="margin:0">${esc(labBusy)}</span>
     </div>
     ${labErr ? `<p class="hint" style="color:#e5484d">${esc(labErr)}</p>` : ""}
     ${!signed ? `<p class="hint">Sign in to load candles.</p>` : `<p class="hint">Candles come from the Lab's shared data account, never from your own cTrader accounts, and are kept in this browser, so the next load only fetches what is new.</p>`}</div>
-  ${labRes && labRes.pair === labSel.pair ? labView() : ""}`}`;
+  ${labView()}`}`;
   v.querySelectorAll("[data-labview]").forEach(
     b =>
       (b.onclick = () => {
         labSel.view = b.dataset.labview;
+        labWin = null;
+        labCog = false;
+        labMark = null;
         labSave();
         labRender();
       })
@@ -781,40 +2537,36 @@ function labRender() {
   if (signed && !labDataP) labDataP = labDataLoad();
   labDataShow();
   if (strat) return labStratBind();
-  const inp = $("#labPair");
-  // picking a pair loads it at once; the chart keeps the same dates
-  inp.onchange = async () => {
-    const t = labRes && labRes.test && labWin ? labRes.test.bars[Math.max(0, Math.min(labRes.test.bars.length - 1, Math.round(labWin.i0)))].t : null,
-      n = labWin && labWin.n;
-    labSel.pair = inp.value;
-    labSave();
-    await labLoad();
-    if (t != null && labRes && labRes.pair === labSel.pair && labRes.test) {
-      let i = labRes.test.bars.findIndex(b => b.t >= t);
-      labWin = { i0: i < 0 ? labRes.test.bars.length - 1 : i, n };
-      labRender();
-    }
-    const el = $("#labPair");
-    if (el) el.focus();
-  };
-  $("#labGo").onclick = labLoad;
-  const run = () => {
-    labSel.from = $("#labFrom").value || labIso(labRes.bars[0].t);
-    labSel.to = $("#labTo").value;
-    labSave();
-    labRun();
-    labRender();
-  };
-  if ($("#labRun")) $("#labRun").onclick = run;
-  v.querySelectorAll("[data-labpre]").forEach(
+  if (labSel.view === "sit") return labSitBind();
+  if (labSel.view === "check") return labChkBind();
+  // the ticked pairs (the same picker as a strategy's pairs); Load runs them
+  labPairsBind(() => labSel.pairs, ps => (labSel.pairs = ps));
+  $("#labGo").onclick = () => labLoad();
+  // Open chart: one pair at a time; switching pairs keeps the same dates in view
+  v.querySelectorAll("[data-labchart]").forEach(
     b =>
       (b.onclick = () => {
-        [labSel.from, labSel.to] = b.dataset.labpre.split("|");
+        const p = b.dataset.labchart;
+        if (labSel.chart === p) return (labSel.chart = null), labSave(), labRender();
+        const t = labRes && labRes.test && labWin ? labRes.test.bars[Math.max(0, Math.min(labRes.test.bars.length - 1, Math.round(labWin.i0)))].t : null,
+          n = labWin && labWin.n;
+        labSel.chart = p;
         labSave();
-        labRun();
+        labWin = null;
+        const R = labResAll[p];
+        if (t != null && R) {
+          const i = R.test.bars.findIndex(x => x.t >= t);
+          labWin = { i0: i < 0 ? R.test.bars.length - 1 : i, n };
+        }
         labRender();
       })
   );
+  labChartPanelBind();
+}
+
+// the chart panel's controls (labChartPanel)
+function labChartPanelBind() {
+  const v = $("#view-lab");
   labChartBind();
   v.querySelectorAll("[data-ind]").forEach(
     el =>
@@ -824,9 +2576,9 @@ function labRender() {
         labSel.ind = { ...(labSel.ind || {}), [k]: val };
         labSave();
         labPhCol();
-        if (["pcColor", "avgLen", "bodyMult", "distMult"].includes(k)) {
+        if (["pcColor", "avgLen", "bodyMult", "distMult", "fibSrc"].includes(k)) {
           const w = labWin;
-          labRun();
+          labRunAll();
           labWin = w; // a rules setting re-runs the engine; keep the view where it is
         }
         labRender();
@@ -840,17 +2592,6 @@ function labRender() {
       labCog = !labCog;
       labRender();
     };
-  const sn = $("#labStartN");
-  if (sn)
-    sn.onclick = () => {
-      const all = labRes.bars,
-        n = labInd().startWeeks;
-      labSel.from = labIso(all[Math.max(0, all.length - n)].t); // like Pine: the first n weekly bars before now
-      labSel.to = "";
-      labSave();
-      labRun();
-      labRender();
-    };
   v.querySelectorAll("[data-cogtab]").forEach(el => (el.onchange = () => ((labCogTab = el.value), labRender())));
   const cx = $("#labCogX");
   if (cx) cx.onclick = () => ((labCog = false), labRender());
@@ -860,7 +2601,7 @@ function labRender() {
       labSel.ind = {};
       labSave();
       labPhCol();
-      labRun();
+      labRunAll();
       labRender();
     };
   v.querySelectorAll("[data-labspan]").forEach(
@@ -885,37 +2626,176 @@ const labIndOf = (c = {}) => {
     v = (k, d) => (i[k] != null ? i[k] : d);
   return { lookback: v("lookback", c.lookback > 0 ? c.lookback : null), fcA: 27, fcB: 68 }; // the FCs are fixed at −27 / −68 (user, 2026-12-05)
 };
-// the strategy's criteria: one entry per indicator (on / off, conditions on its filters and key levels).
-// Older cards kept the phase filter in steps[0].phase: it becomes the Blueprint's phase condition.
-const labCritOf = (c, dfltPhase) => {
-  const ph = c.steps && c.steps[0] && c.steps[0].phase,
-    old = Array.isArray(c.crit) ? c.crit : [];
-  return Object.keys(Backtest.IND).map(type => {
-    const x = old.find(o => o.type === type);
-    if (x) return { type, on: x.on !== false, when: { ...(x.when || {}) } };
-    const phase = ph && ph.length ? ph : dfltPhase;
-    return { type, on: true, when: type === "blueprint" && phase && phase.length ? { phase } : {} };
-  });
+// A strategy follows the user's plan (2026-12-05): the weekly market structure sets the direction, a weekly phase
+// filter, then a setup:
+//  "wzone":  price touches a weekly zone: the FS of a weekly BM / BW (only while it lies within the Blueprint's 61.8
+//            zone), the Blueprint 61.8 or the 100;
+//  "wdaily": a daily BM / BW with the weekly MS retraces to its FS or 100.
+// Entry = a limit at the zone level touched, one trade per level (FS and 100 each). Stop, take profit and break-even sit
+// on key levels of any timeframe. c.pats = the Patterns timeframes (settings: swings, lookback) whose levels can be used.
+const LAB_KINDS = { wzone: "Weekly zone", wdaily: "Weekly - Daily" };
+const LAB_ZONE = { wzone: [["fs", "FS (within the 61.8)"], ["61.8", "61.8"], ["100", "100"]], wdaily: [["fs", "Daily FS"], ["100", "Daily 100"]] };
+// Structure (user's plan): outer = the market structure swings, inner = the line chart (closes). The Blueprint fib is outer
+// only, so with inner the zone's FS and 100 come from the inner weekly pattern; phase 3 never takes an inner structure.
+const LAB_STRUCT = { outer: "Outer", inner: "Inner" };
+const LAB_MSC = [["D1", "Daily MS"], ["H4", "4H MS"], ["H1", "1H MS"]]; // optional market structure conditions besides the weekly direction
+const LAB_SUBTFS = ["D1", "H4", "H1"]; // the timeframes below the weekly, each with its own swings, Market Structure, Fib and Patterns
+// Swings per timeframe (c.src: { D1: "line" }; unset = outer). The weekly's is the setup's Inner / outer (c.setup.struct).
+// Patterns and Fib on a timeframe both use its swings. Older cards: a Patterns row's own swings, and a Weekly - Daily
+// setup's Inner / outer, which used to pick the daily pattern's swings.
+function labSrcOf(c) {
+  const out = {};
+  if (c.src) LAB_SUBTFS.forEach(tf => c.src[tf] === "line" && (out[tf] = "line"));
+  else {
+    labPatsOf(c).forEach(p => LAB_SUBTFS.includes(p.tf) && p.src === "line" && (out[p.tf] = "line"));
+    if (c.setup && c.setup.kind === "wdaily" && c.setup.struct === "inner") out.D1 = "line";
+  }
+  return out;
+}
+const labSrc = (c, tf) => (tf === "W1" ? (labInner(c) ? "line" : "ms") : (c.src || {})[tf] === "line" ? "line" : "ms");
+const LAB_TREND = [["With", "✓ With"], ["Against", "✗ Against"], ["Neutral", "↔ Neutral"]]; // weekly trend (2 HH / 2 LL in a row) vs the trade
+const labInner = c => c.setup.struct === "inner";
+const labSetupTf = c => (c.setup.kind === "wdaily" ? "D1" : "W1");
+const labNeedPats = c => (c.setup.kind === "wdaily" ? ["D1"] : c.setup.levels.includes("fs") || (labInner(c) && c.setup.levels.includes("100")) ? ["W1"] : []);
+// the Patterns timeframes: the setup's own first, then the ones added for stop / take profit levels
+const labPats = c => {
+  const need = labNeedPats(c).filter(tf => !c.pats.some(p => p.tf === tf)).map(tf => ({ tf }));
+  return [...need, ...c.pats].sort((a, b) => LAB_MS_TFS.indexOf(a.tf) - LAB_MS_TFS.indexOf(b.tf));
+};
+// an older card (indicator criteria and entry levels) in the setup shape
+function labSetupOf(c) {
+  if (c.setup)
+    return {
+      kind: LAB_KINDS[c.setup.kind] ? c.setup.kind : "wzone",
+      struct: c.setup.struct === "inner" ? "inner" : "outer",
+      phase: [...(c.setup.phase || [])],
+      levels: [...(c.setup.levels || ["fs", "100"])],
+      ms: Object.fromEntries(LAB_MSC.map(([tf]) => [tf, [...((c.setup.ms || {})[tf] || [])]]).filter(([, v]) => v.length)),
+      // only when set, so strategies saved before the trend filter keep their last run (its key)
+      ...((c.setup.trend || {}).W1 && c.setup.trend.W1.length ? { trend: { W1: [...c.setup.trend.W1] } } : {}),
+    };
+  const E = c.entry || {},
+    refs = (E.levels || []).map(String),
+    crit = Array.isArray(c.crit) ? c.crit : [],
+    bpc = crit.find(x => x.type === "blueprint"),
+    phase = (bpc && bpc.on !== false && bpc.when && bpc.when.phase) || (c.steps && c.steps[0] && c.steps[0].phase) || [],
+    daily = refs.some(r => r.startsWith("patterns@D1:")),
+    lv = refs.map(r => r.split(":").pop()).filter(k => ["fs", "61.8", "100"].includes(k));
+  const pr = (Array.isArray(c.crit) ? c.crit : []).find(x => x.type === "patterns"),
+    r0 = pr && (pr.rows || [pr]).find(r => r.tf === (daily ? "D1" : "W1"));
+  return { kind: daily ? "wdaily" : "wzone", struct: r0 && r0.src === "line" ? "inner" : "outer", phase: [...phase], ms: {}, levels: [...new Set(lv.length ? lv : ["fs", "100"])].filter(k => daily ? k !== "61.8" : true) };
+}
+function labPatsOf(c) {
+  if (Array.isArray(c.pats)) return c.pats.map(p => ({ tf: p.tf, ...(p.src ? { src: p.src } : {}), ...(p.look > 0 ? { look: p.look } : {}) }));
+  const pc = (Array.isArray(c.crit) ? c.crit : []).find(x => x.type === "patterns");
+  return pc ? (pc.rows || (pc.tf ? [pc] : [])).map(r => ({ tf: r.tf, ...(r.src ? { src: r.src } : {}), ...(r.look > 0 ? { look: r.look } : {}) })) : [];
+}
+// A strategy's trade sits on key levels: stop, take profit and break-even are each a level "indicator:key" (e.g.
+// "blueprint:fc1", "patterns@D1:100"). Older cards had bare keys: those belong to the model's indicator.
+const labRef = (k, trig) => {
+  const x = String(k);
+  return x.includes(":") ? x : `${trig === "pattern" ? "patterns" : "blueprint"}:${x}`;
 };
 const labSimple = (c = {}) => {
   const X = c.exit || {},
     S = c.stop || {},
-    base = { name: c.name || "New strategy", pairs: c.pairs && c.pairs.length ? c.pairs : ["EURUSD"], from: c.from || "2020-06-01", to: c.to || "", ...(c.period ? { period: c.period } : {}), ind: labIndOf(c), crit: labCritOf(c, c.entry && c.entry.trigger === "swing" ? [2] : []) },
-    be = X.be !== undefined ? X.be : 1;
-  if (c.entry && c.entry.trigger === "swing")
-    return { ...base, side: "phase", steps: [{ tf: "W1", phase: [], structure: "any", trend: "any" }], entry: { tf: "H4", trigger: "swing" }, stop: { kind: "structure", buffer: S.buffer != null ? S.buffer : 2 }, exit: { r: X.r || 2, be } };
-  // default: the weekly fib model, every part of the trade from the indicator's levels
-  return {
-    ...base,
-    side: "phase",
-    steps: [{ tf: "W1", phase: [] }],
-    entry: { tf: "W1", trigger: "fib", type: (c.entry && c.entry.type) || "level", side: (c.entry && c.entry.side) || "with", levels: (c.entry && c.entry.levels) || [61.8, 100] },
-    stop: { kind: ["rr", "level", "pips"].includes(S.kind) ? S.kind : "rr", level: S.level || "100", buffer: S.buffer != null ? S.buffer : 2, pips: S.pips || 30 },
-    exit: { target: X.target || "fc1", rr: X.rr || 3, r: X.r || 3, minR: X.minR > 0 ? X.minR : null, beMode: X.beMode || (X.be === null ? "off" : "r"), be: X.be > 0 ? X.be : 1, beLevel: X.beLevel || "boc" },
-  };
+    E = c.entry || {},
+    trig = E.trigger,
+    pat = trig === "pattern",
+    p0 = labPatsOf(c)[0],
+    // an older plain "patterns:" level = that card's own (first) Patterns timeframe
+    ref = k => (r => (p0 && r.startsWith("patterns:") ? `patterns@${p0.tf}${r.slice(8)}` : r))(labRef(k, trig));
+  return labFixRefs({
+    name: c.name || "New strategy",
+    pairs: c.pairs && c.pairs.length ? c.pairs : ["EURUSD"],
+    from: c.from || "2020-06-01",
+    to: c.to || "",
+    ...(c.period ? { period: c.period } : {}),
+    ind: labIndOf(c),
+    setup: labSetupOf(c),
+    pats: labPatsOf(c).map(({ src, ...p }) => p), // swings are per timeframe now (src)
+    ...(Object.keys(labSrcOf(c)).length ? { src: labSrcOf(c) } : {}),
+    ...(c.lvTf ? { lvTf: { ...c.lvTf } } : {}),
+    entry: { overlap: !!E.overlap },
+    stop: { kind: ["rr", "level", "pips"].includes(S.kind) ? S.kind : "rr", level: ref(S.level || "100"), buffer: S.buffer != null ? S.buffer : 2, pips: S.pips || 30 },
+    exit: { target: X.target === "r" ? "r" : ref(X.target || (pat ? "top" : "fc1")), rr: X.rr || 3, r: X.r || (pat ? 2 : 3), minR: X.minR > 0 ? X.minR : null, beMode: X.beMode || (pat || X.be === null ? "off" : "r"), be: X.be > 0 ? X.be : 1, beLevel: ref(X.beLevel || (pat ? "top" : "boc")) },
+  });
 };
+// the card the runner takes: the setup as entry levels on the Blueprint / Patterns, direction from the weekly MS
+function labRunCard(c) {
+  const S = c.setup,
+    inner = labInner(c),
+    lv = S.kind === "wdaily" ? S.levels.map(k => `patterns@D1:${k}`) : S.levels.map(k => (k === "fs" || (inner && k === "100") ? `patterns@W1:${k}` : `blueprint:${k}`)),
+    // with inner, phase 3 is out (no phase ticked = any: 1, 2 and 4)
+    phase = inner ? (S.phase.length ? S.phase : [1, 2, 3, 4]).filter(n => n !== 3) : [...S.phase],
+    ms = Object.fromEntries([
+      ...Object.entries(S.ms || {}).filter(([, v]) => v.length).map(([tf, v]) => [`s:${tf}`, [...v]]),
+      ...Object.entries(S.trend || {}).filter(([, v]) => v.length).map(([tf, v]) => [`t:${tf}`, [...v]]),
+    ]);
+  return {
+    ...c,
+    dirFrom: "ms",
+    steps: [{ tf: "W1", phase }],
+    crit: [
+      // the setup's own pattern takes its swings from the structure choice
+      { type: "patterns", on: false, rows: labPats(c).map(p => ({ ...p, src: labSrc(c, p.tf), when: {} })) },
+      { type: "fib", on: false, rows: LAB_SUBTFS.map(tf => ({ tf, src: labSrc(c, tf) })) },
+      ...(Object.keys(ms).length ? [{ type: "structure", on: true, when: ms }] : []),
+    ],
+    entry: { tf: "W1", trigger: "level", type: "level", levels: lv, overlap: c.entry.overlap, perLevel: true, in618: S.kind === "wzone" },
+  };
+}
 // level names, with the strategy's own FC values
-const labLvName = (k, ind) => ({ boc: "BOC", 61.8: "61.8", 100: "100", ext: "0 (extreme wick)", fc1: `−${ind.fcA} FC`, fc2: `−${ind.fcB} FC` })[k] || k;
+const labLvName = (k, ind) => ({ boc: "BOC", 61.8: "61.8", 100: "100", ext: "0 (extreme wick)", fc1: `−${ind.fcA} FC`, fc2: `−${ind.fcB} FC`, fs: "FS", top: "leg 3 high / low" })[k] || k;
+const LAB_EXTRA = { blueprint: ["ext"], fib: ["ext"], patterns: ["top"] }; // stop / take profit / break-even only
+const LAB_SETUP = { blueprint: "Fib", fib: "Fib", patterns: "Patterns BM / BW" }; // "blueprint" levels = the weekly fib (the Fib indicator)
+const labIndName = t => (t === "blueprint" ? "Fib" : Backtest.IND[t] ? Backtest.IND[t].name : t);
+// The setups a trade's levels can come from: the weekly Fib (the Blueprint's: "blueprint"), the Fib on every lower timeframe
+// ("fib@D1") and each Patterns timeframe ("patterns@D1")
+const labSetups = c => [{ id: "blueprint", type: "blueprint" }, ...LAB_SUBTFS.map(tf => ({ id: `fib@${tf}`, type: "fib" })), ...labPats(c).map(p => ({ id: `patterns@${p.tf}`, type: "patterns" }))];
+// "Patterns 4H" (setup: "Patterns 4H BM / BW"); a plain "patterns" (older trades) is just "Patterns"
+const labSetupName = (id, setup) => {
+  const [t, tf] = String(id).split("@");
+  return `${setup && LAB_SETUP[t] ? LAB_SETUP[t].replace(/^(\S+)/, `$1${tf ? " " + LAB_TFN[tf] : ""}`) : labIndName(t) + (tf ? " " + LAB_TFN[tf] : "")}`;
+};
+// a setup's timeframe: the Blueprint's own (weekly), a Patterns one's ("patterns@D1")
+const labTfOf = id => (String(id).includes("@") ? String(id).split("@")[1].split(":")[0] : Backtest.IND[String(id).split(":")[0]] ? Backtest.IND[String(id).split(":")[0]].tf : null);
+const labTfList = c => [...new Set(labSetups(c).map(s => labTfOf(s.id)))].sort((a, b) => LAB_MS_TFS.indexOf(a) - LAB_MS_TFS.indexOf(b));
+// the timeframe a part of the trade (target, stop, be) is based on: its choice (c.lvTf), else its level's, else the first
+const labPartRef = (c, k) => (k === "target" ? (c.exit.target !== "r" ? c.exit.target : null) : k === "stop" ? c.stop.level : c.exit.beLevel);
+function labPartTf(c, k) {
+  const tfs = labTfList(c),
+    pick = (c.lvTf || {})[k],
+    ref = labPartRef(c, k),
+    own = ref ? labTfOf(ref) : null;
+  return tfs.includes(pick) ? pick : tfs.includes(own) ? own : tfs[0];
+}
+const labLvOpts = c => labSetups(c).flatMap(s => [...Backtest.IND[s.type].levels.map(L => L.k), ...(LAB_EXTRA[s.type] || [])].map(k => `${s.id}:${k}`));
+// an older "patterns:key" level = the first Patterns timeframe's
+const labNormRef = (c, r) => {
+  if (typeof r !== "string" || !(r === "patterns" || r.startsWith("patterns:"))) return r;
+  const p = labPats(c)[0];
+  return p ? `patterns@${p.tf}${r.slice(8)}` : r;
+};
+const labRefName = (ref, ind) => {
+  const [t, k] = String(ref).split(":");
+  return `${labSetupName(t)} ${labLvName(k, ind)}`;
+};
+// a level whose timeframe is gone can't be used: fall back to the first level
+function labFixRefs(c) {
+  const X = c.exit,
+    S = c.stop,
+    nr = r => labNormRef(c, r);
+  X.target = nr(X.target);
+  X.beLevel = nr(X.beLevel);
+  S.level = nr(S.level);
+  const all = labLvOpts(c);
+  if (X.target !== "r" && !all.includes(X.target)) X.target = all.find(r => r === "blueprint:fc1") || all[0];
+  if (X.target === "r" && S.kind === "rr") S.kind = "pips";
+  if (!all.includes(S.level)) S.level = all[0];
+  if (!all.includes(X.beLevel)) X.beLevel = all[0];
+  return c;
+}
 const labNewCard = () => labSimple();
 let labBtProg = { pair: 0, all: 0, pairName: "", count: "" }, // progress of the running test, 0..1
   labCard = null, // the card being edited (a copy)
@@ -929,7 +2809,6 @@ const labRunKey = c => labCardKey(c) + JSON.stringify(labEngOpts());
 
 // pairs dropdown: checkboxes grouped by the first currency (styled like the trade form's account picker)
 let labPairsOpen = false;
-let labBeWas = null; // break-even level to restore when it is switched back on
 function labPairsPick(sel) {
   const all = labPairList(),
     on = new Set(sel),
@@ -949,11 +2828,34 @@ function labPairsPick(sel) {
         .join("")}</ul>` : ""}
   </div>`;
 }
+// the pairs picker of the Blueprint page and Situations: get / set the ticked pairs, saved with the Lab's settings
+function labPairsBind(get, set) {
+  const v = $("#view-lab"),
+    pb = $("#lcPairsBtn");
+  if (pb) pb.onclick = () => ((labPairsOpen = !labPairsOpen), labRender());
+  v.querySelectorAll("[data-lcpk]").forEach(
+    li =>
+      (li.onclick = () => {
+        const k = li.dataset.lcpk,
+          all = labPairList(),
+          cur = new Set(get()),
+          ps = k === "*" ? all : k.endsWith("*") ? all.filter(p => p.startsWith(k.slice(0, -1))) : [k],
+          allOn = ps.every(p => cur.has(p));
+        ps.forEach(p => (allOn ? cur.delete(p) : cur.add(p)));
+        set(all.filter(p => cur.has(p)).concat([...cur].filter(p => !all.includes(p))));
+        labSave();
+        const st = $("#lcPairsList").scrollTop;
+        labRender();
+        const l = $("#lcPairsList");
+        if (l) l.scrollTop = st;
+      })
+  );
+}
 // clicks outside the open pairs list close it
 document.addEventListener("click", e => {
-  if ((labPairsOpen || labYearsOpen || labLvOpen) && e.target.isConnected && !e.target.closest(".lcms")) { // a re-rendered list item is no longer in the page
+  if ((labPairsOpen || labYearsOpen) && e.target.isConnected && !e.target.closest(".lcms")) { // a re-rendered list item is no longer in the page
     labPairsOpen = labYearsOpen = false;
-    labLvOpen = null;
+    labSave(); // Situations' period ticks are saved here
     if (tab === "lab") labRender();
   }
 });
@@ -982,7 +2884,6 @@ function labRunsLoad() {
     .then(() => tab === "lab" && labSel.view === "strat" && !labSel.stratOpen && labRender())
     .catch(() => {});
 }
-const LAB_MODELS = { fib: "Blueprint fib: 61.8 / 100 to the FC", swing: "4H swing in the Blueprint phase" };
 function labStratFront() {
   labRunsLoad();
   const left = labRunLeft();
@@ -992,7 +2893,7 @@ function labStratFront() {
       s = r && r.sum;
     return `<div class="projwrap"><button type="button" class="proj" data-lcopen="${d.id}">
       <div class="row spread"><h3>${esc(d.name || "Untitled")}</h3>${r && r.stale ? `<span class="pill warn" title="The strategy or the phase rules changed since its last run">Changed</span>` : ""}</div>
-      <span class="meta">${esc(LAB_MODELS[c.entry.trigger] || "")} · ${c.pairs.length === labPairList().length ? "All pairs" : c.pairs.length <= 3 ? esc(c.pairs.join(", ")) : c.pairs.length + " pairs"} · ${c.period ? esc(labPeriodText(c)) : `${esc(c.from || "…")} → ${esc(c.to || "now")}`}</span>
+      <span class="meta">${esc(`${LAB_KINDS[c.setup.kind]}: ${(LAB_ZONE[c.setup.kind] || []).filter(([k]) => c.setup.levels.includes(k)).map(([, l]) => l.replace(" (within the 61.8)", "")).join(" / ") || "no level"}`)} · ${c.pairs.length === labPairList().length ? "All pairs" : c.pairs.length <= 3 ? esc(c.pairs.join(", ")) : c.pairs.length + " pairs"} · ${c.period ? esc(labPeriodText(c)) : `${esc(c.from || "…")} → ${esc(c.to || "now")}`}</span>
       <span class="nums">${s ? `<span>${s.n} trades</span><span>${fmtP(s.winRate)}</span><span class="${s.avgR > 0 ? "pos" : s.avgR < 0 ? "neg" : ""}">${fmtR(s.avgR)}</span><span class="${s.totalR > 0 ? "pos" : s.totalR < 0 ? "neg" : ""}">${fmtR(s.totalR)}</span><span class="neg" title="Max drawdown">DD ${fmtR(-s.maxDD)}</span>` : `<span>Not run yet</span>`}</span></button></div>`;
   };
   return `${left ? labLeftBanner(left) : ""}<section class="desk">
@@ -1002,84 +2903,128 @@ function labStratFront() {
 }
 const labLeftBanner = left => `<div class="panel" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span>The test of <b>${esc(left.card.name)}</b> on ${left.card.pairs.length} pairs stopped before it finished. Candles already downloaded are kept.</span><span class="fhr"><button type="button" class="btn small" id="lcResume">Continue</button><button type="button" class="btn small ghost" id="lcResumeNo">Dismiss</button></span></div>`;
 
-// stop, target and break-even of the fib model, each from the indicator's levels
-// the fib model's target and stop-loss fields; every level list is the Blueprint's key levels plus the 0 (extreme wick)
-function labFibExit(c, f, fd, num, sel) {
-  const S = c.stop,
-    X = c.exit,
-    nm = k => labLvName(k, c.ind),
-    lvls = [...Backtest.IND.blueprint.levels.map(L => L.k), "ext"].map(k => [k, nm(labLvKey(k))]);
-  return {
-    target: `${f("Take profit", sel("exit.target", [...lvls, ...(S.kind === "rr" ? [] : [["r", "Fixed R"]])], X.target))}
-      ${X.target === "r" && S.kind !== "rr" ? f("Take profit (R)", num("exit.r", X.r, 0.1, 0.1)) : ""}
-      ${S.kind !== "rr" ? f("Skip if reward below (R)", num("exit.minR", X.minR, 0, 0.1, "off")) : ""}`,
-    stop: `${f("Stop", sel("stop.kind", [["rr", "From the take profit"], ["level", "Beyond a level"], ["pips", "Fixed pips"]], S.kind))}
-      ${S.kind === "rr" ? f("Take profit is (R)", num("exit.rr", X.rr, 0.5, 0.5)) : S.kind === "level" ? `${f("Stop level", sel("stop.level", lvls, S.level))}${f("Buffer (pips)", num("stop.buffer", S.buffer, 0, 0.5))}` : f("Stop (pips)", num("stop.pips", S.pips, 1, 1))}
-      ${f("Break-even", sel("exit.beMode", [["off", "Off"], ["r", "At R"], ["level", "At a level"]], X.beMode))}
-      ${X.beMode === "r" ? f("Break-even at (R)", num("exit.be", X.be, 0.1, 0.1)) : X.beMode === "level" ? f("Break-even level", sel("exit.beLevel", lvls, X.beLevel)) : ""}`,
-  };
-}
-// the Trade section: Entry, Target and Stop loss, each a labelled group
-function labTradeForm(c, f, fd, num, sel, seg, isFib, lv) {
-  // auto-fill (not auto-fit): a group with one field keeps it field-sized
+// the Trade section: Entry, Take profit and Stop loss, every level from the switched-on indicators
+function labTradeForm(c, f, fd, num) {
   // grid groups use auto-fill (not auto-fit): a group with one field keeps it field-sized; row groups size to their buttons
-  const grp = (t, body, row) => `<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)"><h4 style="margin:0 0 8px;font-size:14px">${t}</h4><div ${row ? `style="display:flex;flex-wrap:wrap;gap:16px 28px"` : `class="fields" style="grid-template-columns:repeat(auto-fill,minmax(min(100%,180px),1fr))"`}>${body}</div></div>`,
-    radios = (k, opts) => `<div class="segs">${opts.map(([v, l]) => `<label class="seg"><input type="radio" name="lc-${k}" data-lcent="${k}" value="${v}" ${c.entry[k] === v ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>`;
-  if (!isFib)
-    return (
-      grp("Entry", fd("Trigger", `<p class="hint" style="margin:6px 0 0">4H swing (new HH / LL) in the weekly direction, entry at the next 1H open.</p>`)) +
-      grp("Take profit", f("Take profit (R)", num("exit.r", c.exit.r, 0.1, 0.1))) +
-      grp(
-        "Stop loss",
-        `${f("Stop buffer (pips)", num("stop.buffer", c.stop.buffer, 0, 0.5))}
-        ${fd("Break-even", `<div class="row" style="gap:8px;align-items:center;flex-wrap:nowrap"><div class="segs">${[[true, "On"], [false, "Off"]].map(([v, l]) => `<label class="seg"><input type="radio" name="lcbe" data-lcbe="${v}" ${(c.exit.be != null) === v ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>${c.exit.be != null ? `${num("exit.be", c.exit.be, 0.1, 0.1)}<span class="hint" style="margin:0">R</span>` : ""}</div>`)}`
-      )
-    );
-  const X = labFibExit(c, f, fd, num, sel);
+  const grp = (t, body, row, first) => `<div style="${first ? "" : "margin-top:14px;padding-top:12px;border-top:1px solid var(--line)"}"><h4 style="margin:0 0 8px;font-size:14px">${t}</h4><div ${row ? `style="display:flex;flex-wrap:wrap;gap:16px 28px"` : `class="fields" style="grid-template-columns:repeat(auto-fill,minmax(min(100%,180px),1fr))"`}>${body}</div></div>`,
+    S = c.stop,
+    X = c.exit,
+    all = labSetups(c).map(s => s.id), // the setups: Blueprint, each Patterns timeframe
+    tfs = labTfList(c),
+    // take profit, stop and break-even each pick a timeframe first; their levels are that timeframe's
+    tfOf = k => labPartTf(c, k),
+    tfSel = k => (tfs.length > 1 ? f("Timeframe", `<select data-lctfsel="${k}">${tfs.map(t => `<option value="${t}" ${tfOf(k) === t ? "selected" : ""}>${LAB_TFN[t]}</option>`).join("")}</select>`) : ""),
+    onTf = k => all.filter(t => labTfOf(t) === tfOf(k)),
+    // a level picker: the timeframe's levels, grouped per indicator
+    lvSel = (k, cur, extra = [], part = k) => `<select data-lc="${k}">${extra.map(([v, l]) => `<option value="${v}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("")}${onTf(part)
+      .map(t => `<optgroup label="${esc(labIndName(t.split("@")[0]))}">${labLvOpts(c).filter(r => r.startsWith(t + ":")).map(r => `<option value="${esc(r)}" ${r === cur ? "selected" : ""}>${esc(labLvName(r.split(":")[1], c.ind))}</option>`).join("")}</optgroup>`)
+      .join("")}</select>`,
+    plain = (k, opts, cur) => `<select data-lc="${k}">${opts.map(([v, l]) => `<option value="${v}" ${v === cur ? "selected" : ""}>${l}</option>`).join("")}</select>`;
   return (
     grp(
-      "Entry",
-      `${fd("Order", radios("type", [["level", "Limit at a level"], ["market", "Market"]]))}
-      ${c.exit.target === "r" ? fd("Direction", radios("side", [["with", "With the cycle"], ["against", "Against the cycle"]])) : ""}
-      ${c.entry.type === "market" ? "" : fd("Entry level", `<div class="segs">${Backtest.IND.blueprint.levels.map(L => labLvKey(L.k)).map(k => seg("data-lclv", k, lv.includes(k), labLvName(k, c.ind))).join("")}</div>`)}
-      ${labEntryClash(c)}`,
+      "Take profit",
+      `${tfSel("target")}${f("Take profit", lvSel("exit.target", X.target, S.kind === "rr" ? [] : [["r", "Fixed R"]], "target"))}
+      ${X.target === "r" && S.kind !== "rr" ? f("Take profit (R)", num("exit.r", X.r, 0.1, 0.1)) : ""}
+      ${S.kind !== "rr" ? f("Skip if reward below (R)", num("exit.minR", X.minR, 0, 0.1, "off")) : ""}`,
+      false,
       true
     ) +
-    grp("Take profit", X.target) +
-    grp("Stop loss", X.stop)
+    grp(
+      "Stop loss",
+      `${f("Stop", plain("stop.kind", [["rr", "From the take profit"], ["level", "Beyond a level"], ["pips", "Fixed pips"]], S.kind))}
+      ${S.kind === "rr" ? f("Take profit is (R)", num("exit.rr", X.rr, 0.5, 0.5)) : S.kind === "level" ? `${tfSel("stop")}${f("Stop level", lvSel("stop.level", S.level, [], "stop"))}${f("Buffer (pips)", num("stop.buffer", S.buffer, 0, 0.5))}` : f("Stop (pips)", num("stop.pips", S.pips, 1, 1))}
+      ${f("Break-even", plain("exit.beMode", [["off", "Off"], ["r", "At R"], ["level", "At a level"]], X.beMode))}
+      ${X.beMode === "r" ? f("Break-even at (R)", num("exit.be", X.be, 0.1, 0.1)) : X.beMode === "level" ? tfSel("be") + f("Break-even level", lvSel("exit.beLevel", X.beLevel, [], "be")) : ""}`
+    ) +
+    `<p class="hint" style="margin:12px 0 0">${esc(labExitSummary(c))}</p>`
   );
+}
+
+// Analysis: laid out like the trade form's Analysis: Setup on top, then one part per timeframe. Every part has the same
+// groups in the same order: Swings (inner / outer), Market structure, Fib, Patterns; the weekly part adds the Blueprint.
+let labSubOpen = { W1: true, D1: true, H4: true, H1: true }; // which timeframe parts are open
+const LAB_FIBLV = "0 · 61.8 · 100 · BOC · −27 · −68";
+function labAnalysisForm(c, f, fd) {
+  const S = c.setup,
+    chk = (attr, on, l) => `<label class="seg"><input type="checkbox" ${attr} ${on ? "checked" : ""}><span>${l}</span></label>`,
+    rad = (name, attr, on, l) => `<label class="seg"><input type="radio" name="${name}" ${attr} ${on ? "checked" : ""}><span>${l}</span></label>`,
+    segs = body => `<div class="segs">${body}</div>`,
+    note = t => `<span style="display:block;padding:8px 0">${t}</span>`,
+    grp = (t, ...fields) => `<div class="wgrp"><span class="wgl">${t}</span><div class="fields">${fields.join("")}</div></div>`,
+    opt = l => `${l} <em class="opt">optional</em>`,
+    pats = labPats(c),
+    need = labNeedPats(c),
+    patOf = tf => pats.find(p => p.tf === tf),
+    zone = (LAB_ZONE[S.kind] || []).filter(([k]) => S.levels.includes(k)).map(([, l]) => l.replace(" (within the 61.8)", "")),
+    ph = labInner(c) ? (S.phase.length ? S.phase : [1, 2, 4]).filter(n => n !== 3) : S.phase,
+    lows = v => v.map(x => x.toLowerCase()).join(" / ");
+  // Swings: Inner / outer for the timeframe (the weekly's is the setup's)
+  const swings = tf =>
+    fd(
+      "Inner / outer",
+      segs(
+        Object.entries(LAB_STRUCT)
+          .map(([k, l]) => (tf === "W1" ? rad("lc-struct", `data-lcstruct="${k}"`, S.struct === k, l) : rad(`lc-src-${tf}`, `data-lcsrc="${tf}|${k === "inner" ? "line" : "ms"}"`, (labSrc(c, tf) === "line") === (k === "inner"), l)))
+          .join("")
+      )
+    );
+  // Patterns on a timeframe: the setup's own, one added for levels (lookback, remove), or a button to add it
+  const patterns = tf => {
+    const p = patOf(tf),
+      own = need.includes(tf),
+      i = c.pats.findIndex(x => x.tf === tf),
+      look = p && labSrc(c, tf) !== "line" ? f("Lookback (candles)", `<input type="number" min="5" step="1" data-lcplook="${tf}" value="${(i >= 0 && c.pats[i].look) || ""}" placeholder="All history">`) : "",
+      retr = S.kind === "wdaily" && tf === "D1" ? fd("BM / BW retraces to", segs(LAB_ZONE.wdaily.map(([k, l]) => chk(`data-lczone="${k}"`, S.levels.includes(k), l)).join(""))) : "";
+    if (!p) return grp("Patterns", fd("BM / BW", `<button type="button" class="btn small ghost" data-lcaddtf="pats|${tf}" style="align-self:start">+ Add Patterns ${LAB_TFN[tf]}</button>`));
+    return grp("Patterns", retr || fd("BM / BW", note(own ? "Used by the setup" : "FS · 100 · leg 3 high for the stop, take profit, break-even")), look, own ? "" : fd("&nbsp;", `<button type="button" class="btn small ghost" data-lcdel="pats|${tf}" style="align-self:start">✕ Remove</button>`));
+  };
+  const ms = tf => grp("Market structure", fd(opt("Structure"), segs(["With", "Against"].map(v => chk(`data-lcms="${tf}|${v}"`, (S.ms[tf] || []).includes(v), v === "With" ? "✓ With" : "✗ Against")).join(""))));
+  const fib = tf => grp("Fib", fd("Levels", note(`${LAB_FIBLV} <span class="hint" style="margin:0">· for the stop, take profit, break-even</span>`)));
+  const sum = tf =>
+    (tf === "W1"
+      ? [labInner(c) ? "Inner" : "Outer", ph.length ? `Phase ${ph.join(" / ")}` : "Any phase", ((S.trend || {}).W1 || []).length ? `trend ${lows(S.trend.W1)}` : "", S.kind === "wzone" ? `zone ${zone.join(" / ") || "—"}` : ""]
+      : [labSrc(c, tf) === "line" ? "Inner" : "Outer", (S.ms[tf] || []).length ? `MS ${lows(S.ms[tf])}` : "", S.kind === "wdaily" && tf === "D1" ? `BM / BW to ${zone.join(" / ") || "—"}` : "", patOf(tf) ? "Patterns" : ""]
+    )
+      .filter(Boolean)
+      .join(" · ");
+  const part = (tf, body) => `<details class="subsec" data-lcsub="${tf}" ${labSubOpen[tf] ? "open" : ""}><summary><span>${LAB_TFN[tf]}</span><span class="sumval">${esc(sum(tf))}</span></summary>${body}</details>`;
+  const weekly = part(
+    "W1",
+    grp("Swings", swings("W1")) +
+      grp("Blueprint", fd(opt("Weekly phase"), segs([1, 2, 3, 4].map(n => chk(`data-lcph="${n}"`, S.phase.includes(n), n)).join(""))), f("Lookback (weeks)", `<input type="number" min="5" step="1" data-lc="ind.lookback" value="${c.ind.lookback ?? ""}" placeholder="All history" title="At every candle the weekly phases start this many weeks back, like the indicator's Start N weeks back.">`)) +
+      grp("Market structure", fd("Structure", note(`Sets the direction <span class="hint" style="margin:0">· bullish → long, bearish → short</span>`)), fd(opt("Trend"), segs(LAB_TREND.map(([v, l]) => chk(`data-lctr="W1|${v}"`, ((S.trend || {}).W1 || []).includes(v), l)).join("")))) +
+      grp("Fib", S.kind === "wzone" ? fd("Zone", segs(LAB_ZONE.wzone.map(([k, l]) => chk(`data-lczone="${k}"`, S.levels.includes(k), l)).join(""))) : "", fd("Levels", note(`${LAB_FIBLV} <span class="hint" style="margin:0">· the Blueprint's fib, outer swings</span>`))) +
+      patterns("W1")
+  );
+  return `<div class="fields">
+    ${fd("Setup", segs(Object.entries(LAB_KINDS).map(([k, l]) => rad("lc-kind", `data-lckind="${k}"`, S.kind === k, l)).join("")))}
+    ${fd("Positions", segs([[false, "One at a time"], [true, "Several at once"]].map(([v, l]) => rad("lc-overlap", `data-lcov="${v}"`, !!c.entry.overlap === v, l)).join("")))}
+  </div>
+  ${weekly}${LAB_SUBTFS.map(tf => part(tf, grp("Swings", swings(tf)) + ms(tf) + fib(tf) + patterns(tf))).join("")}
+  <p class="hint" style="margin:12px 0 0">${esc(labEntrySummary(c))} Nothing ticked = any. The phase rules (candle colour, impulsive close) come from the Blueprint chart's ⚙ Rules.</p>`;
 }
 
 // A limit fills on the first touch of its level, and the criteria are read just before that touch: an entry level that
 // must also be "active" in the key levels can never be, so every trade at it is blocked. Say so next to the entry.
-function labEntryClash(c) {
-  if (c.entry.type === "market") return "";
-  const bp = c.crit.find(x => x.type === "blueprint");
-  if (!bp || !bp.on) return "";
-  const bad = (c.entry.levels || []).filter(k => bp.when[String(k)] === "active");
-  if (!bad.length) return "";
-  const names = bad.map(k => labLvName(k, c.ind)).join(" and the "),
-    all = bad.length === c.entry.levels.length;
-  return `<p class="hint" role="alert" style="color:#e5a53b;margin:0;flex-basis:100%">⚠ The ${names} can't be active at ${bad.length > 1 ? "their" : "its"} own first touch, so ${all ? "this blocks every trade" : `no trade at the ${names} will happen`}. Remove “${bad.length > 1 ? "active" : names + " active"}” from Key levels: the entry level already means price reached it.</p>`;
-}
-
-// a level key as strategies store it: 61.8 and 100 as numbers, the rest as names
-const labLvKey = k => (isNaN(+k) ? k : +k);
 function labEntrySummary(c) {
-  const E = c.entry,
-    side = c.exit.target === "r" ? (E.side === "against" ? "against the cycle" : "with the cycle") : `towards the take profit (long when it's above the entry, short when below)`,
-    lv = (E.levels || []).map(k => labLvName(k, c.ind));
-  if (E.type === "market") return `Market order ${side} once the criteria hold; one trade per fib.`;
-  return `Limit at the ${lv.length ? lv.join(" or ") : "(no level picked)"}, ${side}, whichever level price reaches first; one trade per fib.`;
+  const S = c.setup,
+    inner = labInner(c),
+    lv = (LAB_ZONE[S.kind] || []).filter(([k]) => S.levels.includes(k)).map(([, l]) => l),
+    phases = inner ? (S.phase.length ? S.phase : [1, 2, 4]).filter(n => n !== 3) : S.phase,
+    ph = phases.length ? `, weekly phase ${phases.join(" / ")}` : "",
+    ms = [...((S.trend || {}).W1 || []).length ? [`weekly trend ${S.trend.W1.map(v => v.toLowerCase()).join(" or ")}`] : [], ...LAB_MSC.filter(([tf]) => (S.ms[tf] || []).length).map(([tf, l]) => `${l} ${S.ms[tf].map(v => v.toLowerCase()).join(" or ")}`)],
+    ov = c.entry.overlap ? ", also while another position is open" : "; skipped while a position is open",
+    what = S.kind === "wdaily" ? `a daily BM / BW (${labSrc(c, "D1") === "line" ? "inner" : "outer"} swings) with the weekly MS retraces to its` : `price touches the weekly ${inner ? "inner" : "outer"} structure's`;
+  return `Long when the weekly market structure is bullish, short when bearish${ph}${ms.length ? `, ${ms.join(", ")}` : ""}. A limit when ${what} ${lv.length ? lv.join(" or ") : "(no level picked)"}: a trade per level${ov}.${inner && S.phase.includes(3) ? " Phase 3 is skipped: it never takes an inner structure." : ""}`;
 }
-function labFibSummary(c) {
+function labExitSummary(c) {
   const S = c.stop,
     X = c.exit,
-    nm = k => labLvName(k, c.ind);
+    nm = r => labRefName(r, c.ind);
   const tgt = X.target === "r" ? `${X.r}R` : `the ${nm(X.target)}`,
     stop = S.kind === "rr" ? `placed so the take profit is ${X.rr}R` : S.kind === "level" ? `beyond the ${nm(S.level)}${S.buffer ? ` + ${S.buffer} pips` : ""}` : `${S.pips} pips`,
     be = X.beMode === "r" ? `, break-even at ${X.be}R` : X.beMode === "level" ? `, break-even when price reaches the ${nm(X.beLevel)}` : "";
-  return `Take profit on ${tgt}; stop ${stop}${be}.`;
+  return `Take profit on ${tgt}; stop ${stop}${be}. A level whose indicator has no fib or pattern at that moment means no trade.`;
 }
 
 // the save button: filled while there is something to save (shown in the form header and next to Run test)
@@ -1095,15 +3040,11 @@ function labStratView(signed) {
   }
   const c = labCard,
     saved = labCardId && list.find(x => x.id === labCardId),
-    dirty = !saved || labCardKey(saved.card) !== labCardKey(c),
-    isFib = c.entry.trigger === "fib",
-    lv = c.entry.levels || [];
+    dirty = !saved || labCardKey(labSimple(JSON.parse(JSON.stringify(saved.card)))) !== labCardKey(c);
   // same building blocks as the trade form: fieldsets, labelled fields, segment buttons
   const f = (l, body, wide) => `<label class="f${wide ? " wide" : ""}"><span>${l}</span>${body}</label>`,
     fd = (l, body, wide) => `<div class="f${wide ? " wide" : ""}"><span>${l}</span>${body}</div>`,
-    num = (k, v, min, step, hold) => `<input type="number" min="${min}" step="${step}" data-lc="${k}" value="${v ?? ""}" ${hold ? `placeholder="${hold}"` : ""}>`,
-    sel = (k, opts, cur, kind = "") => `<select data-lc="${k}" ${kind ? `data-kind="${kind}"` : ""}>${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(cur) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`,
-    seg = (attr, v, on, l, style = "") => `<label class="seg"><input type="checkbox" ${attr}="${v}" ${on ? "checked" : ""}><span ${on && style ? `style="${style}"` : ""}>${l}</span></label>`;
+    num = (k, v, min, step, hold) => `<input type="number" min="${min}" step="${step}" data-lc="${k}" value="${v ?? ""}" ${hold ? `placeholder="${hold}"` : ""}>`;
   const left = labRunLeft();
   return `${left ? labLeftBanner(left) : ""}
   <nav class="crumbs" aria-label="Breadcrumb" style="margin-bottom:12px"><button type="button" class="crumb" data-lcback>← All strategies</button><span aria-hidden="true">/</span><span>${saved ? esc(saved.name || "Untitled") : "New strategy"}</span></nav>
@@ -1116,19 +3057,16 @@ function labStratView(signed) {
     </div>
     <fieldset><legend>Strategy</legend><div class="fields">
       ${f("Name", `<input type="text" data-lc="name" value="${esc(c.name)}">`)}
-      ${f("Model", `<select data-lcmodel>${Object.entries(LAB_MODELS).map(([v, l]) => `<option value="${v}" ${c.entry.trigger === v ? "selected" : ""}>${l}</option>`).join("")}</select>`)}
       ${fd("Pairs", labPairsPick(c.pairs), true)}
       ${fd("Period", labPeriodPick(c), true)}
       ${f("From", `<input type="date" data-lc="from" value="${esc(c.from)}" min="2020-04-01">`)}
       ${f("To", `<input type="date" data-lc="to" value="${esc(c.to)}">`)}
     </div></fieldset>
-    <fieldset><legend>Criteria</legend>
-      ${labCritForm(c, f, fd, seg)}
-      <p class="hint" style="margin:10px 0 0">A level is active once price has touched it and hasn't touched the BOC since. Click a level once for active, twice for not active. The phase rules (candle colour, impulsive close) come from the chart's ⚙ Rules.</p>
+    <fieldset><legend>Analysis</legend>
+      ${labAnalysisForm(c, f, fd)}
     </fieldset>
     <fieldset><legend>Trade</legend>
-      ${labTradeForm(c, f, fd, num, sel, seg, isFib, lv)}
-      ${isFib ? `<p class="hint" style="margin:12px 0 0">${esc(labEntrySummary(c) + " " + labFibSummary(c))}</p>` : ""}
+      ${labTradeForm(c, f, fd, num)}
     </fieldset>
     <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
       <button type="button" class="btn" id="lcRun" ${labBtBusy || !signed ? "disabled" : ""}>Run test</button>
@@ -1162,10 +3100,10 @@ function labRange(y, m) {
   return [from < "2020-04-01" ? "2020-04-01" : from, to >= iso(new Date()) ? "" : to];
 }
 const labYears = () => Array.from({ length: new Date().getUTCFullYear() - 2019 }, (_, k) => new Date().getUTCFullYear() - k);
-function labSetPeriod(years, sub) {
+function labSetPeriod(years, sub, c = labCard) {
   years = [...years].sort();
-  if (!years.length) (labCard.period = null), ([labCard.from, labCard.to] = ["2020-04-01", ""]);
-  else (labCard.period = { years, sub }), (labCard.from = labRange(years[0], sub)[0]), (labCard.to = labRange(years.at(-1), sub)[1]);
+  if (!years.length) (c.period = null), ([c.from, c.to] = ["2020-04-01", ""]);
+  else (c.period = { years, sub }), (c.from = labRange(years[0], sub)[0]), (c.to = labRange(years.at(-1), sub)[1]);
 }
 const labPeriodText = c => (c.period ? `${c.period.years.join(", ")}${c.period.sub ? " · " + labSubName(c.period.sub) : ""}` : c.from === "2020-04-01" && !c.to ? "All (from 2020)" : "");
 let labYearsOpen = false;
@@ -1187,16 +3125,17 @@ function labPeriodPick(c) {
 
 // While the year list is open a tick redraws only the picker and the From / To fields (instant); the whole
 // page (results, Save state) is redrawn when the list closes.
-function labPeriodBind(re) {
+// c: the strategy card, or Situations' settings (labSel.sit)
+function labPeriodBind(re, c = labCard) {
   const redraw = () => {
     const w = $("#lcPeriod");
     if (!w) return re();
-    w.outerHTML = labPeriodPick(labCard);
+    w.outerHTML = labPeriodPick(c);
     const f = document.querySelector('[data-lc="from"]'),
       t = document.querySelector('[data-lc="to"]');
-    if (f) f.value = labCard.from;
-    if (t) t.value = labCard.to || "";
-    labPeriodBind(re);
+    if (f) f.value = c.from;
+    if (t) t.value = c.to || "";
+    labPeriodBind(re, c);
   };
   const yb = $("#lcYearsBtn");
   if (yb) yb.onclick = () => ((labYearsOpen = !labYearsOpen), labYearsOpen ? redraw() : re());
@@ -1204,84 +3143,19 @@ function labPeriodBind(re) {
     li =>
       (li.onclick = () => {
         const k = li.dataset.lcyk,
-          P = labCard.period,
+          P = c.period,
           cur = new Set(P ? P.years : []);
         if (k === "*") cur.clear();
         else cur.has(+k) ? cur.delete(+k) : cur.add(+k);
-        labSetPeriod(cur, P ? P.sub : "");
+        labSetPeriod(cur, P ? P.sub : "", c);
         redraw();
       })
   );
   const mo = document.querySelector("[data-lcmo]");
-  if (mo) mo.onchange = () => (labSetPeriod(labCard.period.years, mo.value), (labYearsOpen = false), re());
+  if (mo) mo.onchange = () => (labSetPeriod(c.period.years, mo.value, c), (labYearsOpen = false), re());
 }
 
-// Criteria: a card per indicator, switched on or off; its settings behind ⚙; a condition per filter (buttons,
-// none ticked = any) and per key level (Any / Waiting / Active / Done / Not there). Built from Backtest.IND, so a
-// new indicator only declares its filters and key levels there.
-let labLvOpen = null; // the indicator whose key-level list is open
-// Key levels: one checkbox list; a click cycles a level through ✓ active, ✗ not active and off (any)
-function labLvPick(x) {
-  const D = Backtest.IND[x.type],
-    w = x.when,
-    set = D.levels.filter(L => w[L.k] === "active" || w[L.k] === "inactive"),
-    sum = set.length ? set.map(L => `${L.label} ${w[L.k] === "active" ? "active" : "not active"}`).join(" · ") : `<span class="ph">Any</span>`;
-  return `<div class="lcms" id="lcLv-${x.type}" style="position:relative;max-width:420px">
-    <button type="button" class="ms-field" data-lclvbtn="${x.type}" aria-expanded="${labLvOpen === x.type}" aria-haspopup="listbox"><span style="font-size:14px">${sum}</span><span class="caret" style="margin-left:auto;font-size:16px;color:var(--ink)">▾</span></button>
-    ${labLvOpen === x.type ? `<ul class="ms-list" role="listbox">${D.levels
-      .map(L => {
-        const v = w[L.k];
-        return `<li role="option" aria-selected="${v === "active" || v === "inactive"}" data-lclv2="${x.type}|${L.k}"><span class="box ${v === "inactive" ? "against" : "for"}">${v === "active" ? "✓" : v === "inactive" ? "✕" : ""}</span>${esc(L.label)}<em>${v === "active" ? "active" : v === "inactive" ? "not active" : "any"}</em></li>`;
-      })
-      .join("")}</ul>` : ""}
-  </div>`;
-}
-function labCritForm(c, f, fd, seg) {
-  return c.crit
-    .map(x => {
-      const D = Backtest.IND[x.type],
-        w = x.when,
-        I = c.ind;
-      // settings stay visible: they also shape the levels the entry and exit use, also with the conditions off
-      const settings =
-        x.type === "blueprint"
-          ? f("Candle lookback (weeks)", `<input type="number" min="5" step="1" data-lc="ind.lookback" value="${I.lookback ?? ""}" placeholder="All history" title="At every candle the weekly phases start this many weeks back, like the indicator's Start N weeks back. Empty = all history (from 2012).">`)
-          : "";
-      const filters = D.filters
-          .map(F => fd(F.label, `<div class="segs">${F.vals.map(v => seg(`data-lcf="${x.type}|${F.k}" data-v`, v, (w[F.k] || []).includes(v), v, F.k === "phase" ? `background:${LAB_PH[v]};border-color:${LAB_PH[v]};color:#fff` : "")).join("")}</div>`))
-          .join(""),
-        levels = fd("Key levels", labLvPick(x), true);
-      return `<div class="lccrit" style="border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:4px">
-        <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap">
-          <label class="seg"><input type="checkbox" data-lccon="${x.type}" ${x.on ? "checked" : ""}><span>${esc(D.name)}</span></label>
-          <span class="hint" style="margin:0">${esc(D.tf)}${x.on ? "" : " · off: no conditions from it"}</span>
-        </div>
-        <div class="fields" style="margin-top:10px">${settings}${x.on ? filters + levels : ""}</div>
-      </div>`;
-    })
-    .join("");
-}
-
-// while a key-level list is open a click redraws only that list (instant); the page follows when it closes
-function labLvBind(re) {
-  document.querySelectorAll("[data-lclvbtn]").forEach(el => (el.onclick = () => ((labLvOpen = labLvOpen === el.dataset.lclvbtn ? null : el.dataset.lclvbtn), re())));
-  document.querySelectorAll("[data-lclv2]").forEach(
-    el =>
-      (el.onclick = () => {
-        const [t, k] = el.dataset.lclv2.split("|"),
-          x = labCard.crit.find(c => c.type === t),
-          v = x.when[k];
-        if (v === "active") x.when[k] = "inactive";
-        else if (v === "inactive") delete x.when[k];
-        else x.when[k] = "active";
-        const box = $("#lcLv-" + t);
-        if (!box) return re();
-        box.outerHTML = labLvPick(x);
-        labLvBind(re);
-      })
-  );
-}
-
+const LAB_MS_TFS = ["W1", "D1", "H4", "H1"]; // timeframe order
 function labSet(path, val) {
   const ks = path.split(".");
   let o = labCard;
@@ -1314,49 +3188,99 @@ function labStratBind() {
       if (k === "pairs") val = val.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
       else if (el.type === "number") val = val === "" ? null : +val;
       else if (el.dataset.kind === "bool") val = val === "true";
-      if (k === "stop.kind" && val === "rr" && labCard.exit.target === "r") labCard.exit.target = "fc1"; // a stop sized from the target needs a level target
+      if (k === "stop.kind" && val === "rr" && labCard.exit.target === "r") labCard.exit.target = labLvOpts(labCard)[0] || "r"; // a stop sized from the target needs a level target
       labSet(k, val);
       if (k === "from" || k === "to") labCard.period = null; // a hand-typed range = Custom
       labAfterClick(re);
     };
   });
-  v.querySelectorAll("[data-lcbe]").forEach(
-    el =>
-      (el.onchange = () => {
-        if (el.dataset.lcbe === "true") labCard.exit.be = labBeWas || 1;
-        else (labBeWas = labCard.exit.be), (labCard.exit.be = null);
-        re();
-      })
-  );
   labPeriodBind(re);
-  const md = v.querySelector("[data-lcmodel]");
-  if (md) md.onchange = () => ((labCard = labSimple({ ...labCard, entry: { trigger: md.value }, steps: null, stop: null, exit: { be: labCard.exit.be } })), re());
-  v.querySelectorAll("[data-lclv]").forEach(
-    b =>
-      (b.onclick = () => {
-        const k = isNaN(+b.dataset.lclv) ? b.dataset.lclv : +b.dataset.lclv,
-          a = labCard.entry.levels,
-          order = Backtest.IND.blueprint.levels.map(L => labLvKey(L.k));
-        labCard.entry.levels = (a.includes(k) ? a.filter(x => x !== k) : [...a, k]).sort((x, y) => order.indexOf(x) - order.indexOf(y));
-        re();
-      })
-  );
-  v.querySelectorAll("[data-lcent]").forEach(el => (el.onchange = () => ((labCard.entry[el.dataset.lcent] = el.value), re())));
-  const crit = t => labCard.crit.find(x => x.type === t);
-  v.querySelectorAll("[data-lccon]").forEach(el => (el.onchange = () => ((crit(el.dataset.lccon).on = el.checked), re())));
-  v.querySelectorAll("[data-lcf]").forEach(
+  // Setup: phase, kind, zone levels
+  const S = labCard && labCard.setup, // no card open (the strategy list): none of these fields are on the page
+    tog = (a, x) => (a.includes(x) ? a.filter(y => y !== x) : [...a, x]);
+  v.querySelectorAll("[data-lcph]").forEach(el => (el.onchange = () => ((S.phase = tog(S.phase, +el.dataset.lcph).sort()), re())));
+  v.querySelectorAll("[data-lckind]").forEach(
     el =>
       (el.onchange = () => {
-        const [t, k] = el.dataset.lcf.split("|"),
-          w = crit(t).when,
-          val = +el.dataset.v,
-          a = w[k] || [];
-        w[k] = (a.includes(val) ? a.filter(x => x !== val) : [...a, val]).sort();
-        if (!w[k].length) delete w[k];
+        S.kind = el.dataset.lckind;
+        S.levels = S.levels.filter(k => LAB_ZONE[S.kind].some(([z]) => z === k));
+        if (!S.levels.length) S.levels = ["fs", "100"];
+        labFixRefs(labCard);
         re();
       })
   );
-  labLvBind(re);
+  v.querySelectorAll("[data-lcstruct]").forEach(el => (el.onchange = () => ((S.struct = el.dataset.lcstruct), labFixRefs(labCard), re())));
+  v.querySelectorAll("[data-lcms]").forEach(
+    el =>
+      (el.onchange = () => {
+        const [tf, val] = el.dataset.lcms.split("|");
+        S.ms = { ...S.ms, [tf]: tog(S.ms[tf] || [], val) };
+        if (!S.ms[tf].length) delete S.ms[tf];
+        re();
+      })
+  );
+  v.querySelectorAll("[data-lctr]").forEach(
+    el =>
+      (el.onchange = () => {
+        const [tf, val] = el.dataset.lctr.split("|");
+        S.trend = { ...(S.trend || {}), [tf]: tog((S.trend || {})[tf] || [], val) };
+        if (!S.trend[tf].length) delete S.trend;
+        re();
+      })
+  );
+  v.querySelectorAll("[data-lcsub]").forEach(el => (el.ontoggle = () => (labSubOpen[el.dataset.lcsub] = el.open)));
+  v.querySelectorAll("[data-lczone]").forEach(el => (el.onchange = () => ((S.levels = tog(S.levels, el.dataset.lczone).sort((a, b) => LAB_ZONE[S.kind].findIndex(([z]) => z === a) - LAB_ZONE[S.kind].findIndex(([z]) => z === b))), labFixRefs(labCard), re())));
+  // Settings: a Patterns timeframe's swings / lookback (a timeframe the setup needs gets its own entry on first change)
+  const pat = tf => labCard.pats.find(p => p.tf === tf) || (labCard.pats.push({ tf }), labCard.pats[labCard.pats.length - 1]);
+  v.querySelectorAll("[data-lcsrc]").forEach(
+    el =>
+      (el.onchange = () => {
+        const [tf, val] = el.dataset.lcsrc.split("|"),
+          src = { ...(labCard.src || {}) };
+        if (val === "line") src[tf] = "line";
+        else delete src[tf];
+        if (Object.keys(src).length) labCard.src = src;
+        else delete labCard.src;
+        re();
+      })
+  );
+  v.querySelectorAll("[data-lcplook]").forEach(el => (el.onchange = () => ((pat(el.dataset.lcplook).look = el.value === "" ? null : +el.value), labAfterClick(re))));
+  // a part's timeframe: its level moves to that timeframe's (entry levels of other timeframes go; the rest take the first there)
+  v.querySelectorAll("[data-lctfsel]").forEach(
+    el =>
+      (el.onchange = () => {
+        const k = el.dataset.lctfsel,
+          tf = el.value,
+          c = labCard,
+          at = () => labLvOpts(c).filter(x => labTfOf(x) === tf),
+          first = () => at()[0];
+        c.lvTf = { ...(c.lvTf || {}), [k]: tf };
+        if (k === "target" && c.exit.target !== "r" && labTfOf(c.exit.target) !== tf) c.exit.target = first();
+        else if (k === "stop" && labTfOf(c.stop.level) !== tf) c.stop.level = first();
+        else if (k === "be" && labTfOf(c.exit.beLevel) !== tf) c.exit.beLevel = first();
+        labFixRefs(c);
+        re();
+      })
+  );
+  v.querySelectorAll("[data-lcov]").forEach(el => (el.onchange = () => ((labCard.entry.overlap = el.dataset.lcov === "true"), re())));
+  v.querySelectorAll("[data-lcaddtf]").forEach(
+    el =>
+      (el.onclick = () => {
+        const tf = el.dataset.lcaddtf.split("|")[1];
+        labCard.pats = [...labCard.pats, { tf }];
+        labFixRefs(labCard);
+        re();
+      })
+  );
+  v.querySelectorAll("[data-lcdel]").forEach(
+    el =>
+      (el.onclick = () => {
+        const tf = el.dataset.lcdel.split("|")[1];
+        labCard.pats = labCard.pats.filter(p => p.tf !== tf);
+        labFixRefs(labCard); // its levels can't be used any more
+        re();
+      })
+  );
   const pk = $("#lcPick");
   if (pk)
     pk.onchange = () => {
@@ -1509,7 +3433,7 @@ async function labStratRun() {
       const h1 = await labBars(pair, "H1", p => say(`${at}${pair}: 1H candles…`, 0.05 + 0.9 * p));
       say(`${at}${pair}: testing…`, 0.95);
       await new Promise(r => setTimeout(r, 0));
-      const r = Backtest.run(card, { h1, w1 }, { engine: labEngOpts() });
+      const r = Backtest.run(labRunCard(card), { h1, w1 }, { engine: labEngOpts() });
       r.trades.forEach(t => (t.pair = pair));
       all.push(...r.trades);
       perPair.push({ pair, sum: Backtest.summary(r.trades) });
@@ -1592,7 +3516,7 @@ function labTradeChart(h1, t, tf = "H4") {
     after = Math.min(60, Math.max(12, Math.round(dur * 0.3))),
     a = Math.max(0, ei - before),
     B = bars.slice(a, Math.min(bars.length, xi + after + 1));
-  const lv = [t.entry, t.stop, t.target, t.l618, t.l100, t.boc, t.beLvl].filter(Number.isFinite), // every drawn level stays in view
+  const lv = [t.entry, t.stop, t.target, t.l618, t.l100, t.boc, t.fs, t.p100, t.beLvl].filter(Number.isFinite), // every drawn level stays in view
     lo0 = Math.min(...B.map(b => b.l), ...lv),
     hi0 = Math.max(...B.map(b => b.h), ...lv),
     pad = (hi0 - lo0) * 0.05 || 1e-4;
@@ -1622,6 +3546,8 @@ function labTradeChart(h1, t, tf = "H4") {
     [t.boc, "#9aa0b4", "BOC", "4 3"],
     [t.l618, "#1f3fb8", "61.8", "4 3"],
     [t.l100, "#1f3fb8", "100", "4 3"],
+    [t.fs, "#1f3fb8", "FS", "4 3"],
+    [t.p100, "#1f3fb8", "P100", "4 3"],
   ].filter(([v]) => Number.isFinite(v));
   const lines = L.map(([v, col, , dash]) => `<line x1="0" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${col}" stroke-width="1" ${dash ? `stroke-dasharray="${dash}"` : ""}/>`).join("");
   const tags = [];
@@ -1657,7 +3583,9 @@ function labTradeCard(b) {
     d = t.entry > 20 ? 3 : 5,
     c = t.ctx && t.ctx[0],
     ind = b.card.ind || { fcA: (b.card.exit && b.card.exit.fc) || 27, fcB: 68 },
-    tgtName = b.card.entry.trigger !== "fib" ? "" : b.card.exit.target === "r" ? "" : ` (${labLvName(b.card.exit.target || "fc1", ind)})`,
+    trig = b.card.entry.trigger,
+    tgtName = b.card.exit.target === "r" ? "" : ` (${labRefName(labRef(b.card.exit.target || (trig === "pattern" ? "top" : "fc1"), trig), ind)})`,
+    pS = t.psrc || "patterns", // the Patterns timeframe the trade's pattern levels come from (older runs: none)
     ro = (l, v) => `<label class="f"><span>${l}</span><input type="text" readonly value="${esc(v)}"></label>`,
     segs = (l, opts, cur) => `<div class="f"><span>${l}</span><div class="segs">${opts.map(([v, txt]) => `<label class="seg"><input type="radio" disabled ${v === cur ? "checked" : ""}><span>${txt}</span></label>`).join("")}</div></div>`,
     oc = labRes4(t);
@@ -1674,12 +3602,13 @@ function labTradeCard(b) {
           ${ro("Pair", t.pair)}${ro("Date", new Date(t.t).toISOString().slice(0, 16).replace("T", " ") + " UTC")}${ro("Close date", t.exitT ? labDate(t.exitT) : "Open")}
           ${segs("Direction", [[1, "↑ Long"], [-1, "↓ Short"]], t.dir)}
           ${c ? segs("Blueprint phase", [1, 2, 3, 4].map(p => [p, p]), c.phase) : ""}
+          ${Object.entries((c && c.patterns) || t.patterns || {}).map(([tf, f]) => ro(`${LAB_TFN[tf]} pattern`, f.pat ? `${f.pat} · ${Backtest.IND.patterns.levels.map(L => `${L.label} ${f[L.k] === "active" ? "active" : "not active"}`).join(" · ")}` : "None")).join("")}
           ${c && c.lv ? ro("Blueprint levels", Backtest.IND.blueprint.levels.map(L => `${L.label} ${c.lv[L.k] === "active" ? "active" : "not active"}`).join(" · ")) : ""}
         </div></fieldset>
         <fieldset><legend>Trade</legend><div class="fields">
-          ${t.level ? ro("Entry level", labLvName(t.level, ind)) : ""}${ro("Entry", labFmt(t.entry, d))}${ro("Stop", labFmt(t.stop, d))}${ro("Take profit" + tgtName, labFmt(t.target, d))}
+          ${t.level ? ro("Entry level", t.level === "market" ? "Market" : labRefName(t.src ? `${t.src}:${t.level}` : labRef(t.level, trig), ind)) : ""}${ro("Entry", labFmt(t.entry, d))}${ro("Stop", labFmt(t.stop, d))}${ro("Take profit" + tgtName, labFmt(t.target, d))}
           ${t.reward ? ro("Reward", t.reward.toFixed(2) + "R") : ""}${ro("Break-even", t.beLvl != null ? labFmt(t.beLvl, d) : "Off")}
-          ${[["boc", t.boc], ["61.8", t.l618], ["100", t.l100], ["ext", t.ext], ["fc1", t.fc1], ["fc2", t.fc2]].filter(([, v]) => Number.isFinite(v)).map(([k, v]) => ro("Weekly " + labLvName(k, ind), labFmt(v, d))).join("")}
+          ${[["blueprint:boc", t.boc], ["blueprint:61.8", t.l618], ["blueprint:100", t.l100], ["blueprint:ext", t.ext], ["blueprint:fc1", t.fc1], ["blueprint:fc2", t.fc2], [`${pS}:fs`, t.fs], [`${pS}:100`, t.p100], [`${pS}:top`, t.top]].filter(([, v]) => Number.isFinite(v)).map(([k, v]) => ro(labRefName(k, ind), labFmt(v, d))).join("")}
         </div></fieldset>
         <fieldset><legend>Result</legend><div class="fields">
           <div class="f"><span>Result</span><div><span class="restag ${oc}">${{ win: "Win", loss: "Loss", be: "BE", open: "Open" }[oc]}<b class="num">${fmtR(t.r)}</b></span></div></div>
@@ -1691,7 +3620,7 @@ function labTradeCard(b) {
             <div class="segs" role="radiogroup" aria-label="Timeframe">${LAB_TRTF.map(([v, l]) => `<label class="seg"><input type="radio" name="lctrtf" data-lctrtf="${v}" ${(labJ.tf || "H4") === v ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>
           </div>
           <div id="lcTrChart"><p class="hint">Loading the chart…</p></div>
-          <p class="hint" style="margin:8px 0 0">Shaded: target (green) and stop (red) from entry to exit. Dashed blue: the weekly 61.8 and 100 at entry. ← → step through the trades, Esc closes.</p></fieldset>
+          <p class="hint" style="margin:8px 0 0">Shaded: target (green) and stop (red) from entry to exit. Dashed blue: the weekly 61.8 and 100, and the pattern's FS and 100 (P100) at entry. ← → step through the trades, Esc closes.</p></fieldset>
         <div style="height:20px"></div>
       </form>
     </div></div>`;
@@ -1784,7 +3713,7 @@ function labBtView(b, stale) {
     skTxt = [sk.open && `${sk.open} while a position was open`, sk.filtered && `${sk.filtered} outside the context`, sk.noStop && `${sk.noStop} without a stop level (e.g. no 100 after a BOS)`, sk.badStop && `${sk.badStop} with the stop or target on the wrong side`, sk.lowR && `${sk.lowR} with too little reward`].filter(Boolean).join(" · "),
     amb = b.trades.filter(t => t.amb).length,
     open = b.trades.filter(t => t.how === "open").length,
-    fib = b.card.entry.trigger === "fib";
+    ind = b.card.ind || { fcA: 27, fcB: 68 };
   const cls = v => (v > 0 ? "pos" : v < 0 ? "neg" : "");
   return `<div class="panel"><div class="row spread" style="align-items:center;gap:8px;flex-wrap:wrap"><div><span class="eyebrow">Test journal${b.at ? ` · run ${labDate(b.at)}` : ""}${stale ? " · settings changed since this run" : ""}</span><h2>${esc(b.card.name)}</h2></div>
     <div class="row" style="gap:6px">${jp.length > 1 ? `<select data-lcj="pair" style="width:auto" aria-label="Pair"><option value="">All pairs</option>${jp.map(p => `<option ${labJ.pair === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>` : ""}<select data-lcj="how" style="width:auto" aria-label="Result"><option value="">All results</option>${Object.entries(LAB_HOW).map(([k, l]) => `<option value="${k}" ${labJ.how === k ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
@@ -1797,11 +3726,11 @@ function labBtView(b, stale) {
     .join("")}</tbody></table></div></div>` : ""}
   ${labPerPeriod(list.map(([t]) => t), cls)}
   <div class="panel"><div class="row spread"><div><span class="eyebrow">${list.length} trades${b.all || list.length <= 100 ? "" : " · last 100"}</span><h2>Test trades</h2></div></div>
-    ${rows.length ? `<div class="tbl"><table class="trades"><thead><tr><th>Date</th><th>Pair</th><th>Phase</th>${fib ? "<th>Level</th>" : ""}<th>Exit</th><th>Result</th></tr></thead><tbody>
+    ${rows.length ? `<div class="tbl"><table class="trades"><thead><tr><th>Date</th><th>Pair</th><th>Phase</th><th>Level</th><th>Exit</th><th>Result</th></tr></thead><tbody>
     ${rows
       .map(([t, i]) => {
         const oc = labRes4(t);
-        return `<tr class="clickrow" data-lctr="${i}" tabindex="0" title="Open trade"><td class="num c-date">${labDate(t.t)}</td><td class="c-pair">${esc(t.pair)} ${labDirAr(t.dir)}</td><td class="num c-phase">${t.ctx && t.ctx[0] ? t.ctx[0].phase : "—"}</td>${fib ? `<td class="num">${t.level ?? "—"}</td>` : ""}<td>${LAB_HOW[t.how]}${t.exitT ? ` <small class="hint">${labDate(t.exitT)}</small>` : ""}</td><td class="c-res"><span class="restag ${oc}">${{ win: "Win", loss: "Loss", be: "BE", open: "Open" }[oc]}${oc === "open" ? "" : `<b class="num">${fmtR(t.r)}</b>`}</span>${t.amb ? ` <span class="hint" title="Stop and target inside one 1H candle: counted as the worse outcome">⚑</span>` : ""}</td></tr>`;
+        return `<tr class="clickrow" data-lctr="${i}" tabindex="0" title="Open trade"><td class="num c-date">${labDate(t.t)}</td><td class="c-pair">${esc(t.pair)} ${labDirAr(t.dir)}</td><td class="num c-phase">${t.ctx && t.ctx[0] ? t.ctx[0].phase : "—"}</td><td class="num">${t.level != null ? esc(t.level === "market" ? "Market" : labLvName(String(t.level), ind)) : "—"}</td><td>${LAB_HOW[t.how]}${t.exitT ? ` <small class="hint">${labDate(t.exitT)}</small>` : ""}</td><td class="c-res"><span class="restag ${oc}">${{ win: "Win", loss: "Loss", be: "BE", open: "Open" }[oc]}${oc === "open" ? "" : `<b class="num">${fmtR(t.r)}</b>`}</span>${t.amb ? ` <span class="hint" title="Stop and target inside one 1H candle: counted as the worse outcome">⚑</span>` : ""}</td></tr>`;
       })
       .join("")}</tbody></table></div>` : `<p class="hint">No trades with these filters.</p>`}
     ${!b.all && list.length > 100 ? `<button type="button" class="btn small ghost" id="lcAll">Show all ${list.length}</button>` : ""}</div>
