@@ -98,7 +98,11 @@ function invSetsSync() {
   if (j === invSetsDoc) return;
   invSetsDoc = j;
   if (j === JSON.stringify(invSel.sets)) return;
+  // the open strategy follows its new version, unless it has changes of its own here
+  const was = invSel.sets[invSetCur()],
+    follow = was && !invSetEdited(was);
   invSel.sets = JSON.parse(j);
+  if (follow && invSetCur() >= 0) invSetLoad(invSel.sets[invSetCur()]);
   if (invScan?.setHits) invScan.setHits = {};
   invSave();
 }
@@ -140,6 +144,9 @@ async function invLoad(t) {
 const INV_MKT = { SP500: "S&P 500", NYSE500: "NYSE 500", NYSE: "NYSE", NQ500: "Nasdaq 500", NASDAQ: "Nasdaq", EU100: "Euronext 100", EURONEXT: "Euronext" };
 invSel.mkts = (Array.isArray(invSel.mkts) ? invSel.mkts : [invSel.mkt]).filter(k => INV_MKT[k]);
 if (!invSel.mkts.length) invSel.mkts = ["SP500"];
+// the markets a ticker is in, for the Screener's list: an exchange's whole list is left out when its 500 (or 100) is there
+const INV_MKT_IN = { NYSE: "NYSE500", NASDAQ: "NQ500", EURONEXT: "EU100" },
+  invMktOf = ms => Object.keys(INV_MKT).filter(k => ms.includes(k) && !ms.includes(INV_MKT_IN[k])).map(k => INV_MKT[k]).join(", ");
 let invScan = null; // { mkt (the markets, joined), rows, err, loading }
 async function invScanLoad() {
   const mkt = invSel.mkts.join();
@@ -159,7 +166,7 @@ async function invScanLoad() {
   const rows = [];
   let error = null;
   for (let a = 0; !error; a += 1000) {
-    const r = await SB.from("inv_scan").select("ticker, name, close, cur, periods, err, scanned_at").overlaps("markets", invSel.mkts).order("ticker").range(a, a + 999);
+    const r = await SB.from("inv_scan").select("ticker, name, markets, close, cur, periods, err, scanned_at").overlaps("markets", invSel.mkts).order("ticker").range(a, a + 999);
     error = r.error;
     rows.push(...(r.data || []));
     if ((r.data || []).length < 1000) break;
@@ -193,7 +200,7 @@ function invScanHits() {
     if (invSel.wPat.length && !wk.length) continue;
     if (!invSel.sixBM) {
       const since = Math.max(...INV_MS_TF.filter(([tf]) => invSel.ms[tf]).map(([tf]) => r.periods.msFrom?.[tf] ?? -Infinity), ...INV_ROOM_TF.filter(tf => invSel.room[tf]).map(tf => roomFrom(r, tf)), wFrom.length ? Math.min(...wFrom) : -Infinity);
-      out.push({ t: r.ticker, name: r.name, close: r.close, cur: r.cur, ps: [{ key: "MS", lvl: "MS", price: null, from: since }], since });
+      out.push({ t: r.ticker, name: r.name, mk: r.markets || [], close: r.close, cur: r.cur, ps: [{ key: "MS", lvl: "MS", price: null, from: since }], since });
       continue;
     }
     let ps = (r.periods?.[invSel.six] || [])
@@ -201,7 +208,7 @@ function invScanHits() {
       .map(p => ({ ...p, key: `${p.lvl}@${p.from}` }))
       .sort((a, b) => b.from - a.from);
     if (ps.some(p => p.lvl === "100")) ps = ps.filter(p => p.lvl !== "FS");
-    if (ps.length) out.push({ t: r.ticker, name: r.name, close: r.close, cur: r.cur, ps, since: ps[ps.length - 1].from });
+    if (ps.length) out.push({ t: r.ticker, name: r.name, mk: r.markets || [], close: r.close, cur: r.cur, ps, since: ps[ps.length - 1].from });
   }
   return out.sort((a, b) => b.since - a.since);
 }
@@ -403,12 +410,12 @@ function invScanPaint() {
               : !hits.length
                 ? `<p class="hint">No ticker in a valid period now (${done.length} scanned).</p>`
                 : `<p class="hint">${hits.length} valid now, of ${done.length} scanned.</p>
-      <div class="invscanlist"><table class="invtab"><thead><tr><th>Ticker</th><th>Company</th><th>Variant</th><th class="c-x">Level</th><th class="c-x">Close</th><th class="c-x">Valid since</th></tr></thead><tbody>
+      <div class="invscanlist"><table class="invtab"><thead><tr><th>Ticker</th><th>Company</th><th class="c-x">Market</th><th>Variant</th><th class="c-x">Level</th><th class="c-x">Close</th><th class="c-x">Valid since</th></tr></thead><tbody>
       ${hits
         .map(
           // a ticker with more than one period (two BMs): one line each in Variant and Level; the row opens the newest
           h =>
-            `<tr class="clickrow${h.t === invSel.t && h.ps.some(p => p.key === invSel.per) ? " sel" : ""}" data-scan="${esc(h.t)}" data-sper="${h.ps[0].key}" tabindex="0"><td><b>${esc(h.t)}</b></td><td class="c-name" title="${esc(h.name)}">${esc(h.name)}</td><td>${h.ps.map(p => `<i style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;background:${INV_LVL_COL[p.lvl]}"></i>${p.lvl}`).join("<br>")}</td><td class="num c-x">${h.ps.map(p => (p.price == null ? "–" : `${p.price.toFixed(2)} <small class="hint">${((h.close / p.price - 1) * 100).toFixed(1)}%</small>`)).join("<br>")}</td><td class="num c-x">${h.close.toFixed(2)}${h.cur && h.cur !== "USD" ? ` <small class="hint">${esc(h.cur)}</small>` : ""}</td><td class="c-x">${invDay(h.since)}</td></tr>`
+            `<tr class="clickrow${h.t === invSel.t && h.ps.some(p => p.key === invSel.per) ? " sel" : ""}" data-scan="${esc(h.t)}" data-sper="${h.ps[0].key}" tabindex="0"><td><b>${esc(h.t)}</b></td><td class="c-name" title="${esc(h.name)}">${esc(h.name)}</td><td class="c-x hint">${invMktOf(h.mk)}</td><td>${h.ps.map(p => `<i style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;background:${INV_LVL_COL[p.lvl]}"></i>${p.lvl}`).join("<br>")}</td><td class="num c-x">${h.ps.map(p => (p.price == null ? "–" : `${p.price.toFixed(2)} <small class="hint">${((h.close / p.price - 1) * 100).toFixed(1)}%</small>`)).join("<br>")}</td><td class="num c-x">${h.close.toFixed(2)}${h.cur && h.cur !== "USD" ? ` <small class="hint">${esc(h.cur)}</small>` : ""}</td><td class="c-x">${invDay(h.since)}</td></tr>`
         )
         .join("")}</tbody></table></div>`
     }`;

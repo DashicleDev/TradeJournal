@@ -497,14 +497,11 @@ function show(t) {
     rvLocal = null;
     rvOpen = "";
   }
-  if (t === "lab" || t === "invlab") labMode = true; // opening the Lab (also from code, e.g. the data link) turns the flask on
-  const lw = labWant();
-  if (lw) t = lw;
-  else if (t === "lab" || t === "invlab") t = "live";
   if (t === "grading" && (!feat("grade") || market !== "fx")) t = "analyze";
-  if (t === "lab" && (!feat("lab") || market !== "fx")) t = "analyze";
+  // the Lab tab: Forex shows the Lab, Invest the Invest lab (feat "lab")
+  if (t === "lab" || t === "invlab") t = !feat("lab") ? "analyze" : market === "fx" ? "lab" : "invlab";
   tab = t;
-  document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === t));
+  document.querySelectorAll("header nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === (t === "invlab" ? "lab" : t)));
   ["live", "backtest", "analyze", "grading", "lab", "invlab", "accounts", "review"].forEach(x => ($("#view-" + x).hidden = x !== t));
   if (t === "live") $("#view-live").appendChild($("#jv"));
   $("#fab").hidden = t === "analyze" || t === "grading" || t === "lab" || t === "invlab" || t === "accounts" || t === "review";
@@ -512,28 +509,7 @@ function show(t) {
   render();
   window.scrollTo(0, 0);
 }
-// the flask: the Lab layout (tabs hidden; Forex shows the Lab, Invest the Invest lab), feat "lab"
-let labMode = (() => {
-  try {
-    return localStorage.getItem("tj-labmode") === "1";
-  } catch {
-    return false;
-  }
-})();
-const labWant = () => (labMode && feat("lab") ? (market === "fx" ? "lab" : "invlab") : null);
-function labSync() {
-  const on = !!labWant();
-  try {
-    localStorage.setItem("tj-labmode", labMode ? "1" : "");
-  } catch {}
-  $("#labTog").setAttribute("aria-pressed", on);
-  document.documentElement.toggleAttribute("data-lab", on);
-}
-$("#labTog").onclick = () => {
-  labMode = !labMode;
-  show(labMode ? "lab" : "live");
-};
-document.querySelectorAll("nav button").forEach(
+document.querySelectorAll("header nav button").forEach(
   b =>
     (b.onclick = () => {
       if (b.dataset.tab === "backtest" && tab === "backtest") btOpen = false;
@@ -705,13 +681,9 @@ function render() {
   }
   $("#cLive").textContent = liveTrades().length || "";
   $("#cBt").textContent = btTrades().length || "";
-  labSync();
-  {
-    const lw = labWant();
-    if (lw ? tab !== lw : tab === "lab" || tab === "invlab") return show(lw || "live");
-  }
   if (tab === "grading" && (!feat("grade") || market !== "fx")) return show("analyze");
-  if (tab === "lab" && (!feat("lab") || market !== "fx")) return show("analyze");
+  // the Lab follows the market (and goes when the feature is off)
+  if ((tab === "lab" || tab === "invlab") && tab !== (!feat("lab") ? "" : market === "fx" ? "lab" : "invlab")) return show("lab");
   if (tab === "analyze") renderAnalyze();
   else if (tab === "lab") labRender();
   else if (tab === "invlab") invRender();

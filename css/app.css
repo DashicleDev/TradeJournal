@@ -175,34 +175,10 @@ header {
   background: var(--ink);
   color: var(--paper);
 }
-.labtog {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--muted);
-  cursor: pointer;
-}
-.labtog:hover {
-  color: var(--ink);
-}
-.labtog[aria-pressed="true"] {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--paper);
-}
-.nf-lab .labtog,
-[data-lab] nav {
-  display: none;
-}
 /* the Invest lab's own sections (Backtest / History / Screener), as tabs styled like the journal's */
-[data-lab] nav.invnav {
-  display: flex;
+nav.invnav {
   margin-top: 0;
+  border-bottom: 1px solid var(--line); /* the same line as under the journal's tabs */
 }
 /* Invest Lab MS filter arrows: blue / red, white on a ticked button */
 input[name="invMs"]:checked + span b,
@@ -1665,7 +1641,7 @@ a[id^="slp-"] {
 .nf-grade #f2Score,
 .nf-grade nav [data-tab="grading"],
 [data-market="stocks"] nav [data-tab="grading"],
-nav [data-tab="lab"] {
+.nf-lab nav [data-tab="lab"] {
   display: none !important;
 }
 .nf-cgt #taxBox,
