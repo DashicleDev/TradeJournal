@@ -149,9 +149,14 @@ const PhaseA = (() => {
   // room(weekly, monthly, legs) -> { "3M" | "M": { spans: [{ dir (1 room, -1 none), from, to }], now: counter's last } }
   function room(wk, mo, legs) {
     const out = {};
-    for (const [tf, get] of Object.entries(ROOM_TF)) {
-      const bars = get(mo, wk),
-        // the weekly candles inside each candle (the running week too), in one pass
+    for (const [tf, get] of Object.entries(ROOM_TF)) out[tf] = roomOn(get(mo, wk), wk, legs);
+    return out;
+  }
+  // the same for any candles (each with its end; bars.live: the running one, if any) and the finer candles inside them
+  // (the Forex Lab: daily candles, 4H inside) -> { spans, csAt, now }
+  function roomOn(bars, wk, legs) {
+    {
+      const // the finer candles inside each candle (the running one too), in one pass
         subs = bars.map(() => []);
       let j = 0;
       bars.forEach((b, i) => {
@@ -180,9 +185,8 @@ const PhaseA = (() => {
       const endT = new Map(bars.map(b => [b.t, b.end])),
         csAt = bars.map((b, i) => ({ t: b.end, end: cs[i].cs ? endT.get(cs[i].cs.t) : null, p: cs[i].cs?.p ?? null }));
       if (cs.live) csAt.push({ t: bars.live.t, end: cs.live.cs ? endT.get(cs.live.cs.t) : null, p: cs.live.cs?.p ?? null });
-      out[tf] = { spans, csAt, now: cs.live || cs[cs.length - 1] || null };
+      return { spans, csAt, now: cs.live || cs[cs.length - 1] || null };
     }
-    return out;
   }
   // Weekly patterns (user, 2026-12-07; Phase A's weekly step), inner and outer swings alike: a BM while it is live
   // (from the week it appears until it ends), an IHS while it is live (from the first break until it completes or is
@@ -355,8 +359,8 @@ const PhaseA = (() => {
   // pattern like the FS and the 100, under the same rules. 0 = the top as it stood at the touch (the body close the
   // rules above take as the top), 100 = the pattern's 100; its price is set at the touch, per pullback
   // zone: the fib level opens the whole zone under it, so a close under it does not end the period
-  function periodsOn(six, wk, { inner = false, lvls = [], fib = 0, zone = false, tf = "6M", sub = 7 * 864e5, slack = 3 * 864e5 } = {}) {
-    const r = PE.run(six, { inner }),
+  function periodsOn(six, wk, { inner = false, lvls = [], fib = 0, zone = false, tf = "6M", sub = 7 * 864e5, slack = 3 * 864e5, wick3 = false, reBoc = false } = {}) {
+    const r = PE.run(six, { inner, wick3 }),
       endOf = k => six[k].end,
       out = [];
     for (const p of [...r.live, ...r.ended]) {
@@ -434,7 +438,9 @@ const PhaseA = (() => {
             }
             if (j === t0) continue;
             if (w.t >= bocT && w.h >= bocK) {
-              (to = w.t), (why = "BOC touch");
+              // reBoc (the Forex Lab; user's trades, 2026-12-08, AUDJPY 2026-09: a 100 trade on plan two weeks after
+              // an earlier pullback to it had reached the BOC): that pullback is over, the next touch starts another
+              (to = w.t), (why = "BOC touch"), reBoc && (next = j);
               break;
             }
             if (w.c > top) {
@@ -494,7 +500,8 @@ const PhaseA = (() => {
   // is at least this many times its potential loss (to the stop); without a stop or a level above it there is no
   // ratio, so no trade. The limit stays: a later week can still fill it.
   // minUp (user, 2026-12-07): the same, on the potential gain alone: at least this many % above the entry (no level
-  // above it: no trade).
+  // above it: no trade). minUpTop (user, 2026-12-08: "% to highest tp point"): measured to the highest level instead
+  // of the weighted average. minRatioTop: the same for the ratio.
   // mkt (user, 2026-12-08: "market order at open"): no limit, `on` is not used. One buy per period, as the setup
   // appears: at the open of the first week after the candle that starts the period (a level period: the week after
   // its touch week, so that week's low is there for the "low" stop; a BM period: the week after the close that makes
@@ -509,7 +516,7 @@ const PhaseA = (() => {
   // sl (null: no stop), xt, xp, why: "stop" (stopped out) | "tp" (all sold at the levels; xt, xp: the last sale),
   // parts: [{ k, t, px, f }] (the sales, if any), rem (the share left after them), tps: [{ k, px, f }] (the levels) }], oldest first. A week opening under
   // the limit fills at its open; a stop gapped through fills at the open too.
-  function entries(wk, ps, { on = [], spans = [], stop = "", pct = 0, buf = 0, trig = "touch", six = [], tp = [], lv = {}, minRatio = 0, minUp = 0, be = "", mkt = false, trail = "", trailBody = false, trailBuf = 0 } = {}) {
+  function entries(wk, ps, { on = [], spans = [], stop = "", pct = 0, buf = 0, trig = "touch", six = [], tp = [], lv = {}, minRatio = 0, minUp = 0, minUpTop = false, minRatioTop = false, be = "", mkt = false, trail = "", trailBody = false, trailBuf = 0 } = {}) {
     const out = [],
       idx = new Map(wk.map((w, i) => [w.t, i])),
       lowP = s => wk[idx.get(s.low)]?.l,
@@ -600,11 +607,11 @@ const PhaseA = (() => {
         const tg = targets(p, hit, j);
         if (minUp > 0) {
           const tf = tg.reduce((m, g) => m + g.f, 0);
-          if (!tf || (tg.reduce((m, g) => m + g.f * g.px, 0) / tf / hit.px - 1) * 100 < minUp) continue;
+          if (!tf || ((minUpTop ? Math.max(...tg.map(g => g.px)) : tg.reduce((m, g) => m + g.f * g.px, 0) / tf) / hit.px - 1) * 100 < minUp) continue;
         }
         if (minRatio > 0) {
           const tf = tg.reduce((m, g) => m + g.f, 0);
-          if (hit.sl == null || !tf || (tg.reduce((m, g) => m + g.f * g.px, 0) / tf - hit.px) / (hit.px - hit.sl) < minRatio) continue;
+          if (hit.sl == null || !tf || ((minRatioTop ? Math.max(...tg.map(g => g.px)) : tg.reduce((m, g) => m + g.f * g.px, 0) / tf) - hit.px) / (hit.px - hit.sl) < minRatio) continue;
         }
         out.push(hit);
         if (tg.length) hit.tps = tg.map(g => ({ ...g })); // the levels it aims for, for whoever draws it
@@ -737,6 +744,6 @@ const PhaseA = (() => {
     return { rows, cash, added, from };
   }
 
-  return { run, sixMonths, months, periods, periodsOn, ms, msNow, narrow, counter, room, weekly, afterCS, bocs, entries, portfolio };
+  return { run, sixMonths, months, periods, periodsOn, ms, msNow, narrow, counter, room, roomOn, weekly, afterCS, bocs, entries, portfolio };
 })();
 if (typeof module !== "undefined") module.exports = PhaseA;

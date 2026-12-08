@@ -2028,14 +2028,14 @@ function fxValid(d) {
     fib = fxFib(),
     fsFib = fxFsFib(),
     s1 = fxS1Fib(),
-    memo = JSON.stringify([sel, fxContOn(), fxRevOn(), lvls, sws, fib, fsFib, s1, fxIhs(), fxRevSws(), fxLook(), fxRevS2()]);
+    memo = JSON.stringify([sel, fxContOn(), fxRevOn(), lvls, sws, fib, fsFib, s1, fxIhs(), fxRevSws(), fxLook(), fxRevS2(), labSel.fxRoom ? fxLegs() : 0, fxH4(), fxH4Max(), fxH4Scale(), !!labSel.fxWick3]);
   if (d.valid?.memo !== memo) {
     // the weekly continuation on: its periods (the Invest Lab's 6M BM rules on the weekly, touches read on the 4H:
     // PhaseA.periodsOn), else all of time; then cut down to where the MS filters hold
     // outer and inner swings: either one (both ticked: the periods of both, one found by both listed once, as outer)
     // the Fib narrows them: only the part where the same pattern's fib level (Invest rules too) is touched and holds
     const on = (sw, lv) => {
-      const o = { inner: sw === "inner", fib, zone: true, tf: "W", sub: FX_DUR.H4, slack: 0 },
+      const o = { inner: sw === "inner", fib, zone: true, tf: "W", sub: FX_DUR.H4, slack: 0, wick3: !!labSel.fxWick3, reBoc: true },
         // the FS fib: only the patterns whose FS lies inside that fib zone (at or under the level, top to 100)
         inFs = q => !fsFib || q.lvl !== "FS" || (t => q.bm.fs <= t - (fsFib / 100) * (t - q.bm.p100))(q.bm.topP ?? q.bm.pts[3][1]),
         ps = PhaseA.periodsOn(d.bars.W, d.bars.H4, { ...o, lvls: lv }).filter(inFs);
@@ -2047,10 +2047,12 @@ function fxValid(d) {
           .map(x => ({ ...q, key: `${q.key}|f${x.from}`, from: Math.max(q.from, x.from), to: Math.min(q.to, x.to), why: x.to < q.to ? x.why.replace("FIB", `fib ${fib}`) : q.why, fib: x.price }))
       );
     };
+    // the same continuation read on both swings (the same H1 candle, at the same time; user, 2026-12-08, EURCHF 2023-03:
+    // the outer and inner L1 a week and 14 pips apart gave two rows) is listed once too, as outer
     const cont = () => {
       const out = [];
       for (const sw of sws)
-        for (const q of on(sw, lvls)) if (!out.some(x => x.lvl === q.lvl && x.from === q.from && x.to === q.to && x.price === q.price)) out.push({ ...q, sw, key: sw === "inner" ? `i:${q.key}` : q.key });
+        for (const q of on(sw, lvls)) if (!out.some(x => x.lvl === q.lvl && ((x.from === q.from && x.to === q.to && x.price === q.price) || (x.sw !== sw && x.bm.pts[1][0] === q.bm.pts[1][0] && x.from < q.to && q.from < x.to)))) out.push({ ...q, sw, key: sw === "inner" ? `i:${q.key}` : q.key });
       return out;
     };
     // the weekly reversal (an IHS, the Patterns engine's): from the weekly close that breaks its neck until it completes
@@ -2109,7 +2111,14 @@ function fxValid(d) {
         return i < 0 || W.findIndex(b => b.t >= t0) >= i - look + 2 ? [q] : [];
       };
     const base = fxPatOn() ? [...(fxContOn() ? cont() : []), ...(fxRevOn() ? rev() : [])].flatMap(inLook) : [{ key: "MS", lvl: "MS", price: null, from: -Infinity, to: Infinity, why: "" }];
-    d.valid = { memo, list: PhaseA.narrow(base, d.ms, sel, (tf, dir) => `${FX_TF.find(x => x[0] === tf)[2]} MS turned ${dir === 1 ? "bearish" : "bullish"}`).sort((x, y) => y.from - x.from) };
+    const ms = PhaseA.narrow(base, d.ms, sel, (tf, dir) => `${FX_TF.find(x => x[0] === tf)[2]} MS turned ${dir === 1 ? "bearish" : "bullish"}`);
+    // room on the daily (user, 2026-12-08), as the Invest Lab's: the closest structure above price in the last legs is
+    // not tapped (PhaseA.roomOn on the daily candles, taps read on the 4H)
+    const rm = labSel.fxRoom ? fxRoomCut(d, ms) : ms;
+    // each period with the 4H pattern(s) holding it (h4: "Cont", "Rev" or both), for the list
+    const hs = fxH4On() ? fxH4Spans(d) : [],
+      h4Of = p => ["Cont", "Rev"].filter(k => hs.some(s => s.kind === k && s.from < p.to && s.to > p.from && !(s.low < (p.start ?? p.from)) && !(s.blk >= (p.start ?? p.from)))).join(", ");
+    d.valid = { memo, list: (fxH4On() ? PhaseA.narrow(rm, { H4: hs }, { H4: 1 }, () => "4H pattern ended").map(p => ({ ...p, h4: h4Of(p) })) : rm).sort((x, y) => y.from - x.from) };
   }
   return d.valid.list;
 }
@@ -2141,7 +2150,93 @@ const fxRevSum = () => (fxRevOn() ? `reversal${fxRevS2() ? " S2" : ""}${fxRevSws
 const fxContSum = () => [fxContSum0(), fxRevSum()].filter(Boolean).join(" · ") + (fxContOn() && fxSws().join() !== "outer" ? ` · ${fxSws().join(" / ")}` : "");
 const fxContSum0 = () => (fxContOn() ? `continuation${fxLvls().length ? ` ${fxLvls().join(" / ")}` : ""}${fxFib() ? ` · fib ${fxFib()}` : ""}${fxFsFib() ? ` · FS in ${fxFsFib()}` : ""}` : "");
 const FX_LVL_COL = { BM: "#2962ff", FS: "#f5c518", 100: "#ff7a2f", IHS: "#2962ff", MS: "#fff" }; // as the Invest Lab's: bullish blue, FS yellow, 100 orange
-const fxFilterOn = () => fxPatOn() || FX_TF.some(([tf]) => (labSel.fxMs || {})[tf]);
+const fxFilterOn = () => fxPatOn() || !!labSel.fxRoom || fxH4On() || FX_TF.some(([tf]) => (labSel.fxMs || {})[tf]);
+// the 4H patterns (user, 2026-12-08), either one: a continuation from a touch of its FS (always the FS, no fib) until it
+// ends, a reversal from the close that breaks its neck until it completes or ends; outer and inner swings alike. As the
+// Invest Lab's weekly patterns it has to form in the period: its low (L1, the head) not before the period starts
+const fxH4 = () => ({ cont: !!labSel.fxH4?.cont, rev: !!labSel.fxH4?.rev });
+const fxH4On = () => fxH4().cont || fxH4().rev;
+const fxH4Scale = () => !!labSel.fxH4Scale; // also the patterns after the first one since the low
+const fxH4Max = () => Math.max(0, Math.round(+labSel.fxH4Max) || 0); // the most 4H candles a pattern may span (0: any)
+function fxH4Spans(d) {
+  const B = d.bars.H4,
+    max = fxH4Max(),
+    c = ((d.h4 ||= {})[max] ||= {}),
+    both = f => [false, true].flatMap(f).filter(s => s.from < s.to),
+    cs = fxRoom(d).csAt;
+  // Room on (user, 2026-12-08, EURUSD 2026-03: a reversal whose head came after an earlier tap ran on through the next
+  // one): a pattern dies at the first 4H candle after its low that reaches the daily CS as it stands then, tapped
+  // before or not, and stays dead
+  const hit = s => {
+    let j = cs.findLastIndex(q => q.t <= s.low);
+    for (let i = fxFirst(B, s.low) + 1; i < B.length && B[i].t < s.to; i++) {
+      while (j + 1 < cs.length && cs[j + 1].t <= B[i].t) j++;
+      if (j >= 0 && cs[j].p != null && B[i].h >= cs[j].p) return { ...s, to: Math.max(s.from, B[i].t) };
+    }
+    return s;
+  };
+  // max size (user, 2026-12-08: only the last leg counts, not the Invest Lab's H1 / shoulder age): a continuation of
+  // more candles than this from L1 to the candle it appears in is ignored, and so is a reversal of more candles than
+  // this from its head to the close that breaks the neck (empty: any size)
+  const key = JSON.stringify([fxH4(), labSel.fxRoom ? fxLegs() : 0, fxH4Scale()]);
+  if (c.key === key) return c.out;
+  const all = [
+    ...(fxH4().cont ? (c.cont ||= both(inner => PhaseA.periodsOn(B, B, { inner, lvls: ["FS"], zone: true, tf: "4H", sub: FX_DUR.H4, slack: 0 }).filter(q => !max || q.seenK - fxFirst(B, q.bm.pts[2][0]) <= max).map(q => ({ dir: 1, from: q.from, to: q.to, low: q.bm.pts[2][0], k: q.seenK, kind: "Cont", bm: q.bm })))) : []),
+    ...(fxH4().rev ? (c.rev ||= both(inner => (r => [...r.revs, ...r.revDone].filter(x => x.k === -1 && (!max || x.at - x.headT <= max)).map(x => ({ dir: 1, from: B[x.at].end, to: x.end == null ? Infinity : B[x.end].end, low: B[x.headT].t, k: x.at, kind: "Rev", head: x.head, zones: x.zones.map(z => ({ t: B[z.s1T].t, zb: z.zb, zw: z.zw })) })))(PatternsEngine.run(B, { inner })))) : []),
+  ].map(s => ({ ...s }));
+  // Scale in off (user, 2026-12-08; the Invest Lab's First since the low, turned around: the scale-ins are the patterns
+  // after the first): only the first pattern since the lowest point, so none (of the ticked kinds) appeared between that
+  // low and this one. blk, as PhaseA.weekly's: the latest candle, up to the pattern before this one, with a low at or
+  // under every low since; a period starting after it has its low after that pattern, so this one is the first
+  if (!fxH4Scale()) {
+    let pk = -1,
+      last = -1;
+    for (const s of [...all].sort((a, b) => a.k - b.k)) {
+      if (s.k > last) (pk = last), (last = s.k);
+      s.blk = null;
+      if (pk < 0) continue;
+      let lo = Infinity;
+      for (let j = pk + 1; j <= s.k; j++) lo = Math.min(lo, B[j].l);
+      for (let j = pk; j >= 0; j--)
+        if (B[j].l <= lo) {
+          s.blk = B[j].t;
+          break;
+        }
+    }
+  }
+  c.key = key;
+  return (c.out = labSel.fxRoom ? all.map(hit).filter(s => s.from < s.to) : all);
+}
+// room on the daily: how many legs back to look (as the Invest Lab's, 4 when nothing is saved), and the room per pair
+const fxLegs = () => Math.min(12, Math.max(1, Math.round(labSel.fxLegs) || 4));
+const fxRoom = d => ((d.room ||= {})[fxLegs()] ||= PhaseA.roomOn(d.bars.D, d.bars.H4, fxLegs()));
+// the periods cut down to where there is room. Inside a period (user, 2026-12-08, EURUSD 2025-08: after the FS touch the
+// CS was tapped, and a later, closer structure handed the room back 2 pips under it): once the CS is tapped the room is
+// gone, whatever structure comes next, until price trades under the period's low from before that tap (read on the 4H)
+function fxRoomCut(d, ps) {
+  const H = d.bars.H4,
+    sp = fxRoom(d).spans.filter(s => s.dir === 1),
+    why = () => "D counter structure tapped";
+  return ps.flatMap(p => {
+    if (p.from === -Infinity) return PhaseA.narrow([p], { D: sp }, { D: 1 }, why); // all of time: no period to hold the low
+    const out = [];
+    let ok = p.from, // room counts from here
+      lo = Infinity, // the period's low so far
+      k = fxFirst(H, p.from);
+    for (const s of sp) {
+      if (s.to <= ok) continue;
+      if (s.from >= p.to) break;
+      const from = Math.max(s.from, ok),
+        to = Math.min(s.to, p.to);
+      if (from < to) out.push({ ...p, key: out.length ? `${p.key}#r${out.length}` : p.key, start: p.start ?? p.from, from, to, why: s.to < p.to ? why() : p.why });
+      if (s.to >= p.to) break;
+      for (; k < H.length && H[k].t < s.to; k++) lo = Math.min(lo, H[k].l);
+      while (k < H.length && H[k].l >= lo) k++;
+      ok = k < H.length ? H[k].t : Infinity;
+    }
+    return out;
+  });
+}
 const fxWhen = t => (t === Infinity ? "now" : Number.isFinite(t) ? new Date(t).toISOString().slice(0, 16).replace("T", " ") : "–");
 const fxCnt = (B, t) => {
   // candles closed at t
@@ -2311,6 +2406,54 @@ function fxPlot(d) {
     pts = (labSel.fxMs || {})[tf] ? (tf === "W" && fxLook() ? fxLookLine(d, w) : d.line[tf]).map(q => [fxFirst(bars, q.t), q.p]) : [],
     seg = pts.filter((q, j) => (pts[j + 1]?.[0] ?? q[0]) >= s0 && (pts[j - 1]?.[0] ?? q[0]) <= s0 + B.length),
     lines = seg.length > 1 ? `<polyline fill="none" stroke="#fff" stroke-opacity=".4" stroke-width="${px(1.6)}" stroke-linejoin="round" points="${seg.map(([j, p]) => `${X(j)},${y(p)}`).join(" ")}"><title>${FX_TF[rank][2]} MS</title></polyline>` : "";
+  // Room ticked (user, 2026-12-08: "show it on the chart", "only the selected one"): the picked period's daily counter
+  // structure, on the daily and 4H charts, drawn as the Invest chart's CS line
+  let csSvg = "";
+  if (labSel.fxRoom && w && tf !== "W" && B.length) {
+    const runs = [];
+    for (const q of fxRoom(d).csAt) {
+      const c = runs[runs.length - 1];
+      if (c && c.p === q.p) continue;
+      if (c) c.to = q.t;
+      runs.push({ p: q.p, at: q.end, from: q.t, to: Infinity });
+    }
+    // the CS the period had (the one that ended it too)
+    const vis = runs.filter(r => r.p != null && r.to > B[0].t && r.from < B[B.length - 1].end && r.from <= w.to && r.to > w.from);
+    csSvg = vis
+      .map((r, i) => {
+        const a = X(fxCnt(bars, r.at)) - dx, // from the structure's own candle
+          end = Math.min(r.to, w.to),
+          z = end === Infinity ? X(len - 1) + dx / 2 : X(fxCnt(bars, end)) - dx / 2;
+        return `<path d="M${a},${y(r.p)}H${z}" stroke="#111" stroke-width="1.5" stroke-dasharray="2 3"><title>D CS ${labFmt(r.p, dg)}</title></path>${i === vis.length - 1 ? `<text x="${Math.max(a, 0) + px(4)}" y="${y(r.p) - px(4)}" style="font-size:${px(11)}px" fill="#111">D CS</text>` : ""}`;
+      })
+      .join("");
+  }
+  // the 4H pattern that holds the picked period (user, 2026-12-08), on the 4H chart: a continuation's legs and FS (no 100: user, 2026-12-08),
+  // a reversal's shoulder zones and head, to where it or the period ends
+  let h4Leg = "", // under the candles
+    h4Svg = ""; // over them
+  if (w && tf === "H4" && fxH4On() && B.length) {
+    const col = FX_LVL_COL.BM,
+      f = px(11),
+      seen = new Set();
+    for (const s of fxH4Spans(d)) {
+      const id = `${s.from}|${s.to}|${s.low}`;
+      if (s.from >= w.to || s.to <= w.from || s.low < (w.start ?? w.from) || s.blk >= (w.start ?? w.from) || seen.has(id)) continue;
+      seen.add(id);
+      const end = Math.min(s.to, w.to),
+        a = end === Infinity ? X(len - 1) + dx / 2 : X(fxCnt(bars, end)) - dx / 2,
+        tag = (yy, l) => `<text x="${a + px(3)}" y="${yy + f / 3}" style="font-size:${f}px" fill="${col}">${l}</text>`;
+      if (s.bm) {
+        const P = s.bm.pts.map(([t, q]) => [X(fxFirst(bars, t)), y(q)]);
+        h4Leg += `<path d="M${P.map(q => q.join(",")).join("L")}" fill="none" stroke="${col}" stroke-width="1.5"/>`;
+        h4Svg += `<path d="M${P[1][0]},${y(s.bm.fs)}H${a}" stroke="${col}" stroke-width="1.5"/>${tag(y(s.bm.fs), "4H FS")}`;
+      } else {
+        const hx = X(fxFirst(bars, s.low));
+        h4Leg += s.zones.map(z => (zx => `<rect x="${zx}" y="${Math.min(y(z.zb), y(z.zw))}" width="${Math.max(0, a - zx)}" height="${Math.max(1, Math.abs(y(z.zw) - y(z.zb)))}" fill="${col}" fill-opacity=".18" stroke="${col}" stroke-opacity=".5"/>`)(X(fxFirst(bars, z.t)) - dx / 2)).join("");
+        h4Svg += `<path d="M${hx - dx},${y(s.head)}H${hx + dx}" stroke="${col}" stroke-width="2"/><text x="${hx}" y="${y(s.head) + f * 1.3}" text-anchor="middle" style="font-size:${f}px" fill="${col}">4H IHS</text>`;
+      }
+    }
+  }
   // round prices at least 55 screen pixels apart
   const yt = [],
     raw = ((hi - lo) * px(55)) / (H - T - Bm),
@@ -2335,7 +2478,7 @@ function fxPlot(d) {
   ${yt.map(p => `<line x1="0" x2="${W - R}" y1="${y(p)}" y2="${y(p)}" stroke="var(--line)"/><text x="${W - R + px(6)}" y="${y(p) + px(4)}" style="font-size:${px(11)}px" fill="var(--muted)">${p.toFixed(dg)}</text>`).join("")}
   ${marks.map(([xx, l]) => `<line x1="${xx}" x2="${xx}" y1="${T}" y2="${H - Bm}" stroke="var(--line)" stroke-dasharray="2 3"/><text x="${xx + px(3)}" y="${H - px(6)}" style="font-size:${px(11)}px" fill="var(--muted)">${l}</text>`).join("")}
   <defs><clipPath id="fxClip"><rect x="0" y="${T}" width="${W - R}" height="${H - T - Bm}"/></clipPath></defs>
-  <g clip-path="url(#fxClip)">${bands}${bmLeg}${candles}${lines}${bmSvg}</g>${axTag}
+  <g clip-path="url(#fxClip)">${bands}${bmLeg}${h4Leg}${candles}${lines}${csSvg}${bmSvg}${h4Svg}</g>${axTag}
   <line id="fxCross" x1="-10" x2="-10" y1="${T}" y2="${H - Bm}" stroke="var(--muted)" stroke-dasharray="3 3" pointer-events="none"/>
   <g id="fxCrossY" visibility="hidden" pointer-events="none"><line x1="0" x2="${W - R}" y1="0" y2="0" stroke="var(--muted)" stroke-dasharray="3 3"/><rect x="${W - R + 1}" y="${-px(9)}" width="${R - 2}" height="${px(18)}" rx="${px(3)}" fill="#d1d4dc"/><text x="${W - R + px(6)}" y="${px(4)}" style="font-size:${px(11)}px" fill="#131722"></text></g></svg>`;
 }
@@ -2440,9 +2583,9 @@ function fxHistory(signed) {
       MAX = 300;
     per = `<div class="panel"><h2>Valid periods</h2>${
       ps.length
-        ? `<p class="hint">${ps.length} on ${esc(pair)}${ps.length > MAX ? `, the last ${MAX} shown` : ""}. Click one to see it on the chart.</p><div class="invscanlist"><table class="invtab"><thead><tr>${fxPatOn() ? `<th>Variant</th>${fxSws().length > 1 ? "<th>Swings</th>" : ""}<th>Level</th>${fxFib() ? `<th>Fib ${fxFib()}</th>` : ""}` : ""}<th>Valid from</th><th>Until</th><th>Ended by</th></tr></thead><tbody>${ps
+        ? `<p class="hint">${ps.length} on ${esc(pair)}${ps.length > MAX ? `, the last ${MAX} shown` : ""}. Click one to see it on the chart.</p><div class="invscanlist"><table class="invtab"><thead><tr>${fxPatOn() ? `<th>${fxH4On() ? "Weekly – 4H" : "Variant"}</th>${fxSws().length > 1 ? `<th class="c-x">Swings</th>` : ""}<th class="c-x">Level</th>${fxFib() ? `<th class="c-x">Fib ${fxFib()}</th>` : ""}` : ""}<th>Valid from</th><th>Until</th><th class="c-x">Ended by</th></tr></thead><tbody>${ps
             .slice(0, MAX)
-            .map(p => `<tr class="clickrow${p.key === labSel.fxPer ? " sel" : ""}" data-fxper="${p.key}" tabindex="0">${fxPatOn() ? `<td><i style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;background:${FX_LVL_COL[p.lvl]}"></i>${p.lvl === "BM" ? "Continuation" : p.lvl === "IHS" ? (p.rev.s2 ? "Reversal S2" : "Reversal") : p.lvl}</td>${fxSws().length > 1 ? `<td>${p.sw === "inner" ? "Inner" : "Outer"}</td>` : ""}<td class="num">${p.price == null ? "–" : labFmt(p.price, digitsOf(d.bars.W))}</td>${fxFib() ? `<td class="num">${p.fib == null ? "–" : labFmt(p.fib, digitsOf(d.bars.W))}</td>` : ""}` : ""}<td>${fxWhen(p.from)}</td><td>${p.to === Infinity ? "<b>valid now</b>" : fxWhen(p.to)}</td><td>${p.why}</td></tr>`)
+            .map(p => `<tr class="clickrow${p.key === labSel.fxPer ? " sel" : ""}" data-fxper="${p.key}" tabindex="0"${p.why ? ` title="Ended by: ${esc(p.why)}"` : ""}>${fxPatOn() ? `<td><i style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;background:${FX_LVL_COL[p.lvl]}"></i>${p.lvl === "BM" ? "Continuation" : p.lvl === "IHS" ? (p.rev.s2 ? "Reversal S2" : "Reversal") : p.lvl}${p.h4 ? ` – ${p.h4}` : ""}</td>${fxSws().length > 1 ? `<td class="c-x">${p.sw === "inner" ? "Inner" : "Outer"}</td>` : ""}<td class="num c-x">${p.price == null ? "–" : labFmt(p.price, digitsOf(d.bars.W))}</td>${fxFib() ? `<td class="num c-x">${p.fib == null ? "–" : labFmt(p.fib, digitsOf(d.bars.W))}</td>` : ""}` : ""}<td>${fxWhen(p.from)}</td><td>${p.to === Infinity ? "<b>valid now</b>" : fxWhen(p.to)}</td><td class="c-x">${p.why}</td></tr>`)
             .join("")}</tbody></table></div>`
         : `<p class="hint">No time on ${esc(pair)} where every ticked filter holds.</p>`
     }</div>`;
@@ -2450,13 +2593,13 @@ function fxHistory(signed) {
   return {
     bar: `<div class="panel"><form class="invbar" id="fxForm" style="margin:0"><select id="fxPair" aria-label="Pair" style="width:auto">${fxPairList().map(p => `<option${p === pair ? " selected" : ""}>${p}</option>`).join("")}</select><button class="btn small" type="submit" ${signed && !d?.loading ? "" : "disabled"}>Load</button><span class="hint" id="fxBusy" style="margin:0">${!signed ? "Sign in to load candles." : d?.loading ? esc(d.loading) : d?.err ? `<span style="color:var(--bad)">${esc(d.err)}</span>` : ""}</span></form></div>`,
     body: ready
-      ? `<div class="panel" ${fxFull ? `style="position:fixed;inset:0;z-index:100;margin:0;border-radius:0;overflow:auto"` : ""}><div class="invtools"><span class="eyebrow">${esc(pair)}</span>
+      ? `${per ? `<div class="invsplit fx">${per}<div class="invchartcol">` : ""}<div class="panel" ${fxFull ? `style="position:fixed;inset:0;z-index:100;margin:0;border-radius:0;overflow:auto"` : ""}><div class="invtools"><span class="eyebrow">${esc(pair)}</span>
         <div class="segs" role="radiogroup" aria-label="Candles">${FX_TF.map(([k, , s]) => `<label class="seg"><input type="radio" name="fxTf" value="${k}" ${tf === k ? "checked" : ""}><span>${s}</span></label>`).join("")}</div>
         <button type="button" class="btn small ghost" id="fxFit" title="Fit: the picked period, else the latest candles (double-click the chart does the same)">Fit</button>
         <button type="button" class="btn small ${fxFull ? "" : "ghost"}" id="fxFull" title="${fxFull ? "Exit full screen (Esc)" : "Full screen"}" aria-label="Full screen" aria-pressed="${fxFull}">⛶</button></div>
         <p id="fxInfo" class="hint num">Scroll to zoom · drag to move · drag the prices to stretch · double-click to reset</p>
         <div style="position:relative"><div id="fxChartBox" style="touch-action:none;cursor:crosshair;user-select:none"></div>
-        <div style="position:absolute;right:6px;bottom:6px;display:flex;gap:4px"><label class="seg" title="Each candle opens at the previous close"><input type="checkbox" id="fxNoGap" ${labSel.fxNoGap !== false ? "checked" : ""}/><span style="padding:3px 10px;font-size:12px">No gaps</span></label></div></div>${fxFilterOn() ? "" : `<p class="hint">Tick a filter in Analysis to see when it holds.</p>`}</div>${per}`
+        <div style="position:absolute;right:6px;bottom:6px;display:flex;gap:4px"><label class="seg" title="Each candle opens at the previous close"><input type="checkbox" id="fxNoGap" ${labSel.fxNoGap !== false ? "checked" : ""}/><span style="padding:3px 10px;font-size:12px">No gaps</span></label></div></div>${fxFilterOn() ? "" : `<p class="hint">Tick a filter in Analysis to see when it holds.</p>`}</div>${per ? "</div></div>" : ""}`
       : "",
   };
 }
@@ -2501,31 +2644,45 @@ function labRender() {
     .map(([k, l]) => `<button role="tab" type="button" data-fxtab="${k}" aria-selected="${k === fxTab}">${l}</button>`)
     .join("")}</nav>${hist ? hist.bar : ""}
     <details class="panel" id="fxFoldA"${(v.querySelector("#fxFoldA")?.open ?? true) ? " open" : ""}><summary style="cursor:pointer;font-family:var(--display);font-stretch:85%;font-weight:600;font-size:16px"><span style="margin-left:4px">Analysis</span><span class="sumval" style="margin-left:12px">${
-      [...FX_TF.filter(([tf]) => fxMs[tf]).map(([tf, , s]) => `${s} ${fxMs[tf] === 1 ? "bullish" : "bearish"}`), fxContSum() && `W ${fxContSum()}`].filter(Boolean).join(" · ") || "no filters"
+      [...FX_TF.filter(([tf]) => fxMs[tf]).map(([tf, , s]) => `${s} ${fxMs[tf] === 1 ? "bullish" : "bearish"}`), fxContSum() && `W ${fxContSum()}`, labSel.fxRoom && "D room", fxH4On() && `4H ${[fxH4().cont && "continuation", fxH4().rev && "reversal"].filter(Boolean).join(" / ")}`].filter(Boolean).join(" · ") || "no filters"
     }</span></summary><div style="height:14px"></div>
       ${FX_TF.map(([tf, name]) => {
         const was = v.querySelector(`#fxMs${tf}`),
           on = fxMs[tf] || 0,
-          sum = [on ? (on === 1 ? "MS bullish" : "MS bearish") : "", tf === "W" ? fxContSum() : ""].filter(Boolean).join(" · "),
+          sum = [on ? (on === 1 ? "MS bullish" : "MS bearish") : "", tf === "W" ? fxContSum() : "", tf === "D" && labSel.fxRoom ? "Room" : "", tf === "H4" && fxH4().cont ? "Continuation" : "", tf === "H4" && fxH4().rev ? "Reversal" : ""].filter(Boolean).join(" · "),
+          h4 =
+            tf !== "H4"
+              ? ""
+              : `<div class="f"><span>Pattern</span><div class="segs" role="group" aria-label="4 Hour pattern (either one)"><label class="seg" title="A 4H continuation, from a touch of its FS until it ends"><input type="checkbox" name="fxH4" value="cont" ${fxH4().cont ? "checked" : ""}/><span>Continuation</span></label><label class="seg" title="A 4H reversal (inverse head and shoulders) is live: from the 4H close that breaks its neck until it completes or ends"><input type="checkbox" name="fxH4" value="rev" ${fxH4().rev ? "checked" : ""}/><span>Reversal</span></label></div></div>${fxH4On() ? `<div class="f"><span>Scale in</span><div class="segs"><label class="seg" title="Also the patterns after the first one. Off: only the first 4H pattern since the period's lowest point"><input type="checkbox" id="fxH4Scale" ${fxH4Scale() ? "checked" : ""}/><span>Scale in</span></label></div></div><div class="f"><span>Max size (candles)</span><input type="number" id="fxH4Max" min="0" step="1" inputmode="numeric" placeholder="any" value="${esc(String(fxH4Max() || ""))}" style="width:6em" aria-label="Most 4H candles a 4H pattern may span" title="The most 4H candles the last leg may take: a continuation from L1 to the candle it appears in, a reversal from its head to the close that breaks the neck. Bigger ones are ignored. Empty: any size"/></div>` : ""}`,
+          room =
+            tf !== "D"
+              ? ""
+              : `<div class="f"><span>Room</span><div class="segs"><label class="seg" title="The closest daily structure above price in the last legs is not tapped"><input type="checkbox" id="fxRoom" ${labSel.fxRoom ? "checked" : ""}/><span>Room</span></label></div></div>${labSel.fxRoom ? `<div class="f"><span>Legs back</span><input type="number" id="fxLegs" min="1" max="12" step="1" value="${fxLegs()}" style="width:5em" aria-label="Daily legs back"/></div>` : ""}`,
           // weekly: the continuation (a bullish M: leg 1 up, leg 2 down, leg 3 closing above leg 1's high), alone or at its FS / 100
           pat =
             tf !== "W"
               ? ""
               : `<div class="f"><span>Pattern</span><div class="segs"><label class="seg" title="Filter on a weekly pattern: ticking it shows the patterns to pick from"><input type="checkbox" id="fxPat" ${labSel.fxPat ? "checked" : ""}/><span>Pattern</span></label>${labSel.fxPat ? `<i class="fxsep" aria-hidden="true"></i><label class="seg" title="A weekly continuation is live: from the weekly close that makes it until it ends"><input type="checkbox" id="fxCont" ${labSel.fxCont ? "checked" : ""}/><span>Continuation</span></label><label class="seg" title="A weekly reversal (inverse head and shoulders) is live: from the weekly close that breaks its neck until it completes or ends"><input type="checkbox" id="fxRev" ${labSel.fxRev ? "checked" : ""}/><span>Reversal</span></label>` : ""}</div></div>
-            ${fxContOn() ? `<div class="fxnest" role="group" aria-label="Weekly continuation"><b class="fxtag">Continuation</b><div class="f"><span>Swings</span><div class="segs" role="group" aria-label="Swings (either one)">${[["outer", "Outer", "Swings of the market structure (candle-colour highs and lows)"], ["inner", "Inner", "Swings of the line chart (closes only)"]].map(([k, l, ti]) => `<label class="seg" title="${ti}"><input type="checkbox" name="fxSw" value="${k}" ${fxSws().includes(k) ? "checked" : ""}/><span>${l}</span></label>`).join("")}</div></div><div class="f"><span>Variants</span><div class="segs" role="group" aria-label="Variants (either one)">${["FS", "100"].map(k => `<label class="seg" title="From a touch of the continuation's ${k} (read on the 4H)"><input type="checkbox" name="fxLvl" value="${k}" ${fxLvls().includes(k) ? "checked" : ""}/><span>${k}</span></label>`).join("")}</div></div><div class="f"><span>Fib zone</span><input type="number" id="fxFib" min="0" max="100" step="any" inputmode="decimal" placeholder="any" value="${esc(String(labSel.fxFib ?? ""))}" style="width:6em" aria-label="How far the correction has to come" title="How far the correction has to come: the continuation only counts while price has come into its fib zone, from this level down (0 = the top, 100 = the continuation's 100). Empty: no matter how far"/></div>${fxLvls().includes("FS") ? `<div class="f"><span>FS inside fib</span><input type="number" id="fxFsFib" min="0" max="100" step="any" inputmode="decimal" placeholder="any" value="${esc(String(labSel.fxFsFib ?? ""))}" style="width:6em" aria-label="The FS has to lie inside this fib zone" title="Only continuations whose FS lies inside the fib zone: at or under this fib level (0 = the top, 100 = the continuation's 100). Empty: wherever the FS is"/></div>` : ""}</div>` : ""}
+            ${fxContOn() ? `<div class="fxnest" role="group" aria-label="Weekly continuation"><b class="fxtag">Continuation</b><div class="f"><span>Swings</span><div class="segs" role="group" aria-label="Swings (either one)">${[["outer", "Outer", "Swings of the market structure (candle-colour highs and lows)"], ["inner", "Inner", "Swings of the line chart (closes only)"]].map(([k, l, ti]) => `<label class="seg" title="${ti}"><input type="checkbox" name="fxSw" value="${k}" ${fxSws().includes(k) ? "checked" : ""}/><span>${l}</span></label>`).join("")}</div></div>${fxSws().includes("inner") ? `<div class="f"><span>Leg 3</span><div class="segs"><label class="seg" title="Inner swings: leg 3 has to close above H1's wick, not just above its close (outer swings always need this)"><input type="checkbox" id="fxWick3" ${labSel.fxWick3 ? "checked" : ""}/><span>Above H1's wick</span></label></div></div>` : ""}<div class="f"><span>Variants</span><div class="segs" role="group" aria-label="Variants (either one)">${["FS", "100"].map(k => `<label class="seg" title="From a touch of the continuation's ${k} (read on the 4H)"><input type="checkbox" name="fxLvl" value="${k}" ${fxLvls().includes(k) ? "checked" : ""}/><span>${k}</span></label>`).join("")}</div></div><div class="f"><span>Fib zone</span><input type="number" id="fxFib" min="0" max="100" step="any" inputmode="decimal" placeholder="any" value="${esc(String(labSel.fxFib ?? ""))}" style="width:6em" aria-label="How far the correction has to come" title="How far the correction has to come: the continuation only counts while price has come into its fib zone, from this level down (0 = the top, 100 = the continuation's 100). Empty: no matter how far"/></div>${fxLvls().includes("FS") ? `<div class="f"><span>FS inside fib</span><input type="number" id="fxFsFib" min="0" max="100" step="any" inputmode="decimal" placeholder="any" value="${esc(String(labSel.fxFsFib ?? ""))}" style="width:6em" aria-label="The FS has to lie inside this fib zone" title="Only continuations whose FS lies inside the fib zone: at or under this fib level (0 = the top, 100 = the continuation's 100). Empty: wherever the FS is"/></div>` : ""}</div>` : ""}
             ${fxRevOn() ? `<div class="fxnest" role="group" aria-label="Weekly reversal"><b class="fxtag">Reversal</b><div class="f"><span>Swings</span><div class="segs" role="group" aria-label="Reversal swings (either one)">${[["outer", "Outer", "The head and S1 are lows of the market structure"], ["inner", "Inner", "The head and S1 are lows of the line chart (closes only)"]].map(([k, l, ti]) => `<label class="seg" title="${ti}"><input type="checkbox" name="fxRevSw" value="${k}" ${fxRevSws().includes(k) ? "checked" : ""}/><span>${l}</span></label>`).join("")}</div></div><div class="f"><span>Variants</span><div class="segs"><label class="seg" title="Only from the right shoulder: the first touch of S1's top edge after the neck break (read on the 4H)"><input type="checkbox" id="fxRevS2" ${labSel.fxRevS2 ? "checked" : ""}/><span>S2</span></label></div></div>${fxRevSws().includes("inner") ? `<div class="f"><span>IHS</span><div class="segs"><label class="seg" title="A flat stretch of 1 to 3 weeks in a leg down can be the left shoulder"><input type="checkbox" name="fxIhs" value="kinks" ${fxIhs().kinks ? "checked" : ""}/><span>Kinks</span></label><label class="seg" title="Riskier: the head's body goes under the shoulder's body, its wick does not go under the shoulder's wick"><input type="checkbox" name="fxIhs" value="pullbacks" ${fxIhs().pullbacks ? "checked" : ""}/><span>Pullback IHS</span></label></div></div>${fxIhs().kinks ? `<div class="f"><span>Kink pace (×)</span><input type="number" id="fxIhsPace" min="0" step="0.1" inputmode="decimal" placeholder="none" value="${esc(String(fxIhs().kinkPace))}" style="width:6em" aria-label="Kink pace limit" title="A kink IHS must break the neck within this many times the weeks from the kink to the head, counted from the last week with its low under the kink's low. Empty: no limit"/></div>` : ""}` : ""}<div class="f"><span>S1 inside fib</span><input type="number" id="fxS1Fib" min="0" max="100" step="any" inputmode="decimal" placeholder="any" value="${esc(String(labSel.fxS1Fib ?? ""))}" style="width:6em" aria-label="S1 has to lie inside this fib zone" title="Only shoulders inside the fib zone count as S1: at or under this fib level. 0 = the high of the candle that breaks the neck (wick), 100 = the head (body). Empty: any shoulder"/></div></div>` : ""}`;
         return `<details class="subsec" id="fxMs${tf}"${(was ? was.open : sum) ? " open" : ""}><summary><span>${name}</span><span class="sumval">${sum}</span></summary><div class="wgrp"><div class="fxrow">${tf === "W" ? `<div class="f"><span>Lookback (candles)</span><input type="number" id="fxLook" min="5" step="1" inputmode="numeric" placeholder="All history" value="${esc(String(labSel.fxLook ?? ""))}" style="width:8em" aria-label="Weekly lookback in candles" title="For the weekly filters: each week is read as the indicators show it with Start N candles back set to this, on a chart at that week. Empty: all history"/></div>` : ""}<div class="f"><span>Market structure</span><div class="segs" role="group" aria-label="${name} market structure">${[
           [1, "▲", "#4b77ef", "Bullish"],
           [-1, "▼", "#e75f61", "Bearish"],
         ]
           .map(([dv, a, c, l]) => `<label class="seg"><input type="checkbox" name="fxMs" data-tf="${tf}" value="${dv}" ${on === dv ? "checked" : ""}/><span><b style="color:${c};font-size:.8em;margin-right:5px" aria-hidden="true">${a}</b>${l}</span></label>`)
-          .join("")}</div></div>${pat}</div></div></details>`;
+          .join("")}</div></div>${room}${h4}${pat}</div></div></details>`;
       }).join("")}</details>${hist ? hist.body : ""}`;
   v.querySelectorAll("[data-fxtab]").forEach(b => (b.onclick = () => ((labSel.fxTab = b.dataset.fxtab), labSave(), labRender())));
   // a timeframe's MS filter: one side at a time, click the ticked one again to clear
   v.querySelectorAll('input[name="fxMs"]').forEach(i => (i.onchange = () => ((labSel.fxMs = { ...fxMs, [i.dataset.tf]: i.checked ? +i.value : 0 }), (labSel.fxPer = null), (fxView = null), labSave(), labRender())));
   const refilter = () => ((labSel.fxPer = null), (fxView = null), labSave(), labRender());
   v.querySelector("#fxPat").onchange = e => ((labSel.fxPat = e.target.checked), refilter());
+  v.querySelectorAll('input[name="fxH4"]').forEach(i => (i.onchange = () => ((labSel.fxH4 = { ...fxH4(), [i.value]: i.checked }), refilter())));
+  if (v.querySelector("#fxWick3")) v.querySelector("#fxWick3").onchange = e => ((labSel.fxWick3 = e.target.checked), refilter());
+  if (v.querySelector("#fxH4Scale")) v.querySelector("#fxH4Scale").onchange = e => ((labSel.fxH4Scale = e.target.checked), refilter());
+  if (v.querySelector("#fxH4Max")) v.querySelector("#fxH4Max").onchange = e => ((labSel.fxH4Max = Math.max(0, Math.round(+e.target.value) || 0) || ""), refilter());
+  v.querySelector("#fxRoom").onchange = e => ((labSel.fxRoom = e.target.checked), refilter());
+  if (v.querySelector("#fxLegs")) v.querySelector("#fxLegs").onchange = e => ((labSel.fxLegs = +e.target.value), refilter());
   if (v.querySelector("#fxFsFib")) v.querySelector("#fxFsFib").onchange = e => ((labSel.fxFsFib = e.target.value === "" ? "" : Math.max(0, Math.min(100, +e.target.value || 0)) || ""), refilter());
   if (v.querySelector("#fxFib")) v.querySelector("#fxFib").onchange = e => ((labSel.fxFib = e.target.value === "" ? "" : Math.max(0, Math.min(100, +e.target.value || 0)) || ""), refilter());
   v.querySelectorAll('input[name="fxIhs"]').forEach(i => (i.onchange = () => ((labSel.fxIhs = { ...fxIhs(), [i.value]: i.checked }), refilter())));

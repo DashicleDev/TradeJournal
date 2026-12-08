@@ -12,7 +12,8 @@
  * run(bars, opts) -> { live, ended }: every pattern as the indicator draws it on the last bar.
  *   opts.inner: line chart swings; opts.from: the first bar index the outer structure reads (Start N candles back:
  *   last - N + 2; 0 = all history); opts.pcColor: candle colour vs previous close; opts.maxBars: patterns bigger than
- *   this (bars from H1, the end of leg 1, to the bar they appear) are ignored, 0 = no limit; reversal options below.
+ *   this (bars from H1, the end of leg 1, to the bar they appear) are ignored, 0 = no limit; opts.wick3 (inner only;
+ *   NOT in patterns.pine yet): leg 3 has to close beyond H1's wick, not just its close; reversal options below.
  * A pattern: { dir, st, sw (leg 1 start), h1, h1w, l1, p100, fs, brk, topT, top, at (bar it appeared), end (bar it
  * ended, null while live), lv (nesting level: live now, or when it ended), zb / zw (H1's candle: body edge and wick) }.
  * Bar indexes, not times.
@@ -163,7 +164,7 @@ const PatternsEngine = (() => {
   };
 
   function run(bars, opts) {
-    const o = { inner: false, from: 0, pcColor: true, maxBars: 0, maxRev: 104, kinks: true, kinkPace: 1, pullbacks: false, seed: true, ...(opts || {}) };
+    const o = { inner: false, from: 0, pcColor: true, maxBars: 0, wick3: false, maxRev: 104, kinks: true, kinkPace: 1, pullbacks: false, seed: true, ...(opts || {}) };
     // market structure (port of the swing part of the Blueprint's f_core, no phases)
     let lastHH = NA, lastHHIdx = NA, lastLL = NA, lastLLIdx = NA, lastSwing = 0, lastLH = NA, lastHL = NA;
     let hhStreak = 0, llStreak = 0, trend = 0, lastDir = 0;
@@ -228,6 +229,9 @@ const PatternsEngine = (() => {
       if (o.inner) {
         pv = pv.filter(q => {
           if (q.k * (c - q.c) <= 0) return true;
+          // leg 3 has to close beyond H1's wick, as on the outer swings (opts.wick3; user, 2026-12-08: a one-candle
+          // dip and a close just over H1's close is hardly a BM). Until then the swing waits
+          if (o.wick3 && q.k * (c - q.w) <= 0) return true;
           // L1 holds beyond leg 1's start: by its close, or by its body (user, 2026-12-07, BRO weekly: L1 closed 3
           // cents under the start's close, its body above the start's body: a BM)
           if (!bF && !na(q.qc) && !na(q.xc) && (q.k * (q.xc - q.qc) > 0 || q.k * ((q.k === 1 ? Math.min(bars[q.xt].o, q.xc) : Math.max(bars[q.xt].o, q.xc)) - q.qb) > 0)) bF = { ...q };

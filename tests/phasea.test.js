@@ -179,6 +179,12 @@ test("entries: take profit sells a share at each key level, a passed level's sha
   assert.deepEqual([mr({ stop: "pct", pct: 5, minRatio: 3 }), mr({ stop: "pct", pct: 5, minRatio: 4 }), mr({ minRatio: 1 })], [1, 0, 0]);
   // a minimum upward potential: 105 from 90 is +16.7%; no level above: no trade
   assert.deepEqual([mr({ minUp: 16 }), mr({ minUp: 17 }), A.entries(wk, [p], { on: ["FS"], lv, minUp: 1 }).length], [1, 0, 0]);
+  // to the highest exit: the limit fills again in week 5, where the BOC6 (105) and the M CS (120) average +25%, the highest is +33%
+  const two = o => A.entries(wk, [p], { on: ["FS"], lv, tp: [{ k: "MCS", f: 0.5 }, { k: "BOC6", f: 0.5 }], minUp: 30, ...o }).length;
+  assert.deepEqual([two({}), two({ minUpTop: true })], [0, 1]);
+  // the ratio the same: in week 5 the stop is 4.5 under the entry, the average 22.5 above it (5), the highest 30 (6.7)
+  const rt = o => A.entries(wk, [p], { on: ["FS"], lv, tp: [{ k: "MCS", f: 0.5 }, { k: "BOC6", f: 0.5 }], stop: "pct", pct: 5, minRatio: 6, ...o }).length;
+  assert.deepEqual([rt({}), rt({ minRatioTop: true })], [0, 1]);
   // break even at the M CS (98, reached in week 2): the stop is at the entry (90) from then, hit in week 5 (low 84).
   // With a quarter sold at the M CS first: the rest out at the entry
   const be = run({ be: "MCS" });
