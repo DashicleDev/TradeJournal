@@ -499,11 +499,17 @@ const PhaseA = (() => {
   // appears: at the open of the first week after the candle that starts the period (a level period: the week after
   // its touch week, so that week's low is there for the "low" stop; a BM period: the week after the close that makes
   // it). kind "MKT". Not taken there (minUp, minRatio, the stop): no trade in that period.
+  // trail (user, 2026-12-08: "weekly trailing stop ... let me tick a level where it applies"): "entry" or a key level
+  // (as be's). From the week that level is reached (as it stood in the entry week, above the entry; "entry": at once)
+  // the stop follows the weekly structure up: under the low before each weekly HH confirmed since (its wick, or with
+  // trailBody its candle's body; trailBuf: % under it, its own, not buf), lows made from the entry week on, never down. It takes over once it is above the stop in force (the first stop, or the
+  // entry price after break even), with the stop's own timing (trig). On the entry: trAt { k, px }, tr (the week it
+  // started), trSl (its last level, while it was the stop in force); out on it: why "trail".
   // entries(weekly, periods, { on, spans, stop, pct, buf, trig, six, tp, lv }) -> [{ key, lvl, kind, t (the week), px,
   // sl (null: no stop), xt, xp, why: "stop" (stopped out) | "tp" (all sold at the levels; xt, xp: the last sale),
   // parts: [{ k, t, px, f }] (the sales, if any), rem (the share left after them), tps: [{ k, px, f }] (the levels) }], oldest first. A week opening under
   // the limit fills at its open; a stop gapped through fills at the open too.
-  function entries(wk, ps, { on = [], spans = [], stop = "", pct = 0, buf = 0, trig = "touch", six = [], tp = [], lv = {}, minRatio = 0, minUp = 0, be = "", mkt = false } = {}) {
+  function entries(wk, ps, { on = [], spans = [], stop = "", pct = 0, buf = 0, trig = "touch", six = [], tp = [], lv = {}, minRatio = 0, minUp = 0, be = "", mkt = false, trail = "", trailBody = false, trailBuf = 0 } = {}) {
     const out = [],
       idx = new Map(wk.map((w, i) => [w.t, i])),
       lowP = s => wk[idx.get(s.low)]?.l,
@@ -544,6 +550,19 @@ const PhaseA = (() => {
       }
       return tg;
     };
+    // the weekly swing lows a trailing stop steps up to: { t: known from (the close confirming the HH after it), lt: the low's week, p }
+    let lows = [];
+    if (trail) {
+      const W = weeks(wk),
+        r = PE.run(W);
+      lows = r.hhs
+        .map(h => {
+          const q = r.msLine.findIndex(m => m.i === h.t && m.p === h.p),
+            lo = q > 0 ? r.msLine[q - 1] : null;
+          return lo && { t: W[h.at].end, lt: W[lo.i].t, p: (trailBody ? Math.min(W[lo.i].o, W[lo.i].c) : lo.p) * (1 - trailBuf / 100) };
+        })
+        .filter(Boolean);
+    }
     for (const p of [...ps].sort((a, b) => a.from - b.from)) {
       const start = p.start ?? p.from,
         // the limits live in this period: { kind, from, to, at: the level at a time, s: its weekly pattern }
@@ -593,16 +612,25 @@ const PhaseA = (() => {
           parts = [],
           candle = trig !== "touch" && trig !== "close";
         if (bePx > hit.px) hit.beAt = { k: be, px: bePx };
+        const trPx = trail && trail !== "entry" ? lvlPx(trail, p, hit, j) : null;
+        if (trail === "entry" || trPx > hit.px) hit.trAt = { k: trail, px: trail === "entry" ? hit.px : trPx };
+        if (trail === "entry") hit.tr = hit.t;
         // week by week from the entry: the stop first (a touch, a weekly close: the order inside a week is not known,
         // so the worse one), then the levels reached (not in the entry week: its high may be from before the fill),
         // then a candle's close under the stop (its last week: the close comes after everything in it)
         let x = null,
           sl = hit.sl,
-          rem = 1;
-        for (let k = j; k < wk.length && rem > 1e-9 && (sl != null || tg.length || hit.beAt); k++) {
+          rem = 1,
+          ts = null, // the trailing stop's level, once there is one
+          trl = false; // it is the stop in force
+        for (let k = j; k < wk.length && rem > 1e-9 && (sl != null || tg.length || hit.beAt || hit.trAt); k++) {
           const b = wk[k];
+          if (hit.tr != null) {
+            for (const q of lows) if (q.t <= b.t && q.lt >= hit.t) ts = Math.max(ts ?? -Infinity, q.p);
+            if (ts != null && ts > (hit.be != null ? hit.px : (sl ?? -Infinity))) (sl = ts), (trl = true);
+          }
           // at break even: always on a touch (user, 2026-12-07), whatever the stop's own timing
-          if (hit.be != null) {
+          if (hit.be != null && !trl) {
             if (b.l <= hit.px) {
               x = { xt: b.t, xp: Math.min(b.o, hit.px) };
               break;
@@ -619,7 +647,12 @@ const PhaseA = (() => {
               rem -= f;
             }
             // break even: the level reached, the stop is at the entry from here on
-            if (hit.beAt && hit.be == null && b.h >= hit.beAt.px) (hit.be = b.t), (sl = null);
+            // (a trailing stop already above the entry stays the stop)
+            if (hit.beAt && hit.be == null && b.h >= hit.beAt.px) {
+              hit.be = b.t;
+              if (!(trl && sl > hit.px)) (sl = null), (trl = false);
+            }
+            if (hit.trAt && hit.tr == null && b.h >= hit.trAt.px) hit.tr = b.t;
           }
           if (sl != null && candle && rem > 1e-9) {
             const c = six.find(q => q.end > b.t && q.end <= (wk[k + 1]?.t ?? Infinity));
@@ -629,13 +662,14 @@ const PhaseA = (() => {
             }
           }
         }
+        if (trl) hit.trSl = sl; // where the trailing stop stood last, for whoever draws it
         if (parts.length) (hit.parts = parts), (hit.rem = rem > 1e-9 ? rem : 0);
         if (hit.rem === 0) {
           Object.assign(hit, { xt: parts[parts.length - 1].t, xp: parts[parts.length - 1].px, why: "tp" });
           break;
         }
         if (!x) break;
-        Object.assign(hit, x, { why: hit.be ? "be" : "stop" });
+        Object.assign(hit, x, { why: trl ? "trail" : hit.be ? "be" : "stop" });
         under = { t: x.xt, p: hit.sl };
         while (j + 1 < wk.length && wk[j + 1].t <= x.xt) j++;
       }

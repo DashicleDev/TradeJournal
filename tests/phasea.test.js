@@ -222,3 +222,25 @@ test("portfolio: entries taken in time order with one account, whole shares", ()
   // sold after the last entry: the money is back in the cash
   assert.equal(A.portfolio([{ tk: "A", t: 1, px: 40, xt: 9, xp: 30 }], { capital: 500, maxPer: 250 }).cash, 500 - 240 + 180);
 });
+
+test("weekly trailing stop: under the low before each weekly HH confirmed since the entry", () => {
+  const W = 7 * 864e5,
+    T0 = Date.UTC(2020, 0, 6),
+    // a rising zigzag (higher lows 11, 12.5, 14.5, 16.5), then a fall
+    rows = [[10, 11, 9, 10], [10, 13, 10, 12], [12, 13, 11, 11.5], [11.5, 15, 11.5, 14], [14, 14.5, 12.5, 13], [13, 17, 13, 16], [16, 16.5, 14.5, 15], [15, 19, 15, 18], [18, 18.5, 16.5, 17], [17, 21, 17, 20], [20, 20, 15, 15.5], [15.5, 16, 12, 12.5], [12.5, 13, 11, 11.5]],
+    wk = rows.map(([o, h, l, c], i) => ({ t: T0 + i * W, o, h, l, c })),
+    p = { key: "BM@0", lvl: "BM", price: null, from: T0 + W, to: Infinity },
+    E = o => A.entries(wk, [p], { mkt: true, ...o }).map(e => [(e.t - T0) / W, e.tr == null ? null : (e.tr - T0) / W, e.xt == null ? null : (e.xt - T0) / W, e.xp ?? null, e.why ?? null]);
+  // without it: bought in week 1, still open
+  assert.deepEqual(E({}), [[1, null, null, null, null]]);
+  // from the entry: the HH of week 9 is confirmed by week 10's close, so its low (16.5) is the stop from week 11, which opens under it
+  assert.deepEqual(E({ trail: "entry" }), [[1, 1, 11, 15.5, "trail"]]);
+  // on a weekly close under it: out at that close
+  assert.deepEqual(E({ trail: "entry", trig: "close" }), [[1, 1, 11, 12.5, "trail"]]);
+  // under the body of the low's candle (17, week 8's close), on a close: out at week 11's close
+  assert.deepEqual(E({ trail: "entry", trailBody: true, trig: "close" }), [[1, 1, 11, 12.5, "trail"]]);
+  // 10% under the wick (14.85): week 11 opens above it and trades through it
+  assert.deepEqual(E({ trail: "entry", trailBuf: 10 }), [[1, 1, 11, 14.85, "trail"]]);
+  // from a level: it starts the week the level is reached
+  assert.deepEqual(E({ trail: "L", lv: { L: [{ t: 0, p: 16.8 }] } }), [[1, 5, 11, 15.5, "trail"]]);
+});
