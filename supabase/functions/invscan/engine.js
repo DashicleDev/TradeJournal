@@ -174,6 +174,7 @@ const PatternsEngine = (() => {
     // seed ("Start at the first low / high"): before the first swing, the lowest low and highest high so far. The first
     // HH takes that low as the swing before it (the first LL: that high), so a young chart (an IPO low) still starts
     // leg 1 there and its first pullback can be an HL instead of a break. Off: the Blueprint's swings (strategy runner)
+    let early = 0;
     let fLow = NA, fLowBody = NA, fLowIdx = NA, fHigh = NA, fHighBody = NA, fHighIdx = NA;
     // line chart swings (inner): swings no close has passed yet, latest 50
     let lnRun = 0, lastPT = NA, lastPC = NA, lastPB = NA;
@@ -182,7 +183,12 @@ const PatternsEngine = (() => {
     const live = [],
       ended = [],
       hhs = [], // confirmed HHs (outer): { at: confirming bar, t: the HH's bar, p: its wick }
-      ms = []; // market structure after each bar (outer): 1 last swing an HH, -1 an LL, 0 none yet
+      ms = [], // market structure after each bar (outer): 1 last swing an HH, -1 an LL, 0 none yet
+      // msEarly (user, 2026-12-08: the structure can turn before the high is confirmed; the HH itself only forms when
+      // it is): as ms, but already 1 from a close above the level a new HH has to pass (the last LH, or the last HH), and
+      // -1 from a close under the last HL / LL, until the next swing confirms
+      msEarly = [],
+      msLine = []; // the MS line (outer): its swing points in order, { i: the swing's bar, p: its wick }
     const end = (k, i) => {
       const p = live[k];
       p.end = i;
@@ -279,6 +285,9 @@ const PatternsEngine = (() => {
           startWick = pivSW;
           toWick = candHH;
           toT = candHHIdx;
+          if (!msLine.length && !na(prevT)) msLine.push({ i: prevT, p: prevWick });
+          if (cont) msLine.push({ i: midT, p: midWick });
+          msLine.push({ i: toT, p: toWick });
           lastLH = NA;
           if (cont) lastHL = runLow;
           hhStreak = lastSwing === 1 ? hhStreak + 1 : 1;
@@ -312,6 +321,9 @@ const PatternsEngine = (() => {
           startWick = pivSW;
           toWick = candLL;
           toT = candLLIdx;
+          if (!msLine.length && !na(prevT)) msLine.push({ i: prevT, p: prevWick });
+          if (cont) msLine.push({ i: midT, p: midWick });
+          msLine.push({ i: toT, p: toWick });
           lastHL = NA;
           if (cont) lastLH = runHigh;
           llStreak = lastSwing === -1 ? llStreak + 1 : 1;
@@ -398,7 +410,13 @@ const PatternsEngine = (() => {
       RS[1].M.push({ o: -go, h: -gl, l: -gh, c: -c });
       revStep(RS[-1], i, mk && mk.dir === 1 ? mk.p100 : -Infinity, o);
       revStep(RS[1], i, mk && mk.dir === -1 ? -mk.p100 : -Infinity, o);
+      if (newSwing) early = 0;
+      if (i >= o.from) {
+        if (lastSwing === -1 && ((trend !== 1 && !na(lastLH) && c > lastLH) || (!na(lastHH) && c > lastHH))) early = 1;
+        else if (lastSwing === 1 && ((trend !== -1 && !na(lastHL) && c < lastHL) || (!na(lastLL) && c < lastLL))) early = -1;
+      }
       ms.push(lastSwing);
+      msEarly.push(early || lastSwing);
     }
     live.forEach((q, k) => (q.lv = k));
     const revs = [],
@@ -407,7 +425,7 @@ const PatternsEngine = (() => {
       if (RS[k].r) revs.push(revOut(RS[k].r, k));
       for (const x of RS[k].done) revDone.push(revOut(x, k));
     }
-    return { live, ended, revs, revDone, hhs, ms };
+    return { live, ended, revs, revDone, hhs, ms, msEarly, msLine };
   }
 
   return { run };
@@ -608,12 +626,14 @@ const PhaseA = (() => {
   // IHS shoulder older than this (default 104 weeks) is dropped; ro: the IHS options (PatternsEngine: kinks, kinkPace,
   // pullbacks); to draw it: a BM's pts [[week, price]: start, H1, L1, top], an IHS's head
   // [week, price] and zones [{ t (the shoulder candle), zb, zw }] }], by from
+  const wkRuns = new WeakMap(); // weekly candles -> the pattern runs per settings: asked for again with other kinds
   function weekly(wk, kinds, max = 0, ro = {}) {
     const bars = weeks(wk),
       at = k => (k == null ? Infinity : bars[k].end),
-      out = [];
+      out = [],
+      runs = wkRuns.get(wk) || (wkRuns.set(wk, {}), wkRuns.get(wk));
     for (const inner of [false, true]) {
-      const r = PE.run(bars, { inner, maxBars: max, maxRev: max || 104, ...ro });
+      const r = (runs[`${inner}:${max}:${JSON.stringify(ro)}`] ||= PE.run(bars, { inner, maxBars: max, maxRev: max || 104, ...ro }));
       if (kinds.includes("BM")) for (const p of [...r.live, ...r.ended]) if (p.dir === 1) out.push({ dir: 1, kind: "BM", from: at(p.at), to: at(p.end), low: bars[p.l1].t, k: p.at, lvls: [{ t: at(p.at), p: p.fs }], pts: [[p.st, p.sw], [p.h1, p.h1w], [p.l1, p.p100], [p.topT, p.top]].map(([k, v]) => [bars[k].t, v]) });
       if (kinds.includes("IHS")) for (const x of [...r.revs, ...r.revDone]) if (x.k === -1) out.push({ dir: 1, kind: "IHS", from: at(x.at), to: at(x.end), low: bars[x.headT].t, k: x.at, lvls: x.zones.map(z => ({ t: at(z.at), p: z.zb })), head: [bars[x.headT].t, x.head], zones: x.zones.map(z => ({ t: bars[z.s1T].t, zb: z.zb, zw: z.zw })) });
     }
@@ -758,9 +778,17 @@ const PhaseA = (() => {
   //   touch only, the top is still forming before it), or the BM's end.
   // periods(weekly, monthly, { inner, lvls: [] (BM) | ["FS", "100"] }) -> [{ key, lvl, price, from, to, why, boc, seenK, six, bm }],
   // newest first; to = Infinity: valid now
-  function periods(wk, mo, { inner = false, lvls = [] } = {}) {
-    const six = sixMonths(mo),
-      r = PE.run(six, { inner }),
+  const periods = (wk, mo, o) => periodsOn(sixMonths(mo), wk, o);
+  // the same rules on any pair of timeframes (the Forex Lab: a weekly continuation, touches on the 4H): six = the
+  // pattern's closed candles (each with its end; .live = the running one, if any), wk = the candles a touch is read
+  // on. tf names the pattern's timeframe in `why`, sub = one touch candle's length, slack = how far a touch candle
+  // may start before the pattern candle it is in (a week starts before the 1st of the month)
+  // lvls may hold "FIB" too (user, 2026-12-08: how far the correction has to come), with fib = 0-100: a level of the
+  // pattern like the FS and the 100, under the same rules. 0 = the top as it stood at the touch (the body close the
+  // rules above take as the top), 100 = the pattern's 100; its price is set at the touch, per pullback
+  // zone: the fib level opens the whole zone under it, so a close under it does not end the period
+  function periodsOn(six, wk, { inner = false, lvls = [], fib = 0, zone = false, tf = "6M", sub = 7 * 864e5, slack = 3 * 864e5 } = {}) {
+    const r = PE.run(six, { inner }),
       endOf = k => six[k].end,
       out = [];
     for (const p of [...r.live, ...r.ended]) {
@@ -785,31 +813,41 @@ const PhaseA = (() => {
         bm = { pts, fs: p.fs, p100: p.p100, seenT: seen, boc, bocT: retest, endT: bmEnd, bos: endWhy === "BOS" },
         start = six[p.st].t;
       // from the close that makes it (user, 2026-12-07: not from leg 1, so no entries in leg 2 before it is there)
-      if (!lvls.length && seen < bmEnd) out.push({ key: `BM@${start}`, lvl: "BM", price: null, from: seen, to: bmEnd, why: endWhy ? `6M BM ended (${endWhy})` : "", boc, seenK: p.at, six, bm });
+      if (!lvls.length && seen < bmEnd) out.push({ key: `BM@${start}`, lvl: "BM", price: null, from: seen, to: bmEnd, why: endWhy ? `${tf} BM ended (${endWhy})` : "", boc, seenK: p.at, six, bm });
       // the 6M candles with the running one, for a top made in it
       const S = six.live ? [...six, six.live] : six,
         l1T = six[p.l1].t;
       // FS periods are worked out with the 100 too: a 100 period that an FS one turned into carries on its start (below)
       for (const lvl of lvls.includes("100") && !lvls.includes("FS") ? ["FS", ...lvls] : lvls) {
-        const price = lvl === "FS" ? p.fs : p.p100;
+        let price = lvl === "FS" ? p.fs : p.p100;
+        // the fib level with the top as it stands at touch candle j (the same top as below)
+        const fibAt = j => {
+          let kT = -1,
+            top = -Infinity;
+          for (let k = p.l1; k < six.length && endOf(k) <= wk[j].t; k++) if (kT < 0 || six[k].c > six[kT].c) kT = k;
+          if (kT >= 0) top = six[kT].c;
+          else for (let q = j; q >= 0 && wk[q].t >= l1T - sub; q--) if (wk[q].c > top) top = wk[q].c;
+          return top - (fib / 100) * (top - p.p100);
+        };
         // one period per pullback to the level: from a weekly touch, with the top as it stood then (below); a weekly close above that top ends it (user, 2026-12-07: the pullback is over, leg 3 goes
         // on), and the next touch starts another
         let i = wk.findIndex(w => w.t >= seen);
         while (i >= 0 && i < wk.length) {
-          const t0 = wk.findIndex((w, j) => j >= i && w.l <= price);
+          const t0 = lvl === "FIB" ? wk.findIndex((w, j) => j >= i && (w.t >= bmEnd || w.l <= fibAt(j))) : wk.findIndex((w, j) => j >= i && w.l <= price);
           if (t0 < 0) break;
           const from = wk[t0].t;
           if (from >= bmEnd) break;
+          if (lvl === "FIB") price = fibAt(t0);
           let top = -Infinity,
             topW = null;
           // the top is a 6M body close (user, 2026-12-07), as a structure is: the highest close of the 6M candles since
           // L1 closed by the touch (none yet: the highest weekly close)
           let kTop = -1;
           for (let k = p.l1; k < six.length && endOf(k) <= from; k++) if (kTop < 0 || six[k].c > six[kTop].c) kTop = k;
-          if (kTop >= 0) (top = six[kTop].c), (topW = { t: endOf(kTop) - 7 * 864e5 }); // its last week: where it closed
+          if (kTop >= 0) (top = six[kTop].c), (topW = { t: endOf(kTop) - sub }); // its last week: where it closed
           else {
-            for (let j = 0; j <= t0; j++) if (wk[j].t >= l1T - 7 * 864e5 && wk[j].c > top) (top = wk[j].c), (topW = wk[j]);
-            kTop = Math.max(p.l1, S.findLastIndex(b => b.t <= topW.t + 3 * 864e5));
+            for (let j = 0; j <= t0; j++) if (wk[j].t >= l1T - sub && wk[j].c > top) (top = wk[j].c), (topW = wk[j]);
+            kTop = Math.max(p.l1, S.findLastIndex(b => b.t <= topW.t + slack));
           }
           const bocK = bocOf(S, kTop),
             // the BOC can only be retested after a 6M close under it after its top candle (the correction began)
@@ -837,11 +875,11 @@ const PhaseA = (() => {
             }
           }
           for (let k = p.at + 1; k < six.length; k++)
-            if (endOf(k) > from && six[k].c < price) {
-              if (endOf(k) < to) (to = endOf(k)), (why = `6M close under ${lvl}`), (next = -1);
+            if (endOf(k) > from && six[k].c < price && !(zone && lvl === "FIB")) {
+              if (endOf(k) < to) (to = endOf(k)), (why = `${tf} close under ${lvl}`), (next = -1);
               break;
             }
-          if (bmEnd < to) (to = bmEnd), (why = `6M BM ended (${endWhy})`), (next = -1);
+          if (bmEnd < to) (to = bmEnd), (why = `${tf} BM ended (${endWhy})`), (next = -1);
           // the chart draws the BM whole (its own top); the BOC starts at this period's top candle
           const seg = { ...bm, boc: bocK, bocT, bocAt: S[kTop].t, topP: top, topW: topW.t };
           if (to > from) out.push({ key: `${lvl}@${from}`, lvl, price, from, to, why, boc: bocK, seenK: p.at, six, bm: seg });
@@ -1068,7 +1106,7 @@ const PhaseA = (() => {
     return { rows, cash };
   }
 
-  return { run, sixMonths, months, periods, ms, msNow, narrow, counter, room, weekly, afterCS, bocs, entries, portfolio };
+  return { run, sixMonths, months, periods, periodsOn, ms, msNow, narrow, counter, room, weekly, afterCS, bocs, entries, portfolio };
 })();
 if (typeof module !== "undefined") module.exports = PhaseA;
 

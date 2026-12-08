@@ -49,7 +49,14 @@ export async function scanOne(ticker, PhaseA) {
   return { close: w.rows[w.rows.length - 1]?.c ?? null, cur: w.currency, periods, err: null };
 }
 
-// Ticker lists per market ([{ t, n }]). S&P 500 is the fixed list in js/sp500.js.
+// Ticker lists per market ([{ t, n }]).
+// S&P 500: the members from Wikipedia's list, in Yahoo's ticker format (BRK.B -> BRK-B)
+export async function sp500() {
+  const url = "https://en.wikipedia.org/w/api.php?action=parse&page=List_of_S%26P_500_companies&prop=wikitext&format=json&formatversion=2";
+  const w = (await fetch(url, { headers: UA }).then(r => r.json())).parse.wikitext;
+  // the first table only (the second lists the changes)
+  return [...w.slice(0, w.indexOf("|}")).matchAll(/\{\{\w+Symbol\|([A-Z.]+)\}\}[^\n]*\n\|+\s*\[\[(?:[^\]|]*\|)?([^\]]+)\]\]/g)].map(m => ({ t: m[1].replace(/\./g, "-"), n: m[2].trim() }));
+}
 // Nasdaq: common and ordinary shares and ADSs; no ETFs, test issues, warrants, units, rights, notes, preferred or SPACs
 export async function nasdaq() {
   const txt = await (await fetch("https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt", { headers: UA })).text();
@@ -65,6 +72,25 @@ export async function nasdaq() {
 export async function nasdaq500() {
   const [all, j] = await Promise.all([nasdaq(), fetch("https://api.nasdaq.com/api/screener/stocks?tableonly=true&exchange=nasdaq&download=true", { headers: UA }).then(r => r.json())]);
   const cap = new Map(j.data.rows.map(r => [r.symbol.replace(/[./]/g, "-"), +String(r.marketCap).replace(/,/g, "") || 0]));
+  return all.filter(r => cap.get(r.t) > 0).sort((a, b) => cap.get(b.t) - cap.get(a.t)).slice(0, 500);
+}
+// NYSE: ordinary shares and ADSs listed there; no ETFs, test issues, preferred, warrants, rights, units, notes, SPACs or
+// closed-end funds (its listing names them less tidily than Nasdaq's, so this drops what is not a share)
+const NYSE_NOT = /Warrant|Rights?\b|Units?\b|Preferred|Preference|Pfd|Notes|Debenture|Bonds?\b|%|Acquisition (Corp|Company|Inc)|Depositary Sh\w* (\w+ )*(repr\w+|repstg) (a )?1\/|Fund|Municipal|Income Trust|Term Trust|Credit Allocation|Tax-Managed/i;
+export async function nyse() {
+  const txt = await (await fetch("https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt", { headers: UA })).text();
+  return txt
+    .split(/\r?\n/)
+    .slice(1)
+    .map(l => l.split("|"))
+    .filter(r => r.length >= 8 && r[2] === "N" && r[4] === "N" && r[6] === "N")
+    .filter(r => !/\$|\.(W|WS|R|U)$/.test(r[0]) && !NYSE_NOT.test(r[1]))
+    .map(r => ({ t: r[0].replace(/\./g, "-"), n: r[1].split(/ (Common|Ordinary|Class [A-Z]|American Deposit)/i)[0].trim() }));
+}
+// NYSE 500: the 500 largest of nyse() by market cap, from Nasdaq's screener
+export async function nyse500() {
+  const [all, j] = await Promise.all([nyse(), fetch("https://api.nasdaq.com/api/screener/stocks?tableonly=true&exchange=nyse&download=true", { headers: UA }).then(r => r.json())]);
+  const cap = new Map(j.data.rows.map(r => [r.symbol.trim().replace(/[./^]/g, "-"), +String(r.marketCap).replace(/,/g, "") || 0]));
   return all.filter(r => cap.get(r.t) > 0).sort((a, b) => cap.get(b.t) - cap.get(a.t)).slice(0, 500);
 }
 // Euronext 100: the index members from Wikipedia's list (its tickers are Yahoo's), kept only where euronext() has them

@@ -137,7 +137,7 @@ async function invLoad(t) {
 // periods valid now in inv_scan; this lists the ones that match the filters in Analysis. One market at a time (the
 // server refreshes the Nasdaq and Euronext lists every Saturday), loaded once per visit.
 // several markets at once: their tickers together (a ticker in two of them once)
-const INV_MKT = { SP500: "S&P 500", NQ500: "Nasdaq 500", NASDAQ: "Nasdaq", EU100: "Euronext 100", EURONEXT: "Euronext" };
+const INV_MKT = { SP500: "S&P 500", NYSE500: "NYSE 500", NYSE: "NYSE", NQ500: "Nasdaq 500", NASDAQ: "Nasdaq", EU100: "Euronext 100", EURONEXT: "Euronext" };
 invSel.mkts = (Array.isArray(invSel.mkts) ? invSel.mkts : [invSel.mkt]).filter(k => INV_MKT[k]);
 if (!invSel.mkts.length) invSel.mkts = ["SP500"];
 let invScan = null; // { mkt (the markets, joined), rows, err, loading }
@@ -894,10 +894,9 @@ document.addEventListener("keydown", e => e.key === "Escape" && invFull && invFu
 window.addEventListener("resize", () => tab === "invlab" && invRender());
 // the markets dropdown closes on a click outside it or Escape
 document.addEventListener("click", e => {
-  const dd = $("#invMkts");
-  if (dd?.open && e.target.isConnected && !dd.contains(e.target)) dd.open = false; // a ticked row is repainted: not outside
+  for (const dd of document.querySelectorAll(".invdd[open]")) if (e.target.isConnected && !dd.contains(e.target)) dd.open = false; // a ticked row is repainted: not outside
 });
-document.addEventListener("keydown", e => e.key === "Escape" && $("#invMkts")?.open && ($("#invMkts").open = false));
+document.addEventListener("keydown", e => e.key === "Escape" && document.querySelectorAll(".invdd[open]").forEach(dd => (dd.open = false)));
 
 // Periods marked out by the 6M filters (PhaseA.periods, the weekly server scan runs the same code), narrowed down to
 // the times the market structure matches the MS filters
@@ -1071,9 +1070,10 @@ function invBtPaint() {
   const list = (invBtIdx || []).filter(r => r.markets.some(m => m === "TEST" || invSel.mkts.includes(m)));
   const wasOpen = !!el.querySelector("#invBtList")?.open, // the list stays as it was left, closed at first
     miss = invBtIdx ? invSel.mkts.filter(m => !invBtIdx.some(r => r.markets.includes(m))) : [],
-    sum = $("#invFoldT > summary .sumval");
+    sum = $("#invFoldT > summary .sumval"),
+    ddOpen = $("#invBtMkts")?.open;
   if (sum) sum.textContent = invBtSumT(list.length);
-  el.innerHTML = `<div class="fields" style="margin-bottom:10px"><div class="f wide"><span>Markets</span><div class="segs" role="group" aria-label="Markets">${Object.entries(INV_MKT).map(([k, l]) => `<label class="seg"><input type="checkbox" name="invBtMkt" value="${k}" ${invSel.mkts.includes(k) ? "checked" : ""}/><span>${l}</span></label>`).join("")}</div></div>
+  el.innerHTML = `<div class="fields" style="margin-bottom:10px"><div class="f wide"><span>Markets</span><details class="invdd" id="invBtMkts"${ddOpen ? " open" : ""}><summary>${invSel.mkts.map(k => INV_MKT[k]).join(", ")}</summary><div class="invddp fpopts">${Object.entries(INV_MKT).map(([k, l]) => `<button type="button" class="fpi ${invSel.mkts.includes(k) ? "on" : ""}" data-invbtmkt="${k}" aria-pressed="${invSel.mkts.includes(k)}"><span class="fpck">${invSel.mkts.includes(k) ? "✓" : ""}</span><b>${l}</b></button>`).join("")}</div></details></div>
       <div class="f wide"><span>Period</span><div class="segs" role="radiogroup" aria-label="Period">${INV_BT_SPAN.map(([k, l]) => `<label class="seg"><input type="radio" name="invBtSpan" value="${k}" ${invSel.bt.span === k ? "checked" : ""}/><span>${l}</span></label>`).join("")}</div></div>
       ${invSel.bt.span === "custom" ? `<div class="f"><span>From</span><input type="date" name="invBtFrom" value="${esc(invSel.bt.from)}" aria-label="Period from"/></div><div class="f"><span>Until</span><input type="date" name="invBtTo" value="${esc(invSel.bt.to)}" aria-label="Period until"/></div>` : ""}
       <div class="f"><span>Capital</span><input type="number" name="invBtCap" data-k="cap" min="0" step="any" inputmode="decimal" placeholder="5000" value="${esc(String(invSel.bt.cap))}" aria-label="Capital" title="The account the entries are taken with, in the stocks' own currency. Empty: no account (an amount per position still works)"/></div>
@@ -1091,10 +1091,13 @@ function invBtPaint() {
     <details class="subsec" id="invBtList"${wasOpen ? " open" : ""}><summary><span>Tickers</span><span class="sumval">${list.length}</span></summary><div class="invscanlist"><table class="invtab"><thead><tr><th>Ticker</th><th>Company</th></tr></thead><tbody>
       ${list.map(r => `<tr><td><b>${esc(r.t)}</b></td><td class="c-name">${esc(r.n)}</td></tr>`).join("")}</tbody></table></div></details>`
     }`;
-  el.querySelectorAll('input[name="invBtMkt"]').forEach(i => (i.onchange = () => {
-    const on = [...el.querySelectorAll('input[name="invBtMkt"]:checked')].map(x => x.value);
-    if (on.length) (invSel.mkts = on), invSave(); // the last market ticked stays ticked
-    invBtPaint(), invBtResPaint();
+  el.querySelectorAll("[data-invbtmkt]").forEach(b => (b.onclick = () => {
+    const k = b.dataset.invbtmkt,
+      on = invSel.mkts.includes(k);
+    if (on && invSel.mkts.length === 1) return; // the last market ticked stays ticked
+    invSel.mkts = Object.keys(INV_MKT).filter(m => (m === k ? !on : invSel.mkts.includes(m)));
+    invSave(), invBtPaint(), invBtResPaint();
+    if ($("#invBtMkts")) $("#invBtMkts").open = true; // still picking
   }));
   el.querySelectorAll('input[name="invBtCap"]').forEach(i => (i.onchange = () => ((invSel.bt[i.dataset.k] = i.value), invSave(), invBtPaint(), invBtResPaint())));
   if (el.querySelector("#invBtLimit")) el.querySelector("#invBtLimit").onchange = e => ((invSel.bt.limit = e.target.checked), invSave(), invBtPaint(), invBtResPaint());

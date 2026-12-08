@@ -2,18 +2,17 @@
 // one file per ticker ({ name, cur, wk, mo }, rows [t, o, h, l, c]) and index.json ([{ t, n, markets }]). The journal's
 // Backtest tab reads them when it runs on localhost.
 //   node scripts/candles_fetch.mjs                 S&P 500
-//   node scripts/candles_fetch.mjs SP500 NQ500 NASDAQ EU100 EURONEXT
+//   node scripts/candles_fetch.mjs SP500 NYSE500 NYSE NQ500 NASDAQ EU100 EURONEXT
 //   node scripts/candles_fetch.mjs AAPL MSFT ASML.AS
 // Tickers already in the index stay there; the ones named (or in the markets named) are downloaded again.
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
-import { yahoo, nasdaq, nasdaq500, eu100, euronext } from "../supabase/functions/invscan/scan.js";
+import { yahoo, sp500, nyse, nyse500, nasdaq, nasdaq500, eu100, euronext } from "../supabase/functions/invscan/scan.js";
 
 const root = new URL("..", import.meta.url),
   dir = new URL("dev/candles/", root),
   idxFile = new URL("index.json", dir),
   AT_ONCE = 8;
-const sp500 = () => new Function(`${readFileSync(new URL("js/sp500.js", root), "utf8")}; return SP500;`)().map(([t, n]) => ({ t, n }));
-const MARKETS = { SP500: async () => sp500(), NQ500: nasdaq500, NASDAQ: nasdaq, EU100: eu100, EURONEXT: euronext };
+const MARKETS = { SP500: sp500, NYSE500: nyse500, NYSE: nyse, NQ500: nasdaq500, NASDAQ: nasdaq, EU100: eu100, EURONEXT: euronext };
 
 const args = process.argv.slice(2).map(a => a.toUpperCase()),
   mkts = args.filter(a => MARKETS[a]),
@@ -32,7 +31,7 @@ for (const m of mkts) {
     todo.set(t, r);
   }
 }
-const sp = new Map(sp500().map(({ t, n }) => [t, n]));
+const sp = new Map((await sp500()).map(({ t, n }) => [t, n]));
 for (const t of named) if (!todo.has(t)) todo.set(t, { t, n: index.get(t)?.n || sp.get(t) || t, markets: index.get(t)?.markets || (sp.has(t) ? ["SP500"] : ["TEST"]) });
 
 const list = [...todo.values()],

@@ -2,13 +2,13 @@
 // dev/scan.json (git-ignored), which the journal's Screener reads instead of the live scan when it runs on localhost,
 // and prints what changed since the last local run. Test a rule change here; deploy invscan and rescan once it's right.
 //   node scripts/screener_check.mjs                 S&P 500
-//   node scripts/screener_check.mjs SP500 NQ500 NASDAQ EU100 EURONEXT
+//   node scripts/screener_check.mjs SP500 NYSE500 NYSE NQ500 NASDAQ EU100 EURONEXT
 //   node scripts/screener_check.mjs AAPL MSFT ASML.AS
 // Tickers given by name keep their market from the last run or the S&P 500 list; else market "TEST", which the local
 // Screener always shows.
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import { scanOne, nasdaq, nasdaq500, eu100, euronext } from "../supabase/functions/invscan/scan.js";
+import { scanOne, sp500, nyse, nyse500, nasdaq, nasdaq500, eu100, euronext } from "../supabase/functions/invscan/scan.js";
 
 const root = new URL("..", import.meta.url),
   PhaseA = createRequire(import.meta.url)("../js/phasea.js"),
@@ -16,7 +16,9 @@ const root = new URL("..", import.meta.url),
   AT_ONCE = 8;
 
 const MARKETS = {
-  SP500: async () => new Function(`${readFileSync(new URL("js/sp500.js", root), "utf8")}; return SP500;`)().map(([t, n]) => ({ t, n })),
+  SP500: sp500,
+  NYSE500: nyse500,
+  NYSE: nyse,
   NQ500: nasdaq500,
   NASDAQ: nasdaq,
   EU100: eu100,
@@ -76,6 +78,12 @@ const worker = async () => {
   }
 };
 await Promise.all(Array.from({ length: AT_ONCE }, worker));
+// a ticker that left a scanned market loses that mark, and goes when it has none left
+for (const [t, r] of rows) {
+  if (todo.has(t)) continue;
+  r.markets = r.markets.filter(m => !mkts.includes(m));
+  if (!r.markets.length) rows.delete(t);
+}
 
 mkdirSync(new URL("dev/", root), { recursive: true });
 writeFileSync(out, JSON.stringify([...rows.values()].sort((a, b) => (a.ticker < b.ticker ? -1 : 1))));

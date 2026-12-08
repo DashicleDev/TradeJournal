@@ -7,7 +7,7 @@
 // action "import": rows from a local scan, sent by scripts/screener_upload.mjs (same key), so a push needs no rescan.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { PhaseA } from "./engine.js";
-import { eu100, euronext, nasdaq, nasdaq500, scanOne } from "./scan.js";
+import { eu100, euronext, nasdaq, nasdaq500, nyse, nyse500, scanOne, sp500 } from "./scan.js";
 
 const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 const BATCH = 25,
@@ -17,7 +17,7 @@ const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { sta
 
 async function markets() {
   const out: Record<string, number | string> = {};
-  for (const [m, get, min] of [["NASDAQ", nasdaq, 1000], ["NQ500", nasdaq500, 500], ["EURONEXT", euronext, 300], ["EU100", eu100, 90]] as const) {
+  for (const [m, get, min] of [["SP500", sp500, 480], ["NYSE", nyse, 1000], ["NYSE500", nyse500, 500], ["NASDAQ", nasdaq, 1000], ["NQ500", nasdaq500, 500], ["EURONEXT", euronext, 300], ["EU100", eu100, 90]] as const) {
     try {
       const list = await get();
       if (list.length < min) throw new Error(`only ${list.length} tickers`);

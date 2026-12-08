@@ -1,6 +1,6 @@
 // Upload the Backtest's candles (dev/candles/, from scripts/candles_fetch.mjs) to the live journal, through the stocks
 // function's "import" action: one gzipped file a ticker (bt/<TICKER>.json.gz in the lab-candles bucket) and the list.
-//   node scripts/candles_fetch.mjs SP500 NQ500 NASDAQ EU100 EURONEXT
+//   node scripts/candles_fetch.mjs SP500 NYSE500 NYSE NQ500 NASDAQ EU100 EURONEXT
 //   node scripts/candles_upload.mjs              every ticker of dev/candles/index.json
 //   node scripts/candles_upload.mjs SP500        only that market's tickers (the list is still the whole one)
 //   node scripts/candles_upload.mjs AAPL MSFT    only those tickers
