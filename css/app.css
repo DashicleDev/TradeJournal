@@ -192,6 +192,13 @@ input[name="fxMs"]:checked + span b {
   max-height: 45vh;
   overflow: auto;
 }
+/* a company name never stretches the list past its panel (some NYSE listings run to 200 characters): cut, whole on hover */
+.invscanlist td.c-name {
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .invscanlist thead th {
   position: sticky;
   top: 0;

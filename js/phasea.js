@@ -493,11 +493,15 @@ const PhaseA = (() => {
   // ratio, so no trade. The limit stays: a later week can still fill it.
   // minUp (user, 2026-12-07): the same, on the potential gain alone: at least this many % above the entry (no level
   // above it: no trade).
+  // mkt (user, 2026-12-08: "market order at open"): no limit, `on` is not used. One buy per period, as the setup
+  // appears: at the open of the first week after the candle that starts the period (a level period: the week after
+  // its touch week, so that week's low is there for the "low" stop; a BM period: the week after the close that makes
+  // it). kind "MKT". Not taken there (minUp, minRatio, the stop): no trade in that period.
   // entries(weekly, periods, { on, spans, stop, pct, buf, trig, six, tp, lv }) -> [{ key, lvl, kind, t (the week), px,
   // sl (null: no stop), xt, xp, why: "stop" (stopped out) | "tp" (all sold at the levels; xt, xp: the last sale),
   // parts: [{ k, t, px, f }] (the sales, if any), rem (the share left after them), tps: [{ k, px, f }] (the levels) }], oldest first. A week opening under
   // the limit fills at its open; a stop gapped through fills at the open too.
-  function entries(wk, ps, { on = [], spans = [], stop = "", pct = 0, buf = 0, trig = "touch", six = [], tp = [], lv = {}, minRatio = 0, minUp = 0, be = "" } = {}) {
+  function entries(wk, ps, { on = [], spans = [], stop = "", pct = 0, buf = 0, trig = "touch", six = [], tp = [], lv = {}, minRatio = 0, minUp = 0, be = "", mkt = false } = {}) {
     const out = [],
       idx = new Map(wk.map((w, i) => [w.t, i])),
       lowP = s => wk[idx.get(s.low)]?.l,
@@ -547,6 +551,7 @@ const PhaseA = (() => {
       for (const s of spans)
         if (on.includes(s.kind) && !(s.low < start) && s.from < p.to && s.to > p.from)
           lims.push({ kind: s.kind, from: Math.max(s.from, p.from), to: Math.min(s.to, p.to), at: t => s.lvls.reduce((m, l) => (l.t <= t ? Math.max(m, l.p) : m), -Infinity), s });
+      if (mkt) lims.splice(0, lims.length, { kind: "MKT", from: p.price != null ? p.from + 1 : p.from, to: p.to, at: () => Infinity });
       let under = null; // after a stop-out: { t, p } only a pattern seen after t with its low under p
       for (let j = wk.findIndex(w => w.t >= p.from); j >= 0 && j < wk.length && wk[j].t < p.to; j++) {
         const w = wk[j];
@@ -558,6 +563,7 @@ const PhaseA = (() => {
           if (w.t >= L.from && w.t < L.to && w.l <= lim && (!hit || Math.min(w.o, lim) > hit.px)) (hit = { key: p.key, lvl: p.lvl, kind: L.kind, t: w.t, px: Math.min(w.o, lim), sl: null }), (hs = L.s);
         }
         if (!hit) continue;
+        if (mkt) lims.length = 0; // the one buy of this period
         if (hs) hit.pat = hs; // the weekly pattern entered on
         let lvl = null;
         if (stop === "pat") lvl = hs ? (lowP(hs) ?? null) : null;

@@ -14,6 +14,9 @@ const root = new URL("..", import.meta.url),
   AT_ONCE = 8;
 const MARKETS = { SP500: sp500, NYSE500: nyse500, NYSE: nyse, NQ500: nasdaq500, NASDAQ: nasdaq, EU100: eu100, EURONEXT: euronext };
 
+// the index itself, for the Backtest's comparison: in the list under market BENCH (no market ticked has it, so it is
+// never traded), under a plain name (y: Yahoo's symbol). Downloaded along with any market
+const BENCH = [{ t: "GSPC", y: "^GSPC", n: "S&P 500" }];
 const args = process.argv.slice(2).map(a => a.toUpperCase()),
   mkts = args.filter(a => MARKETS[a]),
   named = args.filter(a => !MARKETS[a]);
@@ -34,6 +37,7 @@ for (const m of mkts) {
 const sp = new Map((await sp500()).map(({ t, n }) => [t, n]));
 for (const t of named) if (!todo.has(t)) todo.set(t, { t, n: index.get(t)?.n || sp.get(t) || t, markets: index.get(t)?.markets || (sp.has(t) ? ["SP500"] : ["TEST"]) });
 
+if (mkts.length || named.some(t => BENCH.some(b => b.t === t))) for (const b of BENCH) todo.set(b.t, { t: b.t, n: b.n, markets: ["BENCH"] });
 const list = [...todo.values()],
   t0 = Date.now(),
   errs = [];
@@ -44,8 +48,9 @@ const worker = async () => {
   while (k < list.length) {
     const it = list[k++];
     try {
-      const w = await yahoo(it.t, "1wk"),
-        m = await yahoo(it.t, "1mo");
+      const y = BENCH.find(b => b.t === it.t)?.y || it.t,
+        w = await yahoo(y, "1wk"),
+        m = await yahoo(y, "1mo");
       writeFileSync(new URL(`${encodeURIComponent(it.t)}.json`, dir), JSON.stringify({ name: it.n, cur: w.currency, wk: rows(w), mo: rows(m) }));
       const old = index.get(it.t)?.markets || []; // its markets from before that weren't fetched this time stay
       index.set(it.t, { ...it, markets: [...new Set([...it.markets, ...old.filter(m => MARKETS[m] && !mkts.includes(m))])] });

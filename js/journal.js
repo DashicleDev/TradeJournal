@@ -21,7 +21,7 @@ function ticksFor(lo, hi, n = 4) {
 }
 const rLab = v => (v > 0 ? "+" : "") + +v.toFixed(1) + (market === "stocks" ? "%" : "R");
 function lineChart(pts, { fmt = rLab, lo, hi, zero = true, label, h = 220, w = 640 }) {
-  /* pts: [{v,tip,x}] */
+  /* pts: [{v,tip,x}]; b (optional): a second value per point, drawn as a grey line to compare with */
   const W = w,
     H = h,
     L = 52,
@@ -29,7 +29,7 @@ function lineChart(pts, { fmt = rLab, lo, hi, zero = true, label, h = 220, w = 6
     T = 12,
     B = 26;
   if (pts.length < 2) return `<p class="hint">Need at least 2 trades in this period.</p>`;
-  const vs = pts.map(p => p.v);
+  const vs = pts.flatMap(p => (p.b != null ? [p.v, p.b] : [p.v]));
   lo = lo ?? Math.min(zero ? 0 : Infinity, ...vs);
   hi = hi ?? Math.max(zero ? 0 : -Infinity, ...vs);
   if (hi - lo < 1e-9) {
@@ -41,7 +41,8 @@ function lineChart(pts, { fmt = rLab, lo, hi, zero = true, label, h = 220, w = 6
   hi = tk[tk.length - 1];
   const x = i => L + (i / (pts.length - 1)) * (W - L - R),
     y = v => T + ((hi - v) / (hi - lo)) * (H - T - B);
-  const path = pts.map((p, i) => `${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ");
+  const path = pts.map((p, i) => `${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join(" "),
+    alt = pts.map((p, i) => (p.b != null ? `${x(i).toFixed(1)},${y(p.b).toFixed(1)}` : "")).filter(Boolean).join(" ");
   const last = pts[pts.length - 1];
   const hits = pts
     .map((p, i) => {
@@ -51,6 +52,7 @@ function lineChart(pts, { fmt = rLab, lo, hi, zero = true, label, h = 220, w = 6
     .join("");
   return `<svg viewBox="0 0 ${W} ${H}" class="jchart" role="img" aria-label="${esc(label)}">${axisY(lo, hi, tk, fmt, W, y, L, R)}
   <text x="${L}" y="${H - 6}">${esc(pts[0].x || "")}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${esc(last.x || "")}</text>
+  ${alt ? `<polyline points="${alt}" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" opacity=".8"/>` : ""}
   <polyline points="${path}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
   <circle cx="${x(pts.length - 1)}" cy="${y(last.v)}" r="4.5" fill="var(--accent)" stroke="var(--surface)" stroke-width="2"/>
   <g class="hover"><line class="hx" y1="${T}" y2="${H - B}" stroke="var(--muted)" stroke-dasharray="3 3" opacity="0"/><circle class="hc" r="4.5" fill="var(--accent)" stroke="var(--surface)" stroke-width="2" opacity="0"/></g>${hits}</svg>`;

@@ -106,6 +106,10 @@ test("entries: limits at the 6M level and at a weekly pattern's level, inside th
   const E = (ps, o) => A.entries(wk, ps, o).map(e => [e.kind, e.t / W, e.px]);
   // the 6M level: filled in the touch week
   assert.deepEqual(E([p], { on: ["FS"] }), [["FS", 1, 90]]);
+  // market order at open: one buy at the open of the week after the touch week, that week's low as the period's low
+  assert.deepEqual(A.entries(wk, [p], { mkt: true, stop: "low" }).map(e => [e.kind, e.t / W, e.px, e.sl]), [["MKT", 2, 92, 88]]);
+  // a period without a level (a BM as it forms): the open of its first week
+  assert.deepEqual(A.entries(wk, [{ key: "BM@1", lvl: "BM", price: null, from: W, to: Infinity }], { mkt: true }).map(e => [e.kind, e.t / W, e.px]), [["MKT", 1, 96]]);
   // the IHS S1: week 3 stays above 94, week 4 comes back to it
   assert.deepEqual(E([p], { on: ["IHS"], spans: [ihs] }), [["IHS", 4, 94]]);
   // both on: the first one filled counts

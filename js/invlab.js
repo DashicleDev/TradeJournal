@@ -42,7 +42,7 @@ const invWeeks = hits => {
 // strategies (user, 2026-12-07 and -08): the Analysis filters and the trade plan (the Backtest's entry, stop and exits)
 // under a name, the same in Backtest, History and Screener. The run itself (period, capital, markets) is no part of it
 const INV_SET_KEYS = ["six", "sixBM", "sixLvl", "q3BM", "q3Lvl", "ms", "room", "legs", "wPat", "wFirst", "wMax", "ihs"],
-  INV_PLAN_KEYS = ["on", "stop", "slPct", "buf", "trig", "tp", "be", "minRatio", "minUp"]; // of invSel.bt
+  INV_PLAN_KEYS = ["on", "ord", "stop", "slPct", "buf", "trig", "tp", "be", "minRatio", "minUp"]; // of invSel.bt
 if (!Array.isArray(invSel.sets)) invSel.sets = [];
 const invCopy = v => JSON.parse(JSON.stringify(v ?? null)),
   invSetNow = () => JSON.stringify(INV_SET_KEYS.map(k => invSel[k] ?? null)),
@@ -56,7 +56,7 @@ const invCopy = v => JSON.parse(JSON.stringify(v ?? null)),
   invPlanOf = p => JSON.stringify(INV_PLAN_KEYS.map(k => p?.[k] ?? null)),
   // the filters or the trade plan differ from what the strategy has saved
   invSetEdited = x => invSetOf(x.f) !== invSetNow() || invPlanOf(x.p) !== invPlanOf(invSel.bt),
-  invSetLoad = x => (INV_SET_KEYS.forEach(k => (invSel[k] = invSetVal(x.f, k))), INV_PLAN_KEYS.forEach(k => x.p && k in x.p && (invSel.bt[k] = invCopy(x.p[k]))), (invSel.cur = x.name)),
+  invSetLoad = x => (INV_SET_KEYS.forEach(k => (invSel[k] = invSetVal(x.f, k))), INV_PLAN_KEYS.forEach(k => x.p && (k in x.p ? (invSel.bt[k] = invCopy(x.p[k])) : k === "ord" && (invSel.bt.ord = null))), (invSel.cur = x.name)),
   // something done with a strategy's filters in place of the ones set (a count, a summary), nothing of it kept
   invSetWith = (x, fn) => {
     const keep = INV_SET_KEYS.map(k => invSel[k]),
@@ -79,7 +79,7 @@ const invCopy = v => JSON.parse(JSON.stringify(v ?? null)),
   };
 let invHome = true; // the strategies overview is showing
 // Scratch has settings of its own (invSel.scratch, kept as they were left), empty at first
-const INV_BLANK = { f: { six: "outer", sixBM: false, sixLvl: [], q3BM: false, q3Lvl: [], ms: {}, room: {}, legs: {}, wPat: [], wFirst: false, wMax: "", ihs: { kinks: true, kinkPace: 1, pullbacks: false } }, p: { on: [], stop: "", slPct: "", buf: "", trig: "touch", tp: [], be: "", minRatio: "", minUp: "" } },
+const INV_BLANK = { f: { six: "outer", sixBM: false, sixLvl: [], q3BM: false, q3Lvl: [], ms: {}, room: {}, legs: {}, wPat: [], wFirst: false, wMax: "", ihs: { kinks: true, kinkPace: 1, pullbacks: false } }, p: { on: [], ord: null, stop: "", slPct: "", buf: "", trig: "touch", tp: [], be: "", minRatio: "", minUp: "" } },
   invScratchLoad = x => (invSetLoad(x), (invSel.cur = null));
 const invDay = t => (t === Infinity ? "now" : Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : "–");
 // The strategies follow the account: they are kept in the settings doc too (invSets), so every device has them.
@@ -1076,6 +1076,8 @@ invSel.bt = { span: INV_BT_SPAN.some(x => x[0] === invSel.bt.span) ? invSel.bt.s
   // add: money put into the account every `every` (w | m | 3m | y), from the first entry on ("" = none)
   add: invSel.bt.add ?? "", every: ["w", "3m", "y"].includes(invSel.bt.every) ? invSel.bt.every : "m",
   cap: invSel.bt.cap ?? "", maxPer: invSel.bt.maxPer ?? "", over: invSel.bt.over ?? "", unit: invSel.bt.unit === "pct" ? "pct" : "amt", limit: invSel.bt.limit !== false,
+  // ord: null a limit at the level | "mkt" a market order at the open of the week after the touch
+  ord: invSel.bt.ord === "mkt" ? "mkt" : null,
   // stop loss: "" none | "pat" the weekly pattern's low | "low" the period's low | "100" / "start" the 6M BM's |
   // "pct" slPct % under the entry; buf: % under a level stop; trig: touch | close (weekly) | m | 3m | 6m
   stop: ["pat", "low", "100", "start", "pct", "U100", "Ustart"].includes(invSel.bt.stop) ? invSel.bt.stop : "", slPct: invSel.bt.slPct ?? "", buf: invSel.bt.buf ?? "", trig: ["close", "m", "3m", "6m"].includes(invSel.bt.trig) ? invSel.bt.trig : "touch",
@@ -1135,7 +1137,7 @@ const invBtSumE = () => {
     st = invBtStop() === "pct" ? (+b.slPct > 0 ? `${+b.slPct}% under the entry` : "") : invBtStop() ? `${+b.buf > 0 ? `${+b.buf}% under` : "at"} the ${{ pat: "weekly pattern low", low: "period low", 100: `${invZ()} 100`, start: `${invZ()} BM start`, U100: "6M 100", Ustart: "6M BM start" }[invBtStop()]}` : "",
     when = { touch: "on a touch", close: "on a weekly close under it", m: "on a monthly close under it", "3m": "on a 3M close under it", "6m": "on a 6M close under it" }[b.trig];
   const tp = invBtTp().map(g => `${Math.round(g.f * 100)}% at ${invBtTpL(1).find(x => x[0] === g.k)[1]}`).join(", ");
-  return `${invBtOn().map(k => invBtOnL(1).find(x => x[0] === k)[1]).join(", ") || "no entry"}${st ? ` · stop ${st}, ${when}` : ""}${tp ? ` · sell ${tp}` : ""}${invBtBe() ? ` · break even at ${invBtTpL(1).find(x => x[0] === invBtBe())[1]}` : ""}${+b.minRatio > 0 ? ` · min ratio 1:${+b.minRatio}` : ""}${+b.minUp > 0 ? ` · min +${+b.minUp}% potential` : ""}`;
+  return `${b.ord === "mkt" ? "market order at open" : invBtOn().map(k => invBtOnL(1).find(x => x[0] === k)[1]).join(", ") || "no entry"}${st ? ` · stop ${st}, ${when}` : ""}${tp ? ` · sell ${tp}` : ""}${invBtBe() ? ` · break even at ${invBtTpL(1).find(x => x[0] === invBtBe())[1]}` : ""}${+b.minRatio > 0 ? ` · min ratio 1:${+b.minRatio}` : ""}${+b.minUp > 0 ? ` · min +${+b.minUp}% potential` : ""}`;
 };
 let invBtIdx, // undefined: not loaded, null: none there
   invBtBusy = false; // the list is loading
@@ -1196,7 +1198,7 @@ function invBtPaint() {
 // the entries: every ticker of the list, its periods valid under Analysis, PhaseA.entries inside them; within the
 // period tested. Runs again when a filter, the tickers, the period or the entries change.
 let invBtRes = { memo: null };
-const invBtMemo = () => JSON.stringify([invSel.six, invSel.sixBM, invSel.sixLvl, invSel.q3BM, invSel.q3Lvl, invSel.ms, invSel.room, INV_ROOM_TF.map(invLegs), invSel.wPat, invSel.wFirst, invPatKey(), invSel.mkts, invSel.bt.span, invSel.bt.from, invSel.bt.to, invBtOn(), invBtStop(), invSel.bt.slPct, invSel.bt.buf, invSel.bt.trig, invBtTp(), +invSel.bt.minRatio || 0, +invSel.bt.minUp || 0, invBtBe()]);
+const invBtMemo = () => JSON.stringify([invSel.six, invSel.sixBM, invSel.sixLvl, invSel.q3BM, invSel.q3Lvl, invSel.ms, invSel.room, INV_ROOM_TF.map(invLegs), invSel.wPat, invSel.wFirst, invPatKey(), invSel.mkts, invSel.bt.span, invSel.bt.from, invSel.bt.to, invBtOn(), invSel.bt.ord, invBtStop(), invSel.bt.slPct, invSel.bt.buf, invSel.bt.trig, invBtTp(), +invSel.bt.minRatio || 0, +invSel.bt.minUp || 0, invBtBe()]);
 async function invBtRun() {
   const run = (invBtRes = { memo: invBtMemo(), loading: true, done: 0, total: 0, rows: [] }),
     stale = () => invBtRes !== run,
@@ -1223,9 +1225,9 @@ async function invBtRun() {
     const d = invData[it.t];
     // the weekly patterns are only searched for when an entry needs them and a period is there to trade in
     const ps = d?.wk?.length ? invValid(d, invSel.sixLvl) : [],
-      wOn = ps.length && on.some(k => k === "IHS" || k === "BM");
+      wOn = ps.length && invSel.bt.ord !== "mkt" && on.some(k => k === "IHS" || k === "BM");
     if (ps.length)
-      for (const e of PhaseA.entries(d.wk, ps, { on, spans: !wOn ? [] : (s => (INV_ROOM_TF.some(tf => invSel.room[tf]) ? PhaseA.afterCS(s, INV_ROOM_TF.filter(tf => invSel.room[tf]).map(tf => invRoom(d, tf))) : s))(((d.wkAllM ||= {})[invPatKey()] ||= PhaseA.weekly(d.wk, ["BM", "IHS"], invWMax(), invRevOpts()))), stop: invBtStop(), pct: +invSel.bt.slPct || 0, buf: Math.max(0, +invSel.bt.buf || 0), trig: invSel.bt.trig, six: INV_BT_TRIG_N[invSel.bt.trig] ? ((d.mN ||= {})[invSel.bt.trig] ||= PhaseA.months(d.mo, INV_BT_TRIG_N[invSel.bt.trig])) : [], tp, be: invBtBe(), minRatio: Math.max(0, +invSel.bt.minRatio || 0), minUp: Math.max(0, +invSel.bt.minUp || 0), lv: { MCS: has("MCS") ? invRoom(d, "M").csAt : [], "3MCS": has("3MCS") ? invRoom(d, "3M").csAt : [], BOC3: has("BOC3") ? (d.boc3 ||= PhaseA.bocs(d.mo, 3)) : [] } })) {
+      for (const e of PhaseA.entries(d.wk, ps, { on, spans: !wOn ? [] : (s => (INV_ROOM_TF.some(tf => invSel.room[tf]) ? PhaseA.afterCS(s, INV_ROOM_TF.filter(tf => invSel.room[tf]).map(tf => invRoom(d, tf))) : s))(((d.wkAllM ||= {})[invPatKey()] ||= PhaseA.weekly(d.wk, ["BM", "IHS"], invWMax(), invRevOpts()))), mkt: invSel.bt.ord === "mkt", stop: invBtStop(), pct: +invSel.bt.slPct || 0, buf: Math.max(0, +invSel.bt.buf || 0), trig: invSel.bt.trig, six: INV_BT_TRIG_N[invSel.bt.trig] ? ((d.mN ||= {})[invSel.bt.trig] ||= PhaseA.months(d.mo, INV_BT_TRIG_N[invSel.bt.trig])) : [], tp, be: invBtBe(), minRatio: Math.max(0, +invSel.bt.minRatio || 0), minUp: Math.max(0, +invSel.bt.minUp || 0), lv: { MCS: has("MCS") ? invRoom(d, "M").csAt : [], "3MCS": has("3MCS") ? invRoom(d, "3M").csAt : [], BOC3: has("BOC3") ? (d.boc3 ||= PhaseA.bocs(d.mo, 3)) : [] } })) {
         // out: the price it counts at: what was sold at the take-profit levels, the rest where it was stopped, else
         // at the last close
         const now = d.wk[d.wk.length - 1].c;
@@ -1252,13 +1254,33 @@ const invBtAt = (e, T, c) => {
   for (const q of e.parts || []) if (q.t <= T) (v += q.f * q.px), (r -= q.f);
   return v + r * (e.xt != null && T >= e.xt ? e.xp : c);
 };
+// The index itself to compare the account with (candles_fetch.mjs lists it under market BENCH). invBench: undefined
+// not asked for yet, null none, else { n, wk }
+let invBench;
+const invBenchLoad = () => {
+  if (invBench !== undefined || !invBtIdx) return;
+  const it = invBtIdx.find(r => r.markets.includes("BENCH"));
+  invBench = null;
+  if (it) invBtCandles(it).then(d => d?.wk?.length && ((invBench = { n: it.n, wk: d.wk }), invBtResPaint())).catch(() => {});
+};
+// the same money in the index: the capital at the first buy, each amount added on its day, at that week's close.
+// -> T => its value then; null: no index, or its candles don't go back that far
+const invBenchFn = sim => {
+  const wk = invBench?.wk,
+    t0 = Math.min(...sim.taken.map(e => e.t));
+  if (!wk || !sim.cap || !(wk[0][0] <= t0)) return null;
+  const at = T => wk[Math.max(0, wk.findLastIndex(r => r[0] <= T))][4],
+    buys = [{ t: t0, sh: sim.cap / at(t0) }];
+  if (sim.add) for (let k = 1, t; (t = sim.add.from + k * sim.add.every) <= Date.now(); k++) buys.push({ t, sh: sim.add.amt / at(t) });
+  return T => buys.reduce((m, b) => (b.t <= T ? m + b.sh : m), 0) * at(T);
+};
 function invBtCurve(sim) {
   const pos = [...sim.taken].sort((a, b) => a.t - b.t).map(e => ({ e, wk: invData[e.tk]?.wk || [], i: 0 })),
     now = Date.now(),
     t0 = pos[0].e.t,
     step = Math.max(30 * 864e5, (now - t0) / 240),
     sg = x => `${x > 0 ? "+" : ""}${invMoney(x)}`,
-    pts = [{ v: sim.cap, d: 0, x: invDay(t0).slice(0, 7), tip: `Start · ${invMoney(sim.cap)}` }];
+    pts = [{ v: sim.cap, d: 0, b: sim.bench ? sim.cap : undefined, x: invDay(t0).slice(0, 7), tip: `Start · ${invMoney(sim.cap)}` }];
   for (let T = t0 + step; ; T += step) {
     const last = T >= now;
     const d = sim.dep(T), // added by then
@@ -1269,11 +1291,44 @@ function invBtCurve(sim) {
       while (q.i + 1 < q.wk.length && q.wk[q.i + 1].t <= T) q.i++;
       v += q.e.sh * ((last ? q.e.out : invBtAt(q.e, T, q.wk[q.i]?.c ?? q.e.px)) - q.e.px);
     }
-    const day = invDay(Math.min(T, now));
-    pts.push({ v, d, x: day.slice(0, 7), tip: sim.cap ? `${day} · ${invMoney(v)} (${v >= put ? "+" : ""}${((v / put - 1) * 100).toFixed(1)}%${d ? ` on ${invMoney(put)} put in` : ""})` : `${day} · ${sg(v)}` });
+    const day = invDay(Math.min(T, now)),
+      bv = sim.bench ? sim.bench(Math.min(T, now)) : undefined;
+    pts.push({ v, d, b: bv, x: day.slice(0, 7), tip: sim.cap ? `${day} · ${invMoney(v)} (${v >= put ? "+" : ""}${((v / put - 1) * 100).toFixed(1)}%${d ? ` on ${invMoney(put)} put in` : ""})${bv != null ? ` · ${invBench.n} ${invMoney(bv)}` : ""}` : `${day} · ${sg(v)}` });
     if (last) break;
   }
   return pts;
+}
+// what the account made per calendar year (user, 2026-12-08: "just profit that year"): the gain between the year's
+// start and end values, the money added in it left out, over the start value plus half of what was added. The first
+// year runs from the first buy, the last one to now. -> barChart rows
+function invBtYears(sim) {
+  const now = Date.now(),
+    pos = sim.taken,
+    t0 = Math.min(...pos.map(e => e.t)),
+    sg = x => `${x >= 0 ? "+" : "−"}${invMoney(Math.abs(x))}`,
+    val = T => {
+      let v = sim.cap + sim.dep(T);
+      for (const e of pos) {
+        if (e.t > T) continue;
+        const wk = invData[e.tk]?.wk || [];
+        v += e.sh * ((T >= now ? e.out : invBtAt(e, T, wk[Math.max(0, wk.findLastIndex(w => w.t <= T))]?.c ?? e.px)) - e.px);
+      }
+      return v;
+    },
+    out = [];
+  for (let y = new Date(t0).getUTCFullYear(); y <= new Date(now).getUTCFullYear(); y++) {
+    const a = Math.max(t0, Date.UTC(y, 0, 1)),
+      b = Math.min(now, Date.UTC(y + 1, 0, 1)),
+      v0 = a === t0 ? sim.cap : val(a),
+      v1 = val(b),
+      add = sim.dep(b) - sim.dep(a),
+      gain = v1 - v0 - add,
+      base = v0 + add / 2,
+      n = pos.filter(e => e.t >= a && e.t < b).length,
+      part = a === t0 && b === now ? ` (${invDay(a)} to now)` : a === t0 ? ` (from ${invDay(a)})` : b === now ? " (so far)" : "";
+    out.push({ v: +(base > 0 ? (gain / base) * 100 : 0).toFixed(1), x: String(y), tip: `${y}${part} · ${sg(gain)} · ${invMoney(v0)} → ${invMoney(v1)}${add ? ` · ${invMoney(add)} added` : ""} · ${n} trade${n === 1 ? "" : "s"} opened` });
+  }
+  return out;
 }
 // the Backtest's curve, drawn to fill its panel (redrawn at the box's shape after a paint and on a resize); axis in k / M
 let invCurveLast = null;
@@ -1317,7 +1372,8 @@ function invBtDash(es, pl, sim) {
     dd = (curve || []).reduce((m, p) => {
       const g = p.v - (p.d || 0);
       if (g > m.pk) (m.pk = g), (m.pv = p.v);
-      (m.amt = Math.max(m.amt, m.pk - g)), (m.pct = Math.max(m.pct, m.pv > 0 ? (m.pk - g) / m.pv : 0));
+      // as a share: of what the account would be without the drop (its value then plus the drop; with nothing added that is the peak)
+      (m.amt = Math.max(m.amt, m.pk - g)), (m.pct = Math.max(m.pct, p.v + m.pk - g > 0 ? (m.pk - g) / (p.v + m.pk - g) : 0));
       return m;
     }, { pk: -Infinity, pv: 0, amt: 0, pct: 0 }),
     // a year's return. Account: compounded from the first buy. No account: the profit over the money in positions,
@@ -1325,20 +1381,27 @@ function invBtDash(es, pl, sim) {
     yrs0 = sim ? Math.max(1 / 52, (now - Math.min(...es.map(e => e.t))) / YR) : 0,
     inUse = sim && !sim.cap ? es.reduce((m, e) => m + e.sh * e.px * ((e.parts || []).reduce((a, q) => a + q.f * (q.t - e.t), 0) + (e.rem ?? 1) * ((e.xt ?? now) - e.t)), 0) / YR : 0,
     // with money added along the way: the yearly rate at which the capital and each amount added, from its day, grow to the account now
-    irr = () => {
+    irr = (V = sim.value) => {
       const { from, every, amt } = sim.add,
         n = Math.floor((now - from) / every),
         f = r => {
           let s = -sim.cap;
           for (let k = 1; k <= n; k++) s -= amt / Math.pow(1 + r, (k * every) / YR);
-          return s + sim.value / Math.pow(1 + r, (now - from) / YR);
+          return s + V / Math.pow(1 + r, (now - from) / YR);
         };
       let lo = -0.99,
         hi = 10;
       for (let i = 0; i < 60; i++) (m => (f(m) > 0 ? (lo = m) : (hi = m)))((lo + hi) / 2);
       return (lo + hi) / 2;
     },
-    perYr = !sim ? 0 : sim.added ? irr() : sim.cap ? (sim.value > 0 ? Math.pow(sim.value / sim.cap, 1 / yrs0) - 1 : -1) : inUse > 0 ? (sim.worth - sim.invested) / inUse : 0,
+    rate = V => (sim.added ? irr(V) : V > 0 ? Math.pow(V / sim.cap, 1 / yrs0) - 1 : -1), // an account's yearly return, ending at V
+    perYr = !sim ? 0 : sim.cap ? rate(sim.value) : inUse > 0 ? (sim.worth - sim.invested) / inUse : 0,
+    // against the index: what the same money came to in it
+    bEnd = sim?.bench ? sim.bench(now) : null,
+    sgm = x => `${x >= 0 ? "+" : "−"}${invMoney(Math.abs(x))}`,
+    // the profit in money: what was sold (at the levels, the stop, break even) and what the open rest stands at now
+    tot = sim ? es.reduce((m, e) => m + e.sh * (e.out - e.px), 0) : 0,
+    real = sim ? es.reduce((m, e) => m + e.sh * ((e.parts || []).reduce((a, q) => a + q.f * (q.px - e.px), 0) + (e.xt != null ? (e.rem ?? 1) * (e.xp - e.px) : 0)), 0) : 0,
     isBe = x => Math.abs(x) < 5e-4,
     tile = (l, v, c = "", sub = "") => `<div class="tile"><span class="eyebrow">${l}</span><b class="${c}">${v}</b>${sub ? `<small class="hint" style="margin:0">${sub}</small>` : ""}</div>`,
     seg = (k, c, l) => (k ? `<div class="bseg" style="flex:${k};background:${c}" data-tip="${l} · ${k} entr${k > 1 ? "ies" : "y"} (${Math.round((k / n) * 100)}%)"></div>` : ""),
@@ -1348,33 +1411,35 @@ function invBtDash(es, pl, sim) {
   const ys = Object.keys(yrs).sort(),
     byYear = ys.map(y => {
       const v = yrs[y].sort((a, b) => a - b);
-      return { v: +((sim ? v.reduce((m, x) => m + x, 0) / v.length : mid(v)) * 100).toFixed(1), x: y, tip: `${y} · average ${pc(v.reduce((m, x) => m + x, 0) / v.length)} · median ${pc(mid(v))} · ${v.length} entr${v.length > 1 ? "ies" : "y"} · ${Math.round((v.filter(x => x > 0).length / v.length) * 100)}% in profit` };
+      return { v: +((sim ? v.reduce((m, x) => m + x, 0) / v.length : mid(v)) * 100).toFixed(1), x: `${y} (${v.length})`, tip: `Opened in ${y} · average ${pc(v.reduce((m, x) => m + x, 0) / v.length)} · median ${pc(mid(v))} · ${v.length} entr${v.length > 1 ? "ies" : "y"} · ${Math.round((v.filter(x => x > 0).length / v.length) * 100)}% in profit` };
     }),
     perYear = ys.map(y => ({ v: yrs[y].length, x: y, tip: `${y} · ${yrs[y].length} entr${yrs[y].length > 1 ? "ies" : "y"}` })),
-    // [label, from (over), to (up to)]; losses left of 0
-    D = [["≤ −50%", -Infinity, -0.5], ["−50 to −20%", -0.5, -0.2], ["−20 to 0%", -0.2, 0], ["0 to 20%", 0, 0.2], ["20 to 50%", 0.2, 0.5], ["50 to 100%", 0.5, 1], ["100% +", 1, Infinity]],
-    nBe = pls.filter(isBe).length,
-    dist = D.flatMap(([l, lo, hi]) => [{ l, k: pls.filter(x => !isBe(x) && x > lo && x <= hi).length, c: hi <= 0 ? "var(--bad)" : "var(--good)" }, ...(hi === 0 && nBe ? [{ l: "Break even", k: nBe, c: "var(--be)" }] : [])]),
-    dmax = Math.max(1, ...dist.map(d => d.k));
+    grpEnd = 0;
+  const took = es.filter(e => end(e) != null && e.why !== "stop" && !(e.why === "be" && !(pl(e) > 0))).length,
+    stopped = es.filter(e => end(e) != null && e.why === "stop").length;
   return `<div class="ov">
   <div class="ov-left">
     <div class="tiles">${
-      tile(exits ? "Average per trade" : "Average running", pc(avg), cls(avg), `median ${pc(med)}`) +
-      tile(exits ? "Win rate" : "In profit", `${Math.round((up / n) * 100)}%`, "", `avg win ${pc(mean(wins))} · avg loss ${pc(mean(loss))}`) +
-      (sim
-        ? tile("Max drawdown", sim.cap ? pc(-dd.pct) : dd.amt ? `−${invMoney(dd.amt)}` : "0", dd.amt ? "neg" : "", sim.cap ? `−${invMoney(dd.amt)} from the peak` : "profit given back from a peak") +
-          tile("Return per year", pc(perYr), cls(perYr), sim.cap ? `${pc(sim.value / (sim.cap + sim.added) - 1)}${sim.added ? ` on ${invMoney(sim.cap + sim.added)} put in,` : ""} in ${span(yrs0)}` : "on the money in positions")
-        : tile("Best / worst", `<span style="font-size:17px">${pc(pls[n - 1])} / ${pc(pls[0])}</span>`) + tile("Entries", n, "", `${new Set(es.map(e => e.tk)).size} tickers`))
+      sim?.cap
+        ? tile("Account now", invMoney(sim.value), "", `<span class="${cls(sim.value - sim.cap - sim.added)}">${sgm(sim.value - sim.cap - sim.added)}</span> on ${invMoney(sim.cap + sim.added)} put in`) +
+          tile("Return per year", pc(perYr), cls(perYr), bEnd != null ? `${invBench.n} ${pc(rate(bEnd))}` : `over ${span(yrs0)}`) +
+          tile("Max drawdown", pc(-dd.pct), dd.amt ? "neg" : "", `−${invMoney(dd.amt)} from the peak`) +
+          tile(exits ? "Win rate" : "In profit", `${Math.round((up / n) * 100)}%`, "", `average per trade ${pc(avg)}`)
+        : tile(exits ? "Average per trade" : "Average running", pc(avg), cls(avg), `median ${pc(med)}`) +
+          tile(exits ? "Win rate" : "In profit", `${Math.round((up / n) * 100)}%`, "", `avg win ${pc(mean(wins))} · avg loss ${pc(mean(loss))}`) +
+          (sim
+            ? tile("Max drawdown", dd.amt ? `−${invMoney(dd.amt)}` : "0", dd.amt ? "neg" : "", "profit given back from a peak") + tile("Return per year", pc(perYr), cls(perYr), "on the money in positions")
+            : tile("Best / worst", `<span style="font-size:17px">${pc(pls[n - 1])} / ${pc(pls[0])}</span>`) + tile("Entries", n, "", `${new Set(es.map(e => e.tk)).size} tickers`))
     }</div>
     ${
       sim
-        ? `<small class="hint" style="margin:0">${sim.cap ? `Account ${invMoney(sim.value)} from ${invMoney(sim.cap)}${sim.added ? ` + ${invMoney(sim.added)} added` : ""} · cash ${invMoney(sim.cash)}` : `Profit <b class="${cls(sim.worth - sim.invested)}">${sim.worth > sim.invested ? "+" : ""}${invMoney(sim.worth - sim.invested)}</b> on ${invMoney(sim.invested)} invested`} · ${n} positions${sim.rows.length - n ? ` · ${sim.rows.length - n} skipped` : ""}</small>`
+        ? `<small class="hint" style="margin:0">${sim.cap ? `${n} positions` : `Profit <b class="${cls(sim.worth - sim.invested)}">${sim.worth > sim.invested ? "+" : ""}${invMoney(sim.worth - sim.invested)}</b> on ${invMoney(sim.invested)} invested · ${n} positions`}${sim.rows.length - n ? ` · ${sim.rows.length - n} skipped` : ""}${sim.cap ? ` · cash ${invMoney(sim.cash)}` : ""}</small>`
         : ""
     }
     <div class="panel"><span class="eyebrow">${exits ? "Result" : "Running now"}</span>
       <div class="bstack" role="img" aria-label="${up} in profit, ${dn} in loss">${seg(up, "var(--good)", "In profit")}${seg(n - up - dn, "var(--be)", "Flat")}${seg(dn, "var(--bad)", "In loss")}</div>
       <div class="blegend"><span><i style="background:var(--good)"></i>In profit <b class="num">${up}</b> <em>${Math.round((up / n) * 100)}%</em></span><span><i style="background:var(--bad)"></i>In loss <b class="num">${dn}</b> <em>${Math.round((dn / n) * 100)}%</em></span>${n - up - dn ? `<span><i style="background:var(--be)"></i>Break even <b class="num">${n - up - dn}</b> <em>${Math.round(((n - up - dn) / n) * 100)}%</em></span>` : ""}</div>
-      <dl class="minis"><div><dt>Best / worst</dt><dd class="num">${pc(pls[n - 1])} / ${pc(pls[0])}</dd></div>${exits ? (closed.length ? `<div><dt>Avg holding time, closed</dt><dd class="num">${span(mean(closed.map(e => (end(e) - e.t) / YR)))}</dd></div>` : "") + cnt("Still open", n - closed.length) : `<div><dt>Avg time since entry</dt><dd class="num">${held.toFixed(1)} years</dd></div>`}${invBtStop() ? cnt("Stopped out", es.filter(e => e.why === "stop").length) : ""}${invBtBe() ? cnt("Out at break even", es.filter(e => e.why === "be").length) : ""}${invBtTp().length ? cnt("Took profit", es.filter(e => e.parts).length) : ""}</dl>
+      <dl class="minis">${sim ? `<div title="Sold: at the take-profit levels, the stop or break even. Still open: the positions not sold yet, at today's price, so it can still change"><dt>Profit sold / still open</dt><dd class="num"><span class="${cls(real)}">${sgm(real)}</span> / <span class="${cls(tot - real)}">${sgm(tot - real)}</span></dd></div>` : `<div><dt>Best / worst</dt><dd class="num">${pc(pls[n - 1])} / ${pc(pls[0])}</dd></div>`}${exits && took ? cnt("Took profit", took) : ""}${exits && stopped ? cnt("Stopped out", stopped) : ""}${exits ? (closed.length ? `<div><dt>Avg holding time, closed</dt><dd class="num">${span(mean(closed.map(e => (end(e) - e.t) / YR)))}</dd></div>` : "") : `<div><dt>Avg time since entry</dt><dd class="num">${held.toFixed(1)} years</dd></div>`}${invBtStop() && es.some(e => e.sl == null) ? `<div title="The stop set has no price for these entries (the low of the period: an entry in the period's first week; the weekly pattern's low: an entry on a level), so they run without one">${cnt("Entered without a stop", es.filter(e => e.sl == null).length).slice(5)}` : ""}</dl>
     </div>
   </div>
   ${
@@ -1382,6 +1447,7 @@ function invBtDash(es, pl, sim) {
       ? `<div class="panel ov-right">
     <span class="eyebrow">${sim.cap ? "Account" : "Positions"}</span><h2>${sim.cap ? "Account value" : "Profit"} over time</h2>
     <p class="hint" style="margin:0">${sim.cap ? `Cash plus every position at its weekly close.${exits ? "" : " No exit yet: nothing is sold, so the cash only goes down."}` : `Every position at its weekly close, against what it cost.${exits ? "" : " No exit yet: nothing is sold."}`}</p>
+    ${bEnd != null ? `<div class="blegend" style="margin-top:8px" title="The ${invBench.n} bought with the same money on the same days"><span><i style="background:var(--accent)"></i>Account <b class="num">${invMoney(sim.value)}</b></span><span><i style="background:var(--muted)"></i>${invBench.n}, same money <b class="num">${invMoney(bEnd)}</b></span><span><b class="num ${cls(sim.value - bEnd)}">${invMoney(Math.abs(sim.value - bEnd))} ${sim.value >= bEnd ? "ahead" : "behind"}</b></span></div>` : ""}
     <div class="invcurve" style="flex:1;min-height:240px;position:relative">${invCurveSvg(curve, sim, 340)}</div>
   </div>`
       : `<div class="panel ov-right">
@@ -1390,9 +1456,8 @@ function invBtDash(es, pl, sim) {
     <div style="margin-top:auto">${barChart(byYear, { label: "Median running result by entry year", fmt: v => `${v > 0 ? "+" : ""}${v}%` })}</div>
   </div>`
   }</div>
-  <div class="grid2 jcharts">
-    <div class="panel"><span class="eyebrow">Outcomes</span><h2>${exits ? "Result" : "Running result"} distribution</h2><div class="dist">${dist.map(d => `<div class="drow" style="grid-template-columns:92px minmax(0,1fr) 36px" data-tip="${d.l} · ${d.k} entr${d.k === 1 ? "y" : "ies"} (${Math.round((d.k / n) * 100)}%)"><span class="dl" style="white-space:nowrap">${d.l}</span><span class="db"><i style="width:${(d.k / dmax) * 100}%;background:${d.c}"></i></span><span class="dn num">${d.k}</span></div>`).join("")}</div></div>
-    ${sim ? `<div class="panel"><span class="eyebrow">By entry year</span><h2>Average result</h2>${barChart(byYear, { label: "Average result by entry year", fmt: v => `${v > 0 ? "+" : ""}${v}%` })}</div>` : `<div class="panel"><span class="eyebrow">Activity</span><h2>Entries per year</h2>${barChart(perYear, { label: "Entries per year", fmt: v => v })}</div>`}
+  <div class="jcharts">
+    ${sim?.cap ? `<div class="panel"><span class="eyebrow">By calendar year</span><h2>Account result per year</h2><p class="hint" style="margin:0">What the account gained or lost in each year, on its value at the start of that year. Open positions count at their price at the year's end${sim.added ? "; money added is left out" : ""}.</p>${barChart(invBtYears(sim), { label: "Account result per calendar year", fmt: v => `${v > 0 ? "+" : ""}${v}%` })}</div>` : sim ? `<div class="panel"><span class="eyebrow">By the year a trade was opened</span><h2>Average result per trade</h2><p class="hint" style="margin:0">Each trade counts in the year it was bought, with its whole result, wherever it ended (the number of trades in brackets). Not what the account made in that year: that is the curve above.</p>${barChart(byYear, { label: "Average result by entry year", fmt: v => `${v > 0 ? "+" : ""}${v}%` })}</div>` : `<div class="panel"><span class="eyebrow">Activity</span><h2>Entries per year</h2>${barChart(perYear, { label: "Entries per year", fmt: v => v })}</div>`}
   </div>`;
 }
 // one position on its own chart (fixed: some candles before the entry until a few after the exit, or now): the entry,
@@ -1417,7 +1482,7 @@ function invBtPop(list, i) {
   invBtPopKeep ||= { tf: invSel.tf, view: invView };
   invBtPopAt = { list, i };
   const name = Object.fromEntries(invBtTpL(1)),
-    kind = { IHS: "Weekly zone (IHS S1)", BM: "Weekly zone (BM FS)", FS: `${invZ()} FS`, 100: `${invZ()} 100`, UFS: "6M FS", U100: "6M 100" }[e.kind],
+    kind = { IHS: "Weekly zone (IHS S1)", BM: "Weekly zone (BM FS)", FS: `${invZ()} FS`, 100: `${invZ()} 100`, UFS: "6M FS", U100: "6M 100", MKT: "Market order at open" }[e.kind],
     f2 = v => v.toFixed(2),
     pc = v => `${v > 0 ? "+" : ""}${(v * 100).toFixed(1)}%`,
     rel = v => pc(v / e.px - 1),
@@ -1502,12 +1567,12 @@ let invBtResH = 0; // the results' height before a repaint of the whole view emp
 function invBtResPaint() {
   const el = $("#invBtRes");
   if (!el) return;
-  const hint = !invBtIdx ? "" : !invBtOn().length ? "Tick an entry above." : !invFilterOn() ? "Turn on a filter in Analysis: the entry is taken inside the times it is valid." : "";
+  const hint = !invBtIdx ? "" : invSel.bt.ord !== "mkt" && !invBtOn().length ? "Tick an entry above." : !invFilterOn() ? "Turn on a filter in Analysis: the entry is taken inside the times it is valid." : "";
   if (hint || !invBtIdx) return void (el.innerHTML = `<div class="panel"><h2>Entries</h2><p class="hint">${hint || "No local candles yet."}</p></div>`);
   if (invBtRes.memo !== invBtMemo()) return void invBtRun();
   const R = invBtRes,
     es = [...R.rows].sort((a, b) => b.t - a.t),
-    name = { IHS: "W IHS", BM: "W BM", FS: `${invZ()} FS`, 100: `${invZ()} 100`, UFS: "6M FS", U100: "6M 100" },
+    name = { IHS: "W IHS", BM: "W BM", FS: `${invZ()} FS`, 100: `${invZ()} 100`, UFS: "6M FS", U100: "6M 100", MKT: "Market" },
     MAX = 400,
     // no exit yet: every entry is still running, at the last close
     pl = e => e.out / e.px - 1,
@@ -1535,6 +1600,7 @@ function invBtResPaint() {
     // added: the money put in along the way; dep(T): how much of it by T
     sim = { cap, invested, worth, cash: pf.cash, rows: pf.rows, taken, added, add: a && { ...a, from: pf.from }, dep: T => (a ? a.amt * Math.max(0, Math.floor((Math.min(T, Date.now()) - pf.from) / a.every)) : 0), value: cap ? cap + added + worth - invested : worth };
     list = [...pf.rows].sort((x, y) => y.t - x.t);
+    if (cap && taken.length) invBenchLoad(), (sim.bench = invBenchFn(sim));
   }
   // the open strategy's card keeps this result (only of the strategy as saved); win null: nothing closed yet
   const mine = invSel.sets[invSetCur()];
@@ -1674,7 +1740,7 @@ function invRender() {
       ${msSec("3M")}${msSec("M")}${msSec("W")}</details>
     ${
       bt
-        ? `${fold("invFoldE", "Trade", invBtSumE())}<div class="subsec" style="margin-top:0;padding-top:0;border-top:0"><h4>Entry</h4><div class="fields"><div class="f wide"><span>Limit at</span><div class="segs" role="group" aria-label="Entry (the first one filled)">${invBtOnL().map(([k, n, ti]) => `<label class="seg" title="${ti}"><input type="checkbox" name="invBtOn" value="${k}" ${invBtOn().includes(k) ? "checked" : ""}/><span>${n}</span></label>`).join("")}</div></div></div></div>
+        ? `${fold("invFoldE", "Trade", invBtSumE())}<div class="subsec" style="margin-top:0;padding-top:0;border-top:0"><h4>Entry</h4><div class="fields"><div class="f"><span>Order</span><select id="invBtOrd" aria-label="Order type"><option value="">Limit at the level</option><option value="mkt" ${invSel.bt.ord === "mkt" ? "selected" : ""}>Market order at open</option></select></div>${invSel.bt.ord === "mkt" ? `<small class="hint" style="grid-column:1/-1">Buys once per setup, at the open of the week after it appears.</small>` : `<div class="f wide"><span>Limit at</span><div class="segs" role="group" aria-label="Entry (the first one filled)">${invBtOnL().map(([k, n, ti]) => `<label class="seg" title="${ti}"><input type="checkbox" name="invBtOn" value="${k}" ${invBtOn().includes(k) ? "checked" : ""}/><span>${n}</span></label>`).join("")}</div></div>`}</div></div>
           <div class="subsec"><h4>Stop loss</h4><div class="fields"><div class="f"><span>Stop price</span><select id="invBtStop" aria-label="Stop loss level">${invBtStopL().map(([k, n, ti]) => `<option value="${k}" title="${ti}" ${invBtStop() === k ? "selected" : ""}>${n}</option>`).join("")}</select></div>
           ${invBtStop() && invBtStop() !== "pct" ? `<div class="f"><span>Buffer under it (%)</span><input type="number" id="invBtBuf" min="0" step="any" inputmode="decimal" placeholder="0" value="${esc(String(invSel.bt.buf))}" aria-label="Buffer under the stop price in %" title="The stop sits this much under the level, so a wick just through it doesn't count"/></div>` : ""}
           ${invBtStop() === "pct" ? `<div class="f"><span>How many %</span><input type="number" id="invBtSlPct" min="0" step="any" inputmode="decimal" placeholder="10" value="${esc(String(invSel.bt.slPct))}" aria-label="Stop loss in % under the entry"/></div>` : ""}
@@ -1699,6 +1765,7 @@ function invRender() {
   if (v.querySelector("#invBtRes") && scrollY !== pageY) scrollTo(0, pageY);
   v.querySelectorAll('input[name="invBtOn"]').forEach(i => (i.onchange = () => ((invSel.bt.on = [...invSel.bt.on.filter(k => !invOnOk(k)), ...[...v.querySelectorAll('input[name="invBtOn"]:checked')].map(x => x.value)]), invSave(), invRender())));
   if ($("#invBtStop")) $("#invBtStop").onchange = e => ((invSel.bt.stop = e.target.value), invSave(), invRender());
+  if ($("#invBtOrd")) $("#invBtOrd").onchange = e => ((invSel.bt.ord = e.target.value || null), invSave(), invRender());
   if ($("#invBtTrig")) $("#invBtTrig").onchange = e => ((invSel.bt.trig = e.target.value), invSave(), invRender());
   v.querySelectorAll("[data-tpi]").forEach(i => (i.onchange = () => ((invSel.bt.tp[+i.dataset.tpi][i.dataset.tpk] = i.value), invSave(), invRender())));
   v.querySelectorAll("[data-tpdel]").forEach(b => (b.onclick = () => (invSel.bt.tp.splice(+b.dataset.tpdel, 1), invSave(), invRender())));
