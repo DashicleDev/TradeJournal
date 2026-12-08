@@ -283,72 +283,137 @@ input[name="fxMs"]:checked + span b {
     gap: 12px;
   }
 }
-/* Invest Lab Screener: the saved filter sets as strategies, one row under the tabs that scrolls sideways (user,
-   2026-12-08): name, how many tickers are valid now, and the first of them */
-.invstrat {
+/* Invest Lab: the strategies overview (user, 2026-12-08), a grid of cards: name, the tickers valid now, what it
+   filters on, its trade plan and its last backtest; a card opens the strategy's page */
+.invhomehead {
   display: flex;
-  gap: 10px;
-  overflow-x: auto;
-  padding: 2px 2px 8px;
-  scroll-snap-type: x proximity;
-  scrollbar-width: thin;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 0 2px 14px;
 }
-.invstrat .proj .row {
-  flex-wrap: nowrap;
+.invhomehead h2 {
+  margin: 0;
+}
+.invhomehead .hint {
+  margin: 0;
+}
+/* a strategy is a wide row: its tickers across, its filters, plan and backtest beside them */
+.projects.invhome {
+  grid-template-columns: minmax(0, 1fr);
+}
+.invhomenew {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.invbody {
+  display: grid;
+  gap: 14px;
   min-width: 0;
 }
-.invstrat:empty {
-  display: none;
+@media (min-width: 820px) {
+  /* the details left, the tickers right */
+  .invbody {
+    grid-template-columns: minmax(240px, 34%) minmax(0, 1fr);
+    gap: 24px;
+    align-items: start;
+  }
+  .invbody .invfacts {
+    order: -1;
+    padding: 0 24px 0 0;
+    border-top: 0;
+    border-right: 1px solid var(--line);
+  }
 }
-.invstrat .proj {
-  flex: 0 0 232px;
-  padding: 12px 14px;
-  gap: 4px;
-  scroll-snap-align: start;
-}
-.invstrat .proj h3,
-.invstrat .proj .meta {
-  overflow: hidden;
-  text-overflow: ellipsis;
+/* the count beside the name; under it the tickers valid now as chips, a dot for the variant */
+.invcount {
+  color: var(--muted);
+  font-size: 13px;
   white-space: nowrap;
-  overflow-wrap: normal;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
 }
-.invstrat .proj h3 {
-  font-size: 15px;
-  min-width: 0;
-}
-.invstrat .proj b {
-  font: 600 15px var(--mono);
+.invcount b {
+  font: 600 20px/1 var(--mono);
   color: var(--bt);
-  margin-left: 10px;
 }
-.invstrat .proj b.none {
+.invcount b.none {
   color: var(--muted);
 }
-.invstrat .proj .meta {
-  font-size: 12.5px;
+.invtks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(80px, 1fr));
+  gap: 2px 10px;
+  align-items: center;
 }
-.invstrat .proj.new {
-  flex: 0 0 auto;
-  padding: 12px 18px;
+.invtks > .meta {
+  grid-column: 1/-1;
+}
+/* a ticker: no box, just its dot and symbol, lined up in columns */
+.invtk {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: 500 13px/1.2 var(--mono);
+  text-align: left;
+  cursor: pointer;
   white-space: nowrap;
+}
+.invtk i {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.invtk:hover,
+.invtk:focus-visible {
+  color: var(--bt);
+}
+.invfacts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.invfacts dt {
   color: var(--muted);
 }
-/* the new-strategy card while its name is typed */
-.invstrat form.proj.new {
-  flex: 0 0 232px;
-  padding: 10px 12px;
-  gap: 8px;
-  cursor: default;
-  border-style: solid;
-  border-color: var(--bt);
-  justify-items: stretch;
+.invfacts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
-.invstrat form.proj.new input {
-  width: 100%;
+.invfacts .when {
+  color: var(--muted);
+  margin-left: 6px;
+  white-space: nowrap;
+}
+/* the Screener on a strategy's page: the filters as the rail, the list (and a picked stock's chart) beside it */
+.invscancol {
   min-width: 0;
 }
-/* under the row: the strategy in use, and what can be done with it */
+@media (min-width: 1440px) {
+  .invbench .invsplit {
+    width: auto;
+    margin-left: 0;
+  }
+  .invbench .invsplit .invscanlist {
+    overflow: auto;
+  }
+  .invbench .invsplit .invscanlist thead th {
+    top: 0;
+  }
+}
+/* above a strategy's page: back to the overview, its name, and what can be done with it */
 .invstratbar {
   display: flex;
   align-items: center;
