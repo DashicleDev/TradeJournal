@@ -45,7 +45,7 @@ let labResAll = {}, // pair -> { pair, bars (all loaded weeks), open, test: { fr
   labBusy = "",
   labErr = "";
 
-/* ---------- candle cache (IndexedDB: key "s|PAIR|PERIOD" -> rows [t, o, h, l, c, v]; "bt|id" -> a test run) ---------- */
+/* ---------- candle cache (IndexedDB: key "s|PAIR|PERIOD" -> rows [t, o, h, l, c, v]; "d|PAIR|PERIOD" -> the older ones; "bt|id" -> a test run) ---------- */
 let labDbP = null;
 const labDb = () =>
   (labDbP ||= new Promise((res, rej) => {
@@ -55,7 +55,7 @@ const labDb = () =>
       res(r.result);
       // candles stored before the shared cache (keys "PAIR|PERIOD", from a prop-firm account) are dropped: the shared ones replace them
       const s = r.result.transaction("bars", "readwrite").objectStore("bars");
-      s.getAllKeys().onsuccess = e => e.target.result.filter(k => !/^(s|bt)\|/.test(k)).forEach(k => s.delete(k));
+      s.getAllKeys().onsuccess = e => e.target.result.filter(k => !/^(s|d|bt)\|/.test(k)).forEach(k => s.delete(k));
     };
     r.onerror = () => rej(r.error);
   }));
@@ -134,6 +134,47 @@ async function labBars(pair, period, onStep) {
   await labPut(key, rows);
   await labPut(key + "|at", at);
   return rows;
+}
+
+/* Candles older than the broker has (its D1, H4 and H1 start April 2020; user, 2026-12-08): Dukascopy's, downloaded and
+   sent in by scripts/fx_fetch.py and fx_upload.mjs, served by the fxcandles function. They do not change, so a browser
+   keeps them for good ("d|PAIR|PERIOD") and once a week only asks whether the file was stored again; on localhost the files the download left in dev/fx/ are read instead. */
+const labLocal = /^(localhost|127\.0\.0\.1)$/.test(location.hostname),
+  labLocalH1 = {},
+  labOldSt = {}; // pair -> when its older candles were stored, asked once a visit
+async function labOld(pair, period) {
+  if (labLocal) {
+    const h1 = await (labLocalH1[pair] ||= fetch(`dev/fx/${pair}_H1.json`, { cache: "no-store" }).then(r => (r.ok ? r.json() : null)).catch(() => null));
+    if (h1) return period === "H1" ? h1 : Backtest.resample(h1, period).bars.slice(1).map(b => [b.t, b.o, b.h, b.l, b.c]);
+  }
+  const key = "d|" + pair + "|" + period,
+    old = await labGet(key);
+  if (old && Date.now() - ((await labGet(key + "|at")) || 0) < 7 * 864e5) return old;
+  // once a week: was the file stored again? Only then are the candles fetched again
+  const st = await (labOldSt[pair] ||= SB.functions.invoke("fxcandles", { body: { action: "stamp", symbol: pair } }).then(r => (r.error ? null : r.data)).catch(() => null)),
+    v = st && st[period];
+  if (!v) return old || []; // none stored for this pair (or no connection): the broker's history alone
+  if (!old || (await labGet(key + "|v")) !== v) {
+    const { data, error } = await SB.functions.invoke("fxcandles", { body: { action: "bars", symbol: pair, period } });
+    if (error || !data || !data.rows) return old || [];
+    await labPut(key, data.rows);
+    await labPut(key + "|v", v);
+  }
+  await labPut(key + "|at", Date.now());
+  return (await labGet(key)) || [];
+}
+// the broker's rows with the older ones in front. The broker's first candle starts inside its history, so where the
+// older feed has that candle too, its copy is the one kept
+async function labBarsFull(pair, period, onStep) {
+  const [got, old] = await Promise.all([labBars(pair, period, onStep), labOld(pair, period).catch(() => [])]),
+    rows = got.slice();
+  if (!rows.length || !old.length) return rows;
+  // the broker's weekly history lacks a few weeks (the same ones on every pair, e.g. 2015-05-17): the older feed's fill them
+  if (period === "W1") for (let i = rows.length - 1; i > 0; i--) if (rows[i][0] - rows[i - 1][0] > 8 * 864e5) rows.splice(i, 0, ...old.filter(r => r[0] > rows[i - 1][0] + 6 * 864e5 && r[0] < rows[i][0] - 6 * 864e5));
+  const cut = rows[1] ? rows[1][0] : Infinity,
+    head = old.filter(r => r[0] < cut);
+  if (head.length && head.length < old.length) return head.concat(rows.slice(1)); // the older feed runs through the seam: its candle there is whole
+  return old.filter(r => r[0] < rows[0][0]).concat(rows);
 }
 
 // weekly candles: closed weeks from W1, the open week built from this week's H1 candles (W1 leaves it out)
@@ -1964,7 +2005,7 @@ async function fxLoad(pair) {
   try {
     d.bars = {};
     for (const [tf, , short, period] of FX_TF) {
-      d.bars[tf] = fxClosed(await labBars(pair, period, p => {
+      d.bars[tf] = fxClosed(await labBarsFull(pair, period, p => {
         d.loading = `Loading ${pair} ${short}… ${Math.round(p * 100)}%`;
         const el = $("#fxBusy");
         if (el) el.textContent = d.loading;
