@@ -647,12 +647,25 @@ const PhaseA = (() => {
   // Whole shares sold too (user, 2026-12-07): each level sells its share of the position rounded to whole shares (the
   // rounding carried over, so they add up); a taken row's parts get n (shares) and f = n / sh, its rem the shares left
   // over sh, and out (if the entry has one, with now) follows.
-  function portfolio(entries, { capital = 0, maxPer = Infinity, maxOpen = 0, over = 0 } = {}) {
-    let cash = capital;
+  // add (user, 2026-12-08: "if we added like 100 every month"): { amt, every (ms), to } money put in at each `every`
+  // after the first entry, up to `to` (now); pct: the max per position as a share of the money put in so far (the
+  // capital and what was added) in place of maxPer. -> also added (the total) and from (the first entry: the count's start)
+  function portfolio(entries, { capital = 0, maxPer = Infinity, maxOpen = 0, over = 0, add = null, pct = 0 } = {}) {
+    let cash = capital,
+      added = 0,
+      nAdd = 0;
     const open = [],
       due = [], // money coming back: the take-profit sales and the exit { t, amt }
-      rows = [];
-    for (const e of [...entries].sort((a, b) => a.t - b.t || (a.tk < b.tk ? -1 : 1))) {
+      rows = [],
+      sorted = [...entries].sort((a, b) => a.t - b.t || (a.tk < b.tk ? -1 : 1)),
+      from = sorted[0]?.t,
+      dep = t => {
+        const n = add ? Math.max(0, Math.floor((t - from) / add.every)) : 0;
+        if (n > nAdd) (cash += (n - nAdd) * add.amt), (added += (n - nAdd) * add.amt), (nAdd = n);
+      };
+    for (const e of sorted) {
+      dep(e.t);
+      if (pct > 0) maxPer = pct * (capital + added);
       for (let k = due.length - 1; k >= 0; k--) if (due[k].t <= e.t) (cash += due[k].amt), due.splice(k, 1);
       for (let k = open.length - 1; k >= 0; k--) if (open[k].xt != null && open[k].xt <= e.t) open.splice(k, 1);
       let sh = Math.floor(Math.min(maxPer, cash) / e.px);
@@ -678,7 +691,8 @@ const PhaseA = (() => {
       rows.push(row);
     }
     for (const q of due) cash += q.amt; // sold after the last entry
-    return { rows, cash };
+    if (add && sorted.length) dep(add.to ?? Date.now());
+    return { rows, cash, added, from };
   }
 
   return { run, sixMonths, months, periods, periodsOn, ms, msNow, narrow, counter, room, weekly, afterCS, bocs, entries, portfolio };

@@ -85,18 +85,40 @@ const invDay = t => (t === Infinity ? "now" : Number.isFinite(t) ? new Date(t).t
 // The strategies follow the account: they are kept in the settings doc too (invSets), so every device has them.
 // invSetsDoc: the strategies as the account has them (JSON), null until seen.
 let invSetsDoc = null;
+// The run (the markets, the Backtest's period and money settings) is no part of a strategy, but follows the account
+// too (user, 2026-12-08: the phone showed other figures, it had no capital set): invRun in the settings doc, the last
+// change wins. invRunDoc: as the account has it, null until seen.
+let invRunDoc = null;
+const INV_RUN_KEYS = ["span", "from", "to", "cap", "maxPer", "over", "unit", "limit", "add", "every"], // of invSel.bt
+  invRunStr = o => JSON.stringify({ mkts: o.mkts, ...Object.fromEntries(INV_RUN_KEYS.map(k => [k, o[k] ?? null])) }),
+  invRunNow = () => invRunStr({ ...invSel.bt, mkts: invSel.mkts });
 const invSetsPush = () => {
-  const j = JSON.stringify(invSel.sets);
-  if (!ME || !docsReady || j === invSetsDoc) return;
+  if (!ME || !docsReady) return;
+  const d = docs.find(x => x.id === "settings"),
+    j = JSON.stringify(invSel.sets),
+    r = invRunNow(),
+    runOk = invRunDoc !== null || (!d?.invRun && +invSel.bt.cap > 0); // not over the account's run before it was taken over here; a device without a capital doesn't start it
+  if (j === invSetsDoc && (!runOk || r === invRunDoc)) return;
   invSetsDoc = j;
-  saveDoc({ ...(docs.find(x => x.id === "settings") || { id: "settings", kind: "settings" }), invSets: JSON.parse(j) });
+  if (runOk) invRunDoc = r;
+  saveDoc({ ...(d || { id: "settings", kind: "settings" }), invSets: JSON.parse(j), ...(runOk ? { invRun: JSON.parse(r) } : {}) });
 };
 // at each repaint: the account's strategies replace the ones here when they changed (another device saved them);
 // an account without any yet gets the ones made in this browser
 function invSetsSync() {
   if (!ME || !docsReady) return;
   const d = docs.find(x => x.id === "settings"),
-    j = d?.invSets ? JSON.stringify(d.invSets) : null;
+    j = d?.invSets ? JSON.stringify(d.invSets) : null,
+    r = d?.invRun ? invRunStr(d.invRun) : null;
+  if (r && r !== invRunDoc) {
+    invRunDoc = r;
+    if (r !== invRunNow()) {
+      const o = JSON.parse(r);
+      if (Array.isArray(o.mkts) && o.mkts.some(k => INV_MKT[k])) invSel.mkts = o.mkts.filter(k => INV_MKT[k]);
+      for (const k of INV_RUN_KEYS) if (o[k] != null) invSel.bt[k] = o[k];
+      invSave();
+    }
+  }
   if (!j) return void (invSel.sets.length && invSetsPush());
   if (j === invSetsDoc) return;
   invSetsDoc = j;
@@ -1051,6 +1073,8 @@ const invZ = () => (invSel.q3BM ? "3M" : "6M"),
 invSel.bt = { span: INV_BT_SPAN.some(x => x[0] === invSel.bt.span) ? invSel.bt.span : "all", from: invSel.bt.from || "", to: invSel.bt.to || "", on: Array.isArray(invSel.bt.on) ? invSel.bt.on.filter(k => invBtOnL(1).some(x => x[0] === k)) : [],
   // capital: the account the entries are taken with ("" = no simulation), the most per position (an amount, or % of
   // the capital); limit: the account can run out (an entry without cash for it is skipped), off: every entry is taken
+  // add: money put into the account every `every` (w | m | 3m | y), from the first entry on ("" = none)
+  add: invSel.bt.add ?? "", every: ["w", "3m", "y"].includes(invSel.bt.every) ? invSel.bt.every : "m",
   cap: invSel.bt.cap ?? "", maxPer: invSel.bt.maxPer ?? "", over: invSel.bt.over ?? "", unit: invSel.bt.unit === "pct" ? "pct" : "amt", limit: invSel.bt.limit !== false,
   // stop loss: "" none | "pat" the weekly pattern's low | "low" the period's low | "100" / "start" the 6M BM's |
   // "pct" slPct % under the entry; buf: % under a level stop; trig: touch | close (weekly) | m | 3m | 6m
@@ -1076,6 +1100,14 @@ const INV_BT_STOP = [["", "No stop", "No stop: every entry stays open"], ["pat",
   INV_BT_TRIG = [["touch", "Touch", "Out at the stop as soon as price reaches it"], ["close", "Weekly close", "Out at the close of a week that closes under it"], ["m", "M close", "Out at the close of a month that closes under it"], ["3m", "3M close", "Out at the close of a 3M candle that closes under it"], ["6m", "6M close", "Out at the close of a 6M candle that closes under it"]],
   INV_BT_TRIG_N = { m: 1, "3m": 3, "6m": 6 }; // the candle a close trigger reads, in months
 const invMoney = v => Math.round(v).toLocaleString("en-US");
+// the money added to the account as it goes: [key, name, days]; invBtAdd() -> { amt, every (ms), name } or null (none:
+// it needs an account that can run out)
+const INV_BT_EVERY = [["w", "week", 7], ["m", "month", 365.25 / 12], ["3m", "3 months", 365.25 / 4], ["y", "year", 365.25]],
+  invBtAdd = () => {
+    const b = invSel.bt,
+      [, name, days] = INV_BT_EVERY.find(x => x[0] === b.every) || INV_BT_EVERY[1];
+    return +b.cap > 0 && b.limit && +b.add > 0 ? { amt: +b.add, every: days * 864e5, name } : null;
+  };
 // -> [from, to] in ms
 const invBtPeriod = () => {
   const b = invSel.bt;
@@ -1088,7 +1120,7 @@ for (const x of invSel.sets) x.p ||= invSetPlan(); // saved before strategies ha
 const invBtSumT = n => {
   const b = invSel.bt,
     per = b.span === "custom" ? `${b.from || "start"} – ${b.to || "now"}` : INV_BT_SPAN.find(x => x[0] === b.span)[1];
-  return `${invSel.mkts.map(k => INV_MKT[k]).join(", ")}${n ? ` · ${n} tickers` : ""} · ${per}${!(+b.cap > 0) && b.unit !== "pct" && +b.maxPer > 0 ? ` · ${invMoney(+b.maxPer)} per position` : ""}${+b.cap > 0 ? ` · capital ${invMoney(+b.cap)}${+b.maxPer > 0 ? `, ${b.limit ? "max " : ""}${b.unit === "pct" ? `${+b.maxPer}%` : invMoney(+b.maxPer)} per position` : ""}${b.limit ? "" : ", every entry taken"}` : ""}`;
+  return `${invSel.mkts.map(k => INV_MKT[k]).join(", ")}${n ? ` · ${n} tickers` : ""} · ${per}${!(+b.cap > 0) && b.unit !== "pct" && +b.maxPer > 0 ? ` · ${invMoney(+b.maxPer)} per position` : ""}${+b.cap > 0 ? ` · capital ${invMoney(+b.cap)}${+b.maxPer > 0 ? `, ${b.limit ? "max " : ""}${b.unit === "pct" ? `${+b.maxPer}%` : invMoney(+b.maxPer)} per position` : ""}${b.limit ? "" : ", every entry taken"}${(a => (a ? `, +${invMoney(a.amt)} every ${a.name}` : ""))(invBtAdd())}` : ""}`;
 };
 const invBtSumA = () =>
   [
@@ -1129,6 +1161,7 @@ function invBtPaint() {
       <div class="f"><span>Capital</span><input type="number" name="invBtCap" data-k="cap" min="0" step="any" inputmode="decimal" placeholder="5000" value="${esc(String(invSel.bt.cap))}" aria-label="Capital" title="The account the entries are taken with, in the stocks' own currency. Empty: no account (an amount per position still works)"/></div>
           <div class="f railwide"><span>Max per position</span><div style="display:flex;gap:6px"><input type="number" name="invBtCap" data-k="maxPer" min="0" step="any" inputmode="decimal" placeholder="${invSel.bt.unit === "pct" ? "20" : "1000"}" value="${esc(String(invSel.bt.maxPer))}" style="flex:1;min-width:0" aria-label="Max per position" title="Each entry buys as many whole shares as this allows. Empty: the whole capital. Without a capital: every entry gets this amount"/><select name="invBtUnit" aria-label="Max per position in" style="width:auto">${[["amt", "amount"], ["pct", "%"]].map(([k, l]) => `<option value="${k}" ${invSel.bt.unit === k ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
           <div class="f"><span>Go over by (%)</span><input type="number" name="invBtCap" data-k="over" min="0" step="any" inputmode="decimal" placeholder="0" value="${esc(String(invSel.bt.over))}" aria-label="Go over the max per position by, in %" title="To buy one share more than the max per position allows (also the first one), the position may go this much over it. Example: 500 per position, 10%: a 505 stock buys 1 share; a 110 stock buys 5 (550), a 120 stock still 4 (5 would be 600). The cash still has to cover it"/></div>
+          ${+invSel.bt.cap > 0 && invSel.bt.limit ? `<div class="f railwide"><span>Add to the account</span><div style="display:flex;gap:6px"><input type="number" name="invBtCap" data-k="add" min="0" step="any" inputmode="decimal" placeholder="0" value="${esc(String(invSel.bt.add))}" style="flex:1;min-width:0" aria-label="Amount added to the account" title="Money put into the account at each interval, from the first entry on. A max per position in % then counts over the capital and what was added so far"/><select name="invBtEvery" aria-label="Added every" style="width:auto">${INV_BT_EVERY.map(([k, l]) => `<option value="${k}" ${invSel.bt.every === k ? "selected" : ""}>every ${l}</option>`).join("")}</select></div></div>` : ""}
           ${+invSel.bt.cap > 0 ? `<div class="f"><span>When the cash is out</span><div class="segs"><label class="seg" title="On: an entry is skipped when the account has no cash left for it. Off: every entry is taken at the size per position, as if the cash never runs out"><input type="checkbox" id="invBtLimit" ${invSel.bt.limit ? "checked" : ""}/><span>Skip entries</span></label></div></div>` : ""}</div>
     ${
       !invLocal && (!invBtIdx || !list.length)
@@ -1151,6 +1184,7 @@ function invBtPaint() {
   }));
   el.querySelectorAll('input[name="invBtCap"]').forEach(i => (i.onchange = () => ((invSel.bt[i.dataset.k] = i.value), invSave(), invBtPaint(), invBtResPaint())));
   if (el.querySelector("#invBtLimit")) el.querySelector("#invBtLimit").onchange = e => ((invSel.bt.limit = e.target.checked), invSave(), invBtPaint(), invBtResPaint());
+  el.querySelectorAll('select[name="invBtEvery"]').forEach(i => (i.onchange = () => ((invSel.bt.every = i.value), invSave(), invBtPaint(), invBtResPaint())));
   el.querySelectorAll('select[name="invBtUnit"]').forEach(i => (i.onchange = () => ((invSel.bt.unit = i.value), invSave(), invBtPaint(), invBtResPaint())));
   el.querySelectorAll('input[name="invBtSpan"]').forEach(i => (i.onchange = () => ((invSel.bt.span = i.value), invSave(), invBtPaint(), invBtResPaint())));
   for (const k of ["from", "to"]) {
@@ -1224,17 +1258,19 @@ function invBtCurve(sim) {
     t0 = pos[0].e.t,
     step = Math.max(30 * 864e5, (now - t0) / 240),
     sg = x => `${x > 0 ? "+" : ""}${invMoney(x)}`,
-    pts = [{ v: sim.cap, x: invDay(t0).slice(0, 7), tip: `Start · ${invMoney(sim.cap)}` }];
+    pts = [{ v: sim.cap, d: 0, x: invDay(t0).slice(0, 7), tip: `Start · ${invMoney(sim.cap)}` }];
   for (let T = t0 + step; ; T += step) {
     const last = T >= now;
-    let v = sim.cap;
+    const d = sim.dep(T), // added by then
+      put = sim.cap + d;
+    let v = put;
     for (const q of pos) {
       if (q.e.t > T) break;
       while (q.i + 1 < q.wk.length && q.wk[q.i + 1].t <= T) q.i++;
       v += q.e.sh * ((last ? q.e.out : invBtAt(q.e, T, q.wk[q.i]?.c ?? q.e.px)) - q.e.px);
     }
     const day = invDay(Math.min(T, now));
-    pts.push({ v, x: day.slice(0, 7), tip: sim.cap ? `${day} · ${invMoney(v)} (${v >= sim.cap ? "+" : ""}${((v / sim.cap - 1) * 100).toFixed(1)}%)` : `${day} · ${sg(v)}` });
+    pts.push({ v, d, x: day.slice(0, 7), tip: sim.cap ? `${day} · ${invMoney(v)} (${v >= put ? "+" : ""}${((v / put - 1) * 100).toFixed(1)}%${d ? ` on ${invMoney(put)} put in` : ""})` : `${day} · ${sg(v)}` });
     if (last) break;
   }
   return pts;
@@ -1277,12 +1313,32 @@ function invBtDash(es, pl, sim) {
     span = y => (y >= 1 ? `${y.toFixed(1)} years` : `${Math.max(1, Math.round(y * 52))} weeks`),
     curve = sim ? invBtCurve(sim) : null,
     // the biggest drop from a peak of the curve (about monthly points): in money, and of the account when there is one
-    dd = (curve || []).reduce((m, p) => ((m.pk = Math.max(m.pk, p.v)), (m.amt = Math.max(m.amt, m.pk - p.v)), (m.pct = Math.max(m.pct, m.pk > 0 ? (m.pk - p.v) / m.pk : 0)), m), { pk: -Infinity, amt: 0, pct: 0 }),
+    // (money added is no gain: the drop is measured without it, against the account at that peak)
+    dd = (curve || []).reduce((m, p) => {
+      const g = p.v - (p.d || 0);
+      if (g > m.pk) (m.pk = g), (m.pv = p.v);
+      (m.amt = Math.max(m.amt, m.pk - g)), (m.pct = Math.max(m.pct, m.pv > 0 ? (m.pk - g) / m.pv : 0));
+      return m;
+    }, { pk: -Infinity, pv: 0, amt: 0, pct: 0 }),
     // a year's return. Account: compounded from the first buy. No account: the profit over the money in positions,
     // each amount for as long as it was in (a part sold stops counting from its sale)
     yrs0 = sim ? Math.max(1 / 52, (now - Math.min(...es.map(e => e.t))) / YR) : 0,
     inUse = sim && !sim.cap ? es.reduce((m, e) => m + e.sh * e.px * ((e.parts || []).reduce((a, q) => a + q.f * (q.t - e.t), 0) + (e.rem ?? 1) * ((e.xt ?? now) - e.t)), 0) / YR : 0,
-    perYr = !sim ? 0 : sim.cap ? (sim.value > 0 ? Math.pow(sim.value / sim.cap, 1 / yrs0) - 1 : -1) : inUse > 0 ? (sim.worth - sim.invested) / inUse : 0,
+    // with money added along the way: the yearly rate at which the capital and each amount added, from its day, grow to the account now
+    irr = () => {
+      const { from, every, amt } = sim.add,
+        n = Math.floor((now - from) / every),
+        f = r => {
+          let s = -sim.cap;
+          for (let k = 1; k <= n; k++) s -= amt / Math.pow(1 + r, (k * every) / YR);
+          return s + sim.value / Math.pow(1 + r, (now - from) / YR);
+        };
+      let lo = -0.99,
+        hi = 10;
+      for (let i = 0; i < 60; i++) (m => (f(m) > 0 ? (lo = m) : (hi = m)))((lo + hi) / 2);
+      return (lo + hi) / 2;
+    },
+    perYr = !sim ? 0 : sim.added ? irr() : sim.cap ? (sim.value > 0 ? Math.pow(sim.value / sim.cap, 1 / yrs0) - 1 : -1) : inUse > 0 ? (sim.worth - sim.invested) / inUse : 0,
     isBe = x => Math.abs(x) < 5e-4,
     tile = (l, v, c = "", sub = "") => `<div class="tile"><span class="eyebrow">${l}</span><b class="${c}">${v}</b>${sub ? `<small class="hint" style="margin:0">${sub}</small>` : ""}</div>`,
     seg = (k, c, l) => (k ? `<div class="bseg" style="flex:${k};background:${c}" data-tip="${l} · ${k} entr${k > 1 ? "ies" : "y"} (${Math.round((k / n) * 100)}%)"></div>` : ""),
@@ -1307,12 +1363,12 @@ function invBtDash(es, pl, sim) {
       tile(exits ? "Win rate" : "In profit", `${Math.round((up / n) * 100)}%`, "", `avg win ${pc(mean(wins))} · avg loss ${pc(mean(loss))}`) +
       (sim
         ? tile("Max drawdown", sim.cap ? pc(-dd.pct) : dd.amt ? `−${invMoney(dd.amt)}` : "0", dd.amt ? "neg" : "", sim.cap ? `−${invMoney(dd.amt)} from the peak` : "profit given back from a peak") +
-          tile("Return per year", pc(perYr), cls(perYr), sim.cap ? `${pc(sim.value / sim.cap - 1)} in ${span(yrs0)}` : "on the money in positions")
+          tile("Return per year", pc(perYr), cls(perYr), sim.cap ? `${pc(sim.value / (sim.cap + sim.added) - 1)}${sim.added ? ` on ${invMoney(sim.cap + sim.added)} put in,` : ""} in ${span(yrs0)}` : "on the money in positions")
         : tile("Best / worst", `<span style="font-size:17px">${pc(pls[n - 1])} / ${pc(pls[0])}</span>`) + tile("Entries", n, "", `${new Set(es.map(e => e.tk)).size} tickers`))
     }</div>
     ${
       sim
-        ? `<small class="hint" style="margin:0">${sim.cap ? `Account ${invMoney(sim.value)} from ${invMoney(sim.cap)} · cash ${invMoney(sim.cash)}` : `Profit <b class="${cls(sim.worth - sim.invested)}">${sim.worth > sim.invested ? "+" : ""}${invMoney(sim.worth - sim.invested)}</b> on ${invMoney(sim.invested)} invested`} · ${n} positions${sim.rows.length - n ? ` · ${sim.rows.length - n} skipped` : ""}</small>`
+        ? `<small class="hint" style="margin:0">${sim.cap ? `Account ${invMoney(sim.value)} from ${invMoney(sim.cap)}${sim.added ? ` + ${invMoney(sim.added)} added` : ""} · cash ${invMoney(sim.cash)}` : `Profit <b class="${cls(sim.worth - sim.invested)}">${sim.worth > sim.invested ? "+" : ""}${invMoney(sim.worth - sim.invested)}</b> on ${invMoney(sim.invested)} invested`} · ${n} positions${sim.rows.length - n ? ` · ${sim.rows.length - n} skipped` : ""}</small>`
         : ""
     }
     <div class="panel"><span class="eyebrow">${exits ? "Result" : "Running now"}</span>
@@ -1470,11 +1526,14 @@ function invBtResPaint() {
   let sim = null,
     list = es;
   if ((cap || amt) && es.length && !R.loading) {
-    const pf = PhaseA.portfolio(R.rows, { capital: cap || Infinity, maxPer: !cap ? amt : per || cap, over: (+b.over || 0) / 100 }),
+    const a = cap ? invBtAdd() : null,
+      pf = PhaseA.portfolio(R.rows, { capital: cap || Infinity, maxPer: !cap ? amt : per || cap, over: (+b.over || 0) / 100, add: a && { ...a, to: Date.now() }, pct: a && b.unit === "pct" && +b.maxPer > 0 ? b.maxPer / 100 : 0 }),
+      added = pf.added || 0,
       taken = pf.rows.filter(x => !x.skip),
       invested = taken.reduce((m, x) => m + x.cost, 0),
       worth = taken.reduce((m, x) => m + x.sh * x.out, 0); // what the positions came to: sold at the stop, else now
-    sim = { cap, invested, worth, cash: pf.cash, rows: pf.rows, taken, value: cap ? cap + worth - invested : worth };
+    // added: the money put in along the way; dep(T): how much of it by T
+    sim = { cap, invested, worth, cash: pf.cash, rows: pf.rows, taken, added, add: a && { ...a, from: pf.from }, dep: T => (a ? a.amt * Math.max(0, Math.floor((Math.min(T, Date.now()) - pf.from) / a.every)) : 0), value: cap ? cap + added + worth - invested : worth };
     list = [...pf.rows].sort((x, y) => y.t - x.t);
   }
   // the open strategy's card keeps this result (only of the strategy as saved); win null: nothing closed yet
