@@ -233,7 +233,7 @@ function invHomeHtml() {
   const scanned = invScan?.rows && invScan.mkt === invSel.mkts.join(),
     cur = invSetCur(),
     mk = invSel.mkts.map(k => INV_MKT[k]).join(", ");
-  return `<div class="invhomehead"><h2>Strategies</h2><span class="hint">${scanned ? `Valid now in ${esc(mk)}` : invScan?.err ? "The scan could not be loaded" : "Loading the scan…"}</span><span style="flex:1"></span>${invNewCard()}</div>
+  return `<div class="invhomehead"><h2>Strategies</h2><span class="hint">${scanned ? `Valid now in ${esc(mk)}${invSel.sets.length > 1 ? " · drag a strategy to reorder" : ""}` : invScan?.err ? "The scan could not be loaded" : "Loading the scan…"}</span><span style="flex:1"></span>${invNewCard()}</div>
   <div class="projects invhome">${invSel.sets
     .map((q, i) => {
       const h = scanned ? invSetHits(q) : null,
@@ -257,6 +257,16 @@ function invHomePaint(v) {
   if (invScan?.mkt !== invSel.mkts.join()) invScanLoad();
   v.innerHTML = invHomeHtml();
   const open = () => ((invHome = false), (invSel.view = "scan"), (invScanPick = false), (invView = null), (invScanTop = 0), invSave(), invRender(), scrollTo(0, 0));
+  // the order of the strategies: a row moved from a to b (dragged, or Alt + up / down on it)
+  let from = -1;
+  const after = (e, b) => (r => e.clientY > r.top + r.height / 2)(b.getBoundingClientRect()),
+    unmark = () => v.querySelectorAll(".dropbefore, .dropafter").forEach(x => x.classList.remove("dropbefore", "dropafter")),
+    move = (a, b) => {
+      if (b < 0 || b >= invSel.sets.length || a === b) return;
+      invSel.sets.splice(b, 0, invSel.sets.splice(a, 1)[0]);
+      invSave(), invRender();
+      $("#view-invlab").querySelector(`[data-invset="${b}"]`)?.focus();
+    };
   // the strategy that was open keeps its unsaved changes; another one is loaded as saved
   v.querySelectorAll("[data-invset]").forEach(b => {
     b.onclick = e => {
@@ -268,7 +278,27 @@ function invHomePaint(v) {
       open();
       if (tk) (invScanPick = true), invRender();
     };
-    b.onkeydown = e => e.target === b && (e.key === "Enter" || e.key === " ") && (e.preventDefault(), b.click());
+    b.onkeydown = e => {
+      if (e.target !== b) return;
+      if (e.key === "Enter" || e.key === " ") e.preventDefault(), b.click();
+      else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) e.preventDefault(), move(+b.dataset.invset, +b.dataset.invset + (e.key === "ArrowUp" ? -1 : 1));
+    };
+    // a row is dragged to another place: dropped on a row's upper half it goes before it, on its lower half after
+    b.draggable = invSel.sets.length > 1;
+    b.ondragstart = e => ((from = +b.dataset.invset), (e.dataTransfer.effectAllowed = "move"), e.dataTransfer.setData("text/plain", b.dataset.invset), b.classList.add("drag"));
+    b.ondragend = () => ((from = -1), unmark(), b.classList.remove("drag"));
+    b.ondragover = e => {
+      if (from < 0) return;
+      e.preventDefault();
+      unmark();
+      b.classList.add(after(e, b) ? "dropafter" : "dropbefore");
+    };
+    b.ondrop = e => {
+      if (from < 0) return;
+      e.preventDefault();
+      const to = +b.dataset.invset + (after(e, b) ? 1 : 0);
+      move(from, from < to ? to - 1 : to);
+    };
   });
   if ($("#invScratch")) $("#invScratch").onclick = () => (invScratchLoad(invSel.scratch || INV_BLANK), open());
   if ($("#invSetNew")) $("#invSetNew").onclick = () => ((invStratTyped = null), (invStratAsk = "new"), invRender());
@@ -884,7 +914,7 @@ function invValid(d, lvls) {
     // the weekly patterns ticked (either one): while one is live
     // (with room on: dead once room is lost after its low)
     // (first after low off: blk dropped)
-    if (invSel.wPat.length) list = PhaseA.narrow(list, { W: PhaseA.afterCS(invWeekly(d), Object.keys(roomSel).map(tf => invRoom(d, tf))) }, { W: 1 }, () => `weekly ${invSel.wPat.join(" / ")} ended`);
+    if (invSel.wPat.length && list.length) list = PhaseA.narrow(list, { W: PhaseA.afterCS(invWeekly(d), Object.keys(roomSel).map(tf => invRoom(d, tf))) }, { W: 1 }, () => `weekly ${invSel.wPat.join(" / ")} ended`);
     d.valid = { memo, list };
   }
   return d.valid.list;
@@ -1095,6 +1125,7 @@ async function invBtRun() {
     const j = await invBtCandles(it).catch(() => null);
     if (j) invData[it.t] = { wk: rows(j.wk), mo: rows(j.mo), name: j.name, cur: j.cur, res: {} };
   };
+  const on = invSel.bt.on.flatMap(k => (k === "W" ? ["IHS", "BM"] : [k]));
   for (let i = 0; i < list.length; i++) {
     const it = list[i];
     // the candles come in a dozen at a time
@@ -1103,8 +1134,11 @@ async function invBtRun() {
       if (stale()) return;
     }
     const d = invData[it.t];
-    if (d?.wk?.length)
-      for (const e of PhaseA.entries(d.wk, invValid(d, invSel.sixLvl), { on: invSel.bt.on.flatMap(k => (k === "W" ? ["IHS", "BM"] : [k])), spans: (s => (INV_ROOM_TF.some(tf => invSel.room[tf]) ? PhaseA.afterCS(s, INV_ROOM_TF.filter(tf => invSel.room[tf]).map(tf => invRoom(d, tf))) : s))(((d.wkAllM ||= {})[invPatKey()] ||= PhaseA.weekly(d.wk, ["BM", "IHS"], invWMax(), invRevOpts()))), stop: invSel.bt.stop, pct: +invSel.bt.slPct || 0, buf: Math.max(0, +invSel.bt.buf || 0), trig: invSel.bt.trig, six: INV_BT_TRIG_N[invSel.bt.trig] ? ((d.mN ||= {})[invSel.bt.trig] ||= PhaseA.months(d.mo, INV_BT_TRIG_N[invSel.bt.trig])) : [], tp, be: invSel.bt.be, minRatio: Math.max(0, +invSel.bt.minRatio || 0), minUp: Math.max(0, +invSel.bt.minUp || 0), lv: { MCS: has("MCS") ? invRoom(d, "M").csAt : [], "3MCS": has("3MCS") ? invRoom(d, "3M").csAt : [], BOC3: has("BOC3") ? (d.boc3 ||= PhaseA.bocs(d.mo, 3)) : [] } })) {
+    // the weekly patterns are only searched for when an entry needs them and a period is there to trade in
+    const ps = d?.wk?.length ? invValid(d, invSel.sixLvl) : [],
+      wOn = ps.length && on.some(k => k === "IHS" || k === "BM");
+    if (ps.length)
+      for (const e of PhaseA.entries(d.wk, ps, { on, spans: !wOn ? [] : (s => (INV_ROOM_TF.some(tf => invSel.room[tf]) ? PhaseA.afterCS(s, INV_ROOM_TF.filter(tf => invSel.room[tf]).map(tf => invRoom(d, tf))) : s))(((d.wkAllM ||= {})[invPatKey()] ||= PhaseA.weekly(d.wk, ["BM", "IHS"], invWMax(), invRevOpts()))), stop: invSel.bt.stop, pct: +invSel.bt.slPct || 0, buf: Math.max(0, +invSel.bt.buf || 0), trig: invSel.bt.trig, six: INV_BT_TRIG_N[invSel.bt.trig] ? ((d.mN ||= {})[invSel.bt.trig] ||= PhaseA.months(d.mo, INV_BT_TRIG_N[invSel.bt.trig])) : [], tp, be: invSel.bt.be, minRatio: Math.max(0, +invSel.bt.minRatio || 0), minUp: Math.max(0, +invSel.bt.minUp || 0), lv: { MCS: has("MCS") ? invRoom(d, "M").csAt : [], "3MCS": has("3MCS") ? invRoom(d, "3M").csAt : [], BOC3: has("BOC3") ? (d.boc3 ||= PhaseA.bocs(d.mo, 3)) : [] } })) {
         // out: the price it counts at: what was sold at the take-profit levels, the rest where it was stopped, else
         // at the last close
         const now = d.wk[d.wk.length - 1].c;
@@ -1514,7 +1548,7 @@ function invRender() {
       bt
         ? `<div class="invbench"><div class="invrail">${fold("invFoldT", "Setup", invBtSumT(0))}<div id="invBt"></div></details>`
         : scan
-        ? `<div class="invbench"><div class="invrail">`
+        ? `<div class="invbench scan"><div class="invrail">`
         : `<div class="panel"><form class="invbar" id="invForm" style="margin:0"><input type="text" id="invT" value="${esc(invSel.t)}" aria-label="Ticker" autocomplete="off" spellcheck="false" /><button class="btn small" type="submit">Load</button>${d && (d.loading || d.err) ? `<span class="hint" style="margin:0">${status}</span>` : ""}</form></div>`
     }
     ${fold("invFoldA", "Analysis", invBtSumA())}

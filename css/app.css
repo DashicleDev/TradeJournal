@@ -326,6 +326,16 @@ input[name="fxMs"]:checked + span b {
     border-right: 1px solid var(--line);
   }
 }
+/* a strategy being dragged to another place, and the line where it would land */
+.invhome .proj.drag {
+  opacity: 0.45;
+}
+.invhome .proj.dropbefore {
+  box-shadow: 0 -3px 0 -1px var(--bt);
+}
+.invhome .proj.dropafter {
+  box-shadow: 0 3px 0 -1px var(--bt);
+}
 /* the count beside the name; under it the tickers valid now as chips, a dot for the variant */
 .invcount {
   color: var(--muted);
@@ -402,6 +412,10 @@ input[name="fxMs"]:checked + span b {
   min-width: 0;
 }
 @media (min-width: 1440px) {
+  /* the filters beside the list: at the rail's end the wheel moves the page on (the Backtest's rail keeps it) */
+  .invbench.scan .invrail {
+    overscroll-behavior: auto;
+  }
   .invbench .invsplit {
     width: auto;
     margin-left: 0;

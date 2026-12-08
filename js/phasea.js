@@ -192,12 +192,14 @@ const PhaseA = (() => {
   // IHS shoulder older than this (default 104 weeks) is dropped; ro: the IHS options (PatternsEngine: kinks, kinkPace,
   // pullbacks); to draw it: a BM's pts [[week, price]: start, H1, L1, top], an IHS's head
   // [week, price] and zones [{ t (the shoulder candle), zb, zw }] }], by from
+  const wkRuns = new WeakMap(); // weekly candles -> the pattern runs per settings: asked for again with other kinds
   function weekly(wk, kinds, max = 0, ro = {}) {
     const bars = weeks(wk),
       at = k => (k == null ? Infinity : bars[k].end),
-      out = [];
+      out = [],
+      runs = wkRuns.get(wk) || (wkRuns.set(wk, {}), wkRuns.get(wk));
     for (const inner of [false, true]) {
-      const r = PE.run(bars, { inner, maxBars: max, maxRev: max || 104, ...ro });
+      const r = (runs[`${inner}:${max}:${JSON.stringify(ro)}`] ||= PE.run(bars, { inner, maxBars: max, maxRev: max || 104, ...ro }));
       if (kinds.includes("BM")) for (const p of [...r.live, ...r.ended]) if (p.dir === 1) out.push({ dir: 1, kind: "BM", from: at(p.at), to: at(p.end), low: bars[p.l1].t, k: p.at, lvls: [{ t: at(p.at), p: p.fs }], pts: [[p.st, p.sw], [p.h1, p.h1w], [p.l1, p.p100], [p.topT, p.top]].map(([k, v]) => [bars[k].t, v]) });
       if (kinds.includes("IHS")) for (const x of [...r.revs, ...r.revDone]) if (x.k === -1) out.push({ dir: 1, kind: "IHS", from: at(x.at), to: at(x.end), low: bars[x.headT].t, k: x.at, lvls: x.zones.map(z => ({ t: at(z.at), p: z.zb })), head: [bars[x.headT].t, x.head], zones: x.zones.map(z => ({ t: bars[z.s1T].t, zb: z.zb, zw: z.zw })) });
     }
