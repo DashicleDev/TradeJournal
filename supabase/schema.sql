@@ -267,6 +267,9 @@ $$;
 revoke all on function public.lab_data_spend(int) from public, anon, authenticated;
 
 insert into storage.buckets (id, name, public) values ('lab-candles', 'lab-candles', false);
+-- the Invest Lab Backtest's candles (bt/, uploaded by scripts/candles_upload.mjs) are read straight from the bucket
+create policy "Approved users read backtest candles" on storage.objects for select to authenticated
+  using (bucket_id = 'lab-candles' and (storage.foldername(name))[1] = 'bt' and (select public.is_approved()));
 
 -- Invest Lab Screener: a weekly scan on the server (Edge Function invscan, called by pg_cron on Saturdays; see below)
 -- stores each ticker's periods valid now, so the Screener reads one small table instead of every ticker's candles.

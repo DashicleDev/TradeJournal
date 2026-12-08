@@ -72,7 +72,31 @@ const invCopy = v => JSON.parse(JSON.stringify(v ?? null)),
     invSel.cur = name;
   };
 const invDay = t => (t === Infinity ? "now" : Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : "–");
+// The strategies follow the account: they are kept in the settings doc too (invSets), so every device has them.
+// invSetsDoc: the strategies as the account has them (JSON), null until seen.
+let invSetsDoc = null;
+const invSetsPush = () => {
+  const j = JSON.stringify(invSel.sets);
+  if (!ME || !docsReady || j === invSetsDoc) return;
+  invSetsDoc = j;
+  saveDoc({ ...(docs.find(x => x.id === "settings") || { id: "settings", kind: "settings" }), invSets: JSON.parse(j) });
+};
+// at each repaint: the account's strategies replace the ones here when they changed (another device saved them);
+// an account without any yet gets the ones made in this browser
+function invSetsSync() {
+  if (!ME || !docsReady) return;
+  const d = docs.find(x => x.id === "settings"),
+    j = d?.invSets ? JSON.stringify(d.invSets) : null;
+  if (!j) return void (invSel.sets.length && invSetsPush());
+  if (j === invSetsDoc) return;
+  invSetsDoc = j;
+  if (j === JSON.stringify(invSel.sets)) return;
+  invSel.sets = JSON.parse(j);
+  if (invScan?.setHits) invScan.setHits = {};
+  invSave();
+}
 const invSave = () => {
+  invSetsPush();
   try {
     localStorage.setItem("tj-invlab", JSON.stringify({ t: invSel.t, six: invSel.six, tf: invSel.tf, phase: invSel.phase, sixBM: invSel.sixBM, sixLvl: invSel.sixLvl, view: invSel.view, mkts: invSel.mkts, ms: invSel.ms, room: invSel.room, legs: invSel.legs, wPat: invSel.wPat, wFirst: invSel.wFirst, wMax: invSel.wMax, ihs: invSel.ihs, noGap: invSel.noGap, bt: invSel.bt, sets: invSel.sets, cur: invSel.cur }));
   } catch {}
@@ -827,9 +851,57 @@ function invValidHtml(d) {
     ${ps.map(p => `<tr class="clickrow${p.key === invSel.per ? " sel" : ""}" data-per="${p.key}" tabindex="0"><td><i style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;background:${INV_LVL_COL[p.lvl]}"></i>${p.lvl}</td><td class="num">${p.price == null ? "–" : p.price.toFixed(dg)}</td><td>${p.six ? half(p.six, p.seenK) : "–"}</td><td>${invDay(p.from)}</td><td>${p.to === Infinity ? "<b>valid now</b>" : invDay(p.to)}</td><td>${p.why}</td></tr>`).join("")}</tbody></table>`;
 }
 
-// Backtest: local for now (localhost only), on the candles scripts/candles_fetch.mjs puts in dev/candles/. Tickers and
-// a period, the Analysis filters, then Trade: the entry, the stop loss and the take profit (PhaseA.entries).
+// Backtest: on the candles scripts/candles_fetch.mjs puts in dev/candles/. Tickers and a period, the Analysis
+// filters, then Trade: the entry, the stop loss and the take profit (PhaseA.entries).
+// On localhost the files themselves; live the same ones from the bucket (lab-candles bt/, put there by
+// scripts/candles_upload.mjs: gzipped, times in seconds). A ticker's file is its history (before this year), kept in
+// the browser for good (IndexedDB tj-inv, still gzipped) and fetched again only when its fingerprint in the list
+// changed (a split); this year's candles of all tickers are one small file, fetched again after each upload.
 const invLocal = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+let invBtRecent = {}, // this year's candles: { TICKER: [wk, mo] }
+  invDbP = null;
+const invDb = (mode, fn) =>
+    (invDbP ||= new Promise((res, rej) => {
+      const r = indexedDB.open("tj-inv", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("candles");
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    })).then(db => new Promise((res, rej) => {
+      const q = fn(db.transaction("candles", mode).objectStore("candles"));
+      q.onsuccess = () => res(q.result);
+      q.onerror = () => rej(q.error);
+    })),
+  invBtFile = async path => (d => (d ? d.arrayBuffer() : null))((await SB.storage.from("lab-candles").download(path)).data),
+  invUnzip = async buf => JSON.parse(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"))).text());
+// the tickers there are candles for: [{ t, n, markets }], null: none
+async function invBtIndex() {
+  if (invLocal) return fetch("dev/candles/index.json", { cache: "no-store" }).then(r => (r.ok ? r.json() : null));
+  const buf = await invBtFile("bt/index.json.gz");
+  if (!buf) return null;
+  const j = await invUnzip(buf);
+  let r = await invDb("readonly", s => s.get("RECENT.ALL")).catch(() => null);
+  if (!r || r.at !== j.at) {
+    const b = await invBtFile("bt/RECENT.ALL.json.gz");
+    if (b) invDb("readwrite", s => s.put((r = { at: j.at, buf: b }), "RECENT.ALL")).catch(() => {});
+  }
+  invBtRecent = r ? await invUnzip(r.buf) : {};
+  return j.list;
+}
+// one ticker's candles (it: its row of the list): { name, cur, wk, mo }, rows [t ms, o, h, l, c]; null: none
+async function invBtCandles(it) {
+  const t = it.t;
+  if (invLocal) return fetch(`dev/candles/${encodeURIComponent(t)}.json`).then(r => (r.ok ? r.json() : null));
+  let c = await invDb("readonly", s => s.get(t)).catch(() => null);
+  if (!c || c.h !== it.h) {
+    const buf = await invBtFile(`bt/${t}.json.gz`);
+    if (buf) invDb("readwrite", s => s.put((c = { h: it.h, buf }), t)).catch(() => {});
+    else if (!c) return null;
+  }
+  const j = await invUnzip(c.buf),
+    [wk, mo] = invBtRecent[t] || [[], []],
+    ms = k => k.map(([t, ...p]) => [t * 1e3, ...p]);
+  return { ...j, wk: ms(j.wk.concat(wk)), mo: ms(j.mo.concat(mo)) };
+}
 
 // the tickers the Backtest runs over: the markets ticked, from the local candles (dev/candles/index.json)
 if (!invSel.bt || typeof invSel.bt !== "object") invSel.bt = {};
@@ -897,16 +969,17 @@ const invBtSumE = () => {
   const tp = invBtTp().map(g => `${Math.round(g.f * 100)}% at ${INV_BT_TP.find(x => x[0] === g.k)[1]}`).join(", ");
   return `${b.on.map(k => INV_BT_ON.find(x => x[0] === k)[1]).join(", ") || "no entry"}${st ? ` · stop ${st}, ${when}` : ""}${tp ? ` · sell ${tp}` : ""}${b.be ? ` · break even at ${INV_BT_TP.find(x => x[0] === b.be)[1]}` : ""}${+b.minRatio > 0 ? ` · min ratio 1:${+b.minRatio}` : ""}${+b.minUp > 0 ? ` · min +${+b.minUp}% potential` : ""}`;
 };
-let invBtIdx; // undefined: not loaded, null: none there
+let invBtIdx, // undefined: not loaded, null: none there
+  invBtBusy = false; // the list is loading
 function invBtPaint() {
   const el = $("#invBt");
   if (!el) return;
   if (invBtIdx === undefined) {
     invBtIdx = null;
-    fetch("dev/candles/index.json", { cache: "no-store" })
-      .then(r => (r.ok ? r.json() : null))
+    invBtBusy = true;
+    invBtIndex()
       .catch(() => null)
-      .then(j => ((invBtIdx = j), invBtPaint(), invBtResPaint()));
+      .then(j => ((invBtBusy = false), (invBtIdx = j), invBtPaint(), invBtResPaint()));
   }
   const list = (invBtIdx || []).filter(r => r.markets.some(m => m === "TEST" || invSel.mkts.includes(m)));
   const wasOpen = !!el.querySelector("#invBtList")?.open, // the list stays as it was left, closed at first
@@ -921,7 +994,9 @@ function invBtPaint() {
           <div class="f"><span>Go over by (%)</span><input type="number" name="invBtCap" data-k="over" min="0" step="any" inputmode="decimal" placeholder="0" value="${esc(String(invSel.bt.over))}" aria-label="Go over the max per position by, in %" title="To buy one share more than the max per position allows (also the first one), the position may go this much over it. Example: 500 per position, 10%: a 505 stock buys 1 share; a 110 stock buys 5 (550), a 120 stock still 4 (5 would be 600). The cash still has to cover it"/></div>
           ${+invSel.bt.cap > 0 ? `<div class="f"><span>When the cash is out</span><div class="segs"><label class="seg" title="On: an entry is skipped when the account has no cash left for it. Off: every entry is taken at the size per position, as if the cash never runs out"><input type="checkbox" id="invBtLimit" ${invSel.bt.limit ? "checked" : ""}/><span>Skip entries</span></label></div></div>` : ""}</div>
     ${
-      !invBtIdx
+      !invLocal && (!invBtIdx || !list.length)
+        ? `<p class="hint">${invBtIdx ? "" : invBtBusy ? "Loading the candles…" : "The candles for the Backtest could not be loaded."}${invBtIdx && !list.length ? "No candles for these markets yet." : ""}</p>`
+        : !invBtIdx
         ? `<p class="hint">No local candles yet. Download them first: <code>node scripts/candles_fetch.mjs</code></p>`
         : !list.length
           ? `<p class="hint">No local candles for ${invSel.mkts.map(k => INV_MKT[k]).join(", ")}: <code>node scripts/candles_fetch.mjs ${invSel.mkts.join(" ")}</code></p>`
@@ -958,13 +1033,19 @@ async function invBtRun() {
     list = (invBtIdx || []).filter(r => r.markets.some(m => m === "TEST" || invSel.mkts.includes(m)));
   run.total = list.length;
   invBtResPaint();
-  for (const it of list) {
-    let d = invData[it.t];
-    if (!d?.wk) {
-      const j = await fetch(`dev/candles/${encodeURIComponent(it.t)}.json`).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  const load = async it => {
+    if (invData[it.t]?.wk) return;
+    const j = await invBtCandles(it).catch(() => null);
+    if (j) invData[it.t] = { wk: rows(j.wk), mo: rows(j.mo), name: j.name, cur: j.cur, res: {} };
+  };
+  for (let i = 0; i < list.length; i++) {
+    const it = list[i];
+    // the candles come in a dozen at a time
+    if (i % 12 === 0) {
+      await Promise.all(list.slice(i, i + 12).map(load));
       if (stale()) return;
-      if (j) d = invData[it.t] = { wk: rows(j.wk), mo: rows(j.mo), name: j.name, cur: j.cur, res: {} };
     }
+    const d = invData[it.t];
     if (d?.wk?.length)
       for (const e of PhaseA.entries(d.wk, invValid(d, invSel.sixLvl), { on: invSel.bt.on.flatMap(k => (k === "W" ? ["IHS", "BM"] : [k])), spans: (s => (INV_ROOM_TF.some(tf => invSel.room[tf]) ? PhaseA.afterCS(s, INV_ROOM_TF.filter(tf => invSel.room[tf]).map(tf => invRoom(d, tf))) : s))(((d.wkAllM ||= {})[invPatKey()] ||= PhaseA.weekly(d.wk, ["BM", "IHS"], invWMax(), invRevOpts()))), stop: invSel.bt.stop, pct: +invSel.bt.slPct || 0, buf: Math.max(0, +invSel.bt.buf || 0), trig: invSel.bt.trig, six: INV_BT_TRIG_N[invSel.bt.trig] ? ((d.mN ||= {})[invSel.bt.trig] ||= PhaseA.months(d.mo, INV_BT_TRIG_N[invSel.bt.trig])) : [], tp, be: invSel.bt.be, minRatio: Math.max(0, +invSel.bt.minRatio || 0), minUp: Math.max(0, +invSel.bt.minUp || 0), lv: { MCS: has("MCS") ? invRoom(d, "M").csAt : [], "3MCS": has("3MCS") ? invRoom(d, "3M").csAt : [], BOC3: has("BOC3") ? (d.boc3 ||= PhaseA.bocs(d.mo, 3)) : [] } })) {
         // out: the price it counts at: what was sold at the take-profit levels, the rest where it was stopped, else
@@ -1295,6 +1376,7 @@ function invBtResPaint() {
 function invRender() {
   const v = $("#view-invlab");
   if (!v) return;
+  invSetsSync();
   const d = invData[invSel.t];
   let chart = "";
   if (d && !d.loading && !d.err) {
@@ -1312,7 +1394,7 @@ function invRender() {
   // sections, as tabs like the journal's own: Backtest (later), History (one ticker: chart and its periods),
   // Screener (the S&P 500 scan for periods valid now); Analysis (the filters) is on both
   const scan = invSel.view === "scan",
-    bt = invSel.view === "bt" && invLocal;
+    bt = invSel.view === "bt";
   // Backtest: its setup sections fold (closed until opened, kept over repaints), so the results are in view
   const fold = (id, title, sum, def = matchMedia("(min-width: 1440px)").matches) => `<details class="panel" id="${id}"${(v.querySelector(`#${id}`)?.open ?? def) ? " open" : ""}><summary style="cursor:pointer;font-family:var(--display);font-stretch:85%;font-weight:600;font-size:16px"><span style="margin-left:4px">${title}</span><span class="sumval" style="margin-left:12px">${esc(sum)}</span></summary><div style="height:14px"></div>`;
   invScanRefocus ||= !!document.activeElement?.closest?.("#invScan tr[data-scan]");
@@ -1358,9 +1440,7 @@ function invRender() {
     ["scan", "Screener"],
   ]
     .map(([k, l]) =>
-      k === "bt" && !invLocal
-        ? `<button role="tab" type="button" disabled title="Local only for now" style="opacity:.45;cursor:default" aria-selected="false">${l}</button>`
-        : `<button role="tab" type="button" data-invview="${k}" aria-selected="${k === (bt ? "bt" : scan ? "scan" : "ticker")}">${l}</button>`
+      `<button role="tab" type="button" data-invview="${k}" aria-selected="${k === (bt ? "bt" : scan ? "scan" : "ticker")}">${l}</button>`
     )
     .join("")}</nav><div id="invStrat"></div>
     ${

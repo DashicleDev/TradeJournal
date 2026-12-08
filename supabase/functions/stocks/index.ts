@@ -4,6 +4,9 @@
 // times in seconds, gzipped. The reply is plain JSON with times in ms.
 // Action: bars { ticker, iv: "1wk" | "1mo" } -> { rows: [[t, o, h, l, c], ...], fetched }
 // Yahoo's range=max thins the data to 3-month candles, so the request asks for period1=0 .. now.
+// Action: import { files: [{ t, gz }], index? } with the scan key (scripts/candles_upload.mjs): the Backtest's candles
+// from dev/candles/, one gzipped file a ticker (bt/<TICKER>.json.gz, gz = base64) and the list (bt/index.json.gz).
+// The journal reads those straight from the bucket (storage policy: approved users read bt/).
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
@@ -45,6 +48,25 @@ async function yahoo(ticker: string, iv: string) {
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
+    const key = req.headers.get("x-scan-key");
+    if (key) {
+      const { data: cfg } = await admin.from("inv_scan_cfg").select("key").single();
+      if (!cfg?.key || key !== cfg.key) return json({ error: "no" }, 401);
+      const body = await req.json();
+      if (body.action !== "import") return json({ error: "unknown action" }, 400);
+      const files = [...(body.files || []), ...(body.index ? [{ t: "index", gz: body.index }] : [])] as { t: string; gz: string }[];
+      if (files.some((f) => !/^[A-Z0-9.\-^=]{1,15}$|^index$/.test(f.t) || typeof f.gz !== "string")) return json({ error: "bad file" }, 400);
+      const bad = (
+        await Promise.all(
+          files.map(async (f) => {
+            const bytes = Uint8Array.from(atob(f.gz), (c) => c.charCodeAt(0));
+            const { error } = await admin.storage.from(BUCKET).upload(`bt/${f.t}.json.gz`, bytes, { upsert: true, contentType: "application/gzip" });
+            return error ? f.t : null;
+          }),
+        )
+      ).filter(Boolean);
+      return json({ stored: files.length - bad.length, bad });
+    }
     const { data: u } = await admin.auth.getUser((req.headers.get("Authorization") ?? "").replace("Bearer ", ""));
     const uid = u.user?.id;
     if (!uid) return json({ error: "not signed in" }, 401);
