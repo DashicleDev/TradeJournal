@@ -60,7 +60,8 @@ Deno.serve(async (req) => {
         await Promise.all(
           files.map(async (f) => {
             const bytes = Uint8Array.from(atob(f.gz), (c) => c.charCodeAt(0));
-            const { error } = await admin.storage.from(BUCKET).upload(`bt/${f.t}.json.gz`, bytes, { upsert: true, contentType: "application/gzip" });
+            // no browser caching: a replaced file (the list above all) has to be seen at once; the journal keeps its own copy
+            const { error } = await admin.storage.from(BUCKET).upload(`bt/${f.t}.json.gz`, bytes, { upsert: true, contentType: "application/gzip", cacheControl: "0" });
             return error ? f.t : null;
           }),
         )

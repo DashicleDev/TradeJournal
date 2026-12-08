@@ -18,7 +18,7 @@ export async function yahoo(ticker, iv) {
 // one ticker's row: the periods valid now, per swing mode, and the market structure now per timeframe:
 // { outer: [{ lvl, price, from }], inner: [...], ms: { "12M": 1 | -1 | 0, "6M", "3M", M, W }, msFrom: { "12M": since
 // when (ms) or null, ... }, room: { "3M" | M: [since when or null, for 1-12 legs back] }, csEnd: { same shape: the CS candle's end },
-// wk: { BM | IHS: [{ from, low, blk }] live now }, wkAll: [...] both kinds }
+// wk: { BM | IHS: [{ from, low, blk }] live now }, wkAll: [...] both kinds, q3: { outer, inner } the 3M BM's periods }
 export async function scanOne(ticker, PhaseA) {
   const [w, m] = [await yahoo(ticker, "1wk"), await yahoo(ticker, "1mo")];
   const ms = PhaseA.ms(w.rows, m.rows),
@@ -43,6 +43,15 @@ export async function scanOne(ticker, PhaseA) {
   for (const mode of ["outer", "inner"]) {
     const inner = mode === "inner";
     periods[mode] = [...PhaseA.periods(w.rows, m.rows, { inner, lvls: [] }), ...PhaseA.periods(w.rows, m.rows, { inner, lvls: ["FS", "100"] })]
+      .filter(p => p.to === Infinity)
+      .map(({ lvl, price, from }) => ({ lvl, price, from }));
+  }
+  // the same for the 3M BM: q3[mode]
+  const q = PhaseA.months(m.rows, 3);
+  periods.q3 = {};
+  for (const mode of ["outer", "inner"]) {
+    const o = { inner: mode === "inner", tf: "3M" };
+    periods.q3[mode] = [...PhaseA.periodsOn(q, w.rows, { ...o, lvls: [] }), ...PhaseA.periodsOn(q, w.rows, { ...o, lvls: ["FS", "100"] })]
       .filter(p => p.to === Infinity)
       .map(({ lvl, price, from }) => ({ lvl, price, from }));
   }

@@ -150,6 +150,8 @@ header {
   background: var(--paper);
   padding-block: 20px 0;
   border-bottom: 1px solid var(--line);
+  /* its background runs the window's width, so the Lab's wide bench never shows beside it while scrolling */
+  box-shadow: -1080px 0 0 var(--paper), 1080px 0 0 var(--paper);
 }
 .brand {
   display: flex;
@@ -218,8 +220,8 @@ input[name="fxMs"]:checked + span b {
   }
   .invrail {
     position: sticky;
-    top: 76px; /* under the sticky header */
-    max-height: calc(100vh - 96px);
+    top: 127px; /* under the sticky header */
+    max-height: calc(100vh - 147px);
     overflow: auto;
     gap: 0;
     background: var(--surface);
@@ -249,7 +251,7 @@ input[name="fxMs"]:checked + span b {
     overflow: visible;
   }
   .invbench .invscanlist thead th {
-    top: 63px;
+    top: 114px;
   }
   .invrail .f.railwide {
     grid-column: 1/-1; /* a number and its unit: too tight in half the rail */
@@ -438,10 +440,10 @@ input[name="fxMs"]:checked + span b {
   }
   .invsplit .invchartcol {
     position: sticky;
-    top: 76px; /* under the sticky header */
+    top: 127px; /* under the sticky header */
   }
   .invsplit .invscanlist {
-    max-height: calc(100vh - 230px);
+    max-height: calc(100vh - 281px);
   }
   /* the narrow list: ticker, company and variant only (user, 2026-12-06) */
   .invsplit .invtab .c-x {

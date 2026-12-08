@@ -510,7 +510,11 @@ const PhaseA = (() => {
         return v;
       };
     // a key level's price for an entry in week j (null: not there)
+    // p.ups (optional): the periods of the BM a level up that p runs in (the 6M BM's around a 3M one). Its levels are
+    // options too (user, 2026-12-08): on "UFS" / "U100", stop "U100" / "Ustart", tp and be "UBOC" / "UFC27"
+    const upAt = (p, t) => p.ups?.find(u => u.from <= t && t < u.to) ?? p.ups?.[0];
     const lvlPx = (k, p, hit, j) => {
+      if (k === "UBOC" || k === "UFC27") return (u => (u ? lvlPx(k === "UBOC" ? "BOC6" : "FC27", u, hit, j) : null))(upAt(p, hit.t));
       if (k === "BOC6") return p.boc ?? null;
       if (k !== "FC27") return stepAt(lv[k], hit.t);
       // the fib from the BM's high (its top, H2's wick) to its 100 (user, 2026-12-07: not H1), the top as it stood: the
@@ -539,6 +543,7 @@ const PhaseA = (() => {
         // the limits live in this period: { kind, from, to, at: the level at a time, s: its weekly pattern }
         lims = [];
       if (on.includes(p.lvl) && p.price != null) lims.push({ kind: p.lvl, from: p.from, to: p.to, at: () => p.price });
+      for (const u of p.ups || []) if (on.includes("U" + u.lvl) && u.price != null) lims.push({ kind: "U" + u.lvl, from: Math.max(u.from, p.from), to: Math.min(u.to, p.to), at: () => u.price });
       for (const s of spans)
         if (on.includes(s.kind) && !(s.low < start) && s.from < p.to && s.to > p.from)
           lims.push({ kind: s.kind, from: Math.max(s.from, p.from), to: Math.min(s.to, p.to), at: t => s.lvls.reduce((m, l) => (l.t <= t ? Math.max(m, l.p) : m), -Infinity), s });
@@ -558,9 +563,13 @@ const PhaseA = (() => {
         if (stop === "pat") lvl = hs ? (lowP(hs) ?? null) : null;
         else if (stop === "100") lvl = p.bm?.p100 ?? null;
         else if (stop === "start") lvl = p.bm?.pts?.[0]?.[1] ?? null;
+        else if (stop === "U100") lvl = upAt(p, hit.t)?.bm?.p100 ?? null;
+        else if (stop === "Ustart") lvl = upAt(p, hit.t)?.bm?.pts?.[0]?.[1] ?? null;
         else if (stop === "low") for (let k = j - 1; k >= 0 && wk[k].t >= start; k--) lvl = Math.min(lvl ?? Infinity, wk[k].l);
         hit.sl = stop === "pct" ? (pct > 0 ? hit.px * (1 - pct / 100) : null) : lvl == null ? null : lvl * (1 - buf / 100);
-        if (hit.sl != null && !(hit.sl < hit.px)) continue; // opened under its own stop: no trade
+        // opened under its own stop: no trade. A stop at the entry itself (a limit at the 100 with the stop at the 100)
+        // is one on a close under it, not on a touch (user, 2026-12-08)
+        if (hit.sl != null && (trig === "touch" ? !(hit.sl < hit.px) : hit.sl > hit.px)) continue;
         const tg = targets(p, hit, j);
         if (minUp > 0) {
           const tf = tg.reduce((m, g) => m + g.f, 0);
