@@ -283,6 +283,86 @@ input[name="fxMs"]:checked + span b {
     gap: 12px;
   }
 }
+/* Invest Lab Screener: the saved filter sets as strategies, one row under the tabs that scrolls sideways (user,
+   2026-12-08): name, how many tickers are valid now, and the first of them */
+.invstrat {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding: 2px 2px 8px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+}
+.invstrat .proj .row {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.invstrat:empty {
+  display: none;
+}
+.invstrat .proj {
+  flex: 0 0 232px;
+  padding: 12px 14px;
+  gap: 4px;
+  scroll-snap-align: start;
+}
+.invstrat .proj h3,
+.invstrat .proj .meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.invstrat .proj h3 {
+  font-size: 15px;
+  min-width: 0;
+}
+.invstrat .proj b {
+  font: 600 15px var(--mono);
+  color: var(--bt);
+  margin-left: 10px;
+}
+.invstrat .proj b.none {
+  color: var(--muted);
+}
+.invstrat .proj .meta {
+  font-size: 12.5px;
+}
+.invstrat .proj.new {
+  flex: 0 0 auto;
+  padding: 12px 18px;
+  white-space: nowrap;
+  color: var(--muted);
+}
+/* the new-strategy card while its name is typed */
+.invstrat form.proj.new {
+  flex: 0 0 232px;
+  padding: 10px 12px;
+  gap: 8px;
+  cursor: default;
+  border-style: solid;
+  border-color: var(--bt);
+  justify-items: stretch;
+}
+.invstrat form.proj.new input {
+  width: 100%;
+  min-width: 0;
+}
+/* under the row: the strategy in use, and what can be done with it */
+.invstratbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 2px 6px;
+  min-height: 32px;
+}
+.invstratbar > b {
+  font-family: var(--display);
+  font-stretch: 85%;
+  font-size: 15px;
+  margin-right: 4px;
+}
 /* Invest Lab Screener with a stock picked: its chart above the list; on wide screens the chart left (sticky) and the
    list right, wider than the page so the chart keeps its size */
 .invsplit {

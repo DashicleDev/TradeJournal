@@ -36,19 +36,45 @@ const invWeeks = hits => {
   }
   return [...m.values()];
 };
-// saved filter sets (user, 2026-12-07): the Analysis filters under a name, the same in Backtest, History and Screener
-const INV_SET_KEYS = ["six", "sixBM", "sixLvl", "ms", "room", "legs", "wPat", "wFirst", "wMax", "ihs"];
+// strategies (user, 2026-12-07 and -08): the Analysis filters and the trade plan (the Backtest's entry, stop and exits)
+// under a name, the same in Backtest, History and Screener. The run itself (period, capital, markets) is no part of it
+const INV_SET_KEYS = ["six", "sixBM", "sixLvl", "ms", "room", "legs", "wPat", "wFirst", "wMax", "ihs"],
+  INV_PLAN_KEYS = ["on", "stop", "slPct", "buf", "trig", "tp", "be", "minRatio", "minUp"]; // of invSel.bt
 if (!Array.isArray(invSel.sets)) invSel.sets = [];
-const invSetNow = () => JSON.stringify(INV_SET_KEYS.map(k => invSel[k] ?? null)),
+const invCopy = v => JSON.parse(JSON.stringify(v ?? null)),
+  invSetNow = () => JSON.stringify(INV_SET_KEYS.map(k => invSel[k] ?? null)),
   // sets saved before the IHS options had them: the defaults
   INV_SET_DEF = { ihs: { kinks: true, kinkPace: 1, pullbacks: false } },
   invSetOf = f => JSON.stringify(INV_SET_KEYS.map(k => f[k] ?? INV_SET_DEF[k] ?? null)),
-  invSetField = () =>
-    `<div class="f wide"><span>Saved filters</span><div class="row" style="gap:8px;align-items:center;flex-wrap:wrap"><select id="invSet" aria-label="Load saved filters" style="width:auto;min-width:12em"><option value="">${invSel.sets.some(x => invSetOf(x.f) === invSetNow()) ? "Choose a set" : "Unsaved filters"}</option>${invSel.sets.map((x, i) => `<option value="${i}" ${invSetOf(x.f) === invSetNow() ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select><button type="button" class="btn small ghost" id="invSetSave">Save as…</button>${invSel.sets.some(x => invSetOf(x.f) === invSetNow()) ? `<button type="button" class="btn small ghost" id="invSetDel">Delete set</button>` : ""}</div></div>`;
+  // a saved set's value for one filter (a copy; a set saved before the filter existed: its default)
+  invSetVal = (f, k) => invCopy(f[k]) ?? { ms: {}, room: {}, legs: {}, sixLvl: [], wPat: [], ...INV_SET_DEF }[k] ?? null,
+  invSetFilters = () => invCopy(Object.fromEntries(INV_SET_KEYS.map(k => [k, invSel[k] ?? null]))),
+  invSetPlan = () => invCopy(Object.fromEntries(INV_PLAN_KEYS.map(k => [k, invSel.bt[k] ?? null]))),
+  invPlanOf = p => JSON.stringify(INV_PLAN_KEYS.map(k => p?.[k] ?? null)),
+  // the filters or the trade plan differ from what the strategy has saved
+  invSetEdited = x => invSetOf(x.f) !== invSetNow() || invPlanOf(x.p) !== invPlanOf(invSel.bt),
+  invSetLoad = x => (INV_SET_KEYS.forEach(k => (invSel[k] = invSetVal(x.f, k))), INV_PLAN_KEYS.forEach(k => x.p && k in x.p && (invSel.bt[k] = invCopy(x.p[k]))), (invSel.cur = x.name)),
+  // something done with a strategy's filters in place of the ones set (a count, a summary), nothing of it kept
+  invSetWith = (x, fn) => {
+    const keep = INV_SET_KEYS.map(k => invSel[k]);
+    INV_SET_KEYS.forEach(k => (invSel[k] = invSetVal(x.f, k)));
+    try {
+      return fn();
+    } finally {
+      INV_SET_KEYS.forEach((k, i) => (invSel[k] = keep[i]));
+    }
+  },
+  // the strategy in use: the one picked last, else the one the filters and the plan happen to match; -1: none
+  invSetCur = () => (i => (i >= 0 ? i : invSel.sets.findIndex(x => !invSetEdited(x))))(invSel.sets.findIndex(x => x.name === invSel.cur)),
+  // a new strategy: the filters and the trade plan as they are under a name, then in use
+  invSetSaveAs = name => {
+    invSel.sets.push({ name, f: invSetFilters(), p: invSetPlan() });
+    invSel.cur = name;
+  };
 const invDay = t => (t === Infinity ? "now" : Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : "–");
 const invSave = () => {
   try {
-    localStorage.setItem("tj-invlab", JSON.stringify({ t: invSel.t, six: invSel.six, tf: invSel.tf, phase: invSel.phase, sixBM: invSel.sixBM, sixLvl: invSel.sixLvl, view: invSel.view, mkts: invSel.mkts, ms: invSel.ms, room: invSel.room, legs: invSel.legs, wPat: invSel.wPat, wFirst: invSel.wFirst, wMax: invSel.wMax, ihs: invSel.ihs, noGap: invSel.noGap, bt: invSel.bt, sets: invSel.sets }));
+    localStorage.setItem("tj-invlab", JSON.stringify({ t: invSel.t, six: invSel.six, tf: invSel.tf, phase: invSel.phase, sixBM: invSel.sixBM, sixLvl: invSel.sixLvl, view: invSel.view, mkts: invSel.mkts, ms: invSel.ms, room: invSel.room, legs: invSel.legs, wPat: invSel.wPat, wFirst: invSel.wFirst, wMax: invSel.wMax, ihs: invSel.ihs, noGap: invSel.noGap, bt: invSel.bt, sets: invSel.sets, cur: invSel.cur }));
   } catch {}
 };
 
@@ -147,6 +173,87 @@ function invScanHits() {
   }
   return out.sort((a, b) => b.since - a.since);
 }
+// a strategy's hits without loading it (kept as long as this scan is)
+const invSetHits = x => ((invScan.setHits ||= {})[invSetOf(x.f)] ||= invSetWith(x, invScanHits));
+// the strategies as cards under the tabs (user, 2026-12-08: like the Backtest projects), in every tab. With the scan
+// loaded (the Screener) a card has its tickers valid now, so no strategy has to be loaded to see what it finds; else
+// what it filters on. A card puts its strategy in use; under the row what can be done with the one in use
+function invSetCards() {
+  const cur = invSetCur(),
+    x = invSel.sets[cur],
+    edited = x && invSetEdited(x),
+    scanned = invScan?.rows && invScan.mkt === invSel.mkts.join();
+  return `<div class="invstrat" role="group" aria-label="Strategies">${invSel.sets
+    .map((q, i) => {
+      const h = scanned ? invSetHits(q) : null,
+        sum = invSetWith(q, invBtSumA);
+      return `<button type="button" class="proj" data-invset="${i}" aria-pressed="${i === cur}" title="${esc(q.name)}: ${esc(sum)}${h ? `, ${h.length} valid now` : ""}"><div class="row spread"><h3>${esc(q.name)}</h3>${h ? `<b class="${h.length ? "" : "none"}">${h.length}</b>` : ""}</div><span class="meta">${!h ? esc(sum) : h.length ? esc(h.slice(0, 12).map(r => r.t).join(", ")) : "No ticker valid now"}</span></button>`;
+    })
+    .join("")}${invStratAsk === "new" ? `<form class="proj new" id="invSetForm"><input type="text" id="invSetIn" placeholder="Strategy name" maxlength="40" autocomplete="off" aria-label="Name for the new strategy" /><div class="row" style="gap:6px"><button type="submit" class="btn small">Create</button><button type="button" class="btn small ghost" id="invSetNo">Cancel</button></div></form>` : `<button type="button" class="proj new" id="invSetNew">+ New strategy</button>`}</div>${
+    x
+      ? invStratAsk === "name"
+        ? `<form class="invstratbar" id="invSetForm"><input type="text" id="invSetIn" value="${esc(x.name)}" maxlength="40" autocomplete="off" aria-label="New name for this strategy" style="width:min(100%,18em)" /><button type="submit" class="btn small">Rename</button><button type="button" class="btn small ghost" id="invSetNo">Cancel</button></form>`
+        : `<div class="invstratbar"><b>${esc(x.name)}</b>${edited ? `<span class="pill warn" title="The filters or the trade plan differ from what this strategy has saved">Edited</span><button type="button" class="btn small" id="invSetKeep">Save changes</button><button type="button" class="btn small ghost" id="invSetUndo">Undo changes</button>` : ""}<span style="flex:1"></span><button type="button" class="btn small ghost" id="invSetEdit">Edit filters</button><button type="button" class="btn small ghost" id="invSetName">Rename</button><button type="button" class="btn small ghost" id="invSetGone">Delete</button></div>`
+      : invStratAsk
+        ? ""
+        : invSel.sets.length
+        ? `<p class="hint" style="margin:0 2px 6px">These settings are not a strategy yet: pick one above, or save them with New strategy.</p>`
+        : `<p class="hint" style="margin:0 2px 6px">A strategy is the filters and the trade plan under a name. Set them, then save them with New strategy: it is there in every tab, and the Screener shows its tickers.</p>`
+  }`;
+}
+let invStratX = 0, // the strategy row's sideways scroll, kept over repaints
+  invStratTyped = null,
+  invStratAsk = null; // a name is being typed in the row: "new" (a new strategy) or "name" (the one in use renamed)
+function invStratPaint() {
+  const strat = $("#invStrat");
+  if (!strat) return;
+  strat.innerHTML = invSetCards();
+  // the row keeps its sideways scroll over repaints, and the strategy in use is in view
+  const row = strat.querySelector(".invstrat");
+  row.scrollLeft = invStratX;
+  const at = row.querySelector('[aria-pressed="true"]')?.getBoundingClientRect(),
+    box = row.getBoundingClientRect();
+  if (at) row.scrollLeft += at.left < box.left ? at.left - box.left - 2 : at.right > box.right ? at.right - box.right + 2 : 0;
+  row.onscroll = () => (invStratX = row.scrollLeft);
+  strat.querySelectorAll("[data-invset]").forEach(b => (b.onclick = () => (invSetLoad(invSel.sets[+b.dataset.invset]), (invView = null), (invScanTop = 0), invSave(), invRender())));
+  // a strategy is made, changed and removed here, next to its card
+  const openA = () => ($("#invFoldA") && ($("#invFoldA").open = true), $("#invFoldA")?.scrollIntoView({ block: "nearest" })),
+    curSet = () => invSel.sets[invSetCur()],
+    on = (id, fn) => $(id) && ($(id).onclick = fn);
+  on("#invSetNew", () => ((invStratTyped = null), (invStratAsk = "new"), invStratPaint()));
+  on("#invSetName", () => ((invStratTyped = null), (invStratAsk = "name"), invStratPaint()));
+  on("#invSetNo", () => ((invStratAsk = null), invStratPaint()));
+  on("#invSetEdit", openA);
+  on("#invSetKeep", () => (Object.assign(curSet(), { f: invSetFilters(), p: invSetPlan() }), invSave(), invRender()));
+  on("#invSetUndo", () => (invSetLoad(curSet()), (invView = null), invSave(), invRender()));
+  // the name typed in the row (Enter or the button; Esc leaves it): a name in use is refused there
+  const inp = $("#invSetIn");
+  if (inp) {
+    inp.focus();
+    // a name being typed survives a repaint (the scan or a ticker loading repaints the whole page)
+    invStratTyped ? ((inp.value = invStratTyped.v), inp.setSelectionRange(invStratTyped.a, invStratTyped.b)) : inp.select();
+    inp.onkeyup = inp.onclick = () => (invStratTyped = { v: inp.value, a: inp.selectionStart, b: inp.selectionEnd });
+    inp.oninput = () => (inp.setCustomValidity(""), inp.onkeyup());
+    inp.onkeydown = e => void (e.key === "Escape" && ((invStratAsk = null), invStratPaint())); // void: a false returned here would cancel the key
+    $("#invSetForm").onsubmit = e => {
+      e.preventDefault();
+      const name = inp.value.trim(),
+        mine = invStratAsk === "name" ? curSet() : null;
+      if (!name) return inp.setCustomValidity("Give the strategy a name"), inp.reportValidity();
+      if (invSel.sets.some(q => q !== mine && q.name === name)) return inp.setCustomValidity("There is a strategy with this name already"), inp.reportValidity();
+      mine ? (mine.name = invSel.cur = name) : invSetSaveAs(name);
+      const made = !mine;
+      invStratAsk = null;
+      invSave(), invRender();
+      if (made) openA();
+    };
+  }
+  else invStratTyped = null;
+  on("#invSetGone", () => {
+    const i = invSetCur();
+    if (confirm(`Delete the strategy "${invSel.sets[i].name}"? The settings stay as they are now.`)) invSel.sets.splice(i, 1), (invSel.cur = null), invSave(), invRender();
+  });
+}
 // a row picks its stock: its chart (period framed) above the list, staying in the Screener; arrow keys step through
 let invPerNow = false, // invSel.per came from a Screener row: its piece valid now, not the first one
   invScanPick = false, // a row was picked this visit (the chart shows only then)
@@ -206,6 +313,7 @@ function invScanPaint() {
         invScanPaint();
       })
   );
+  invStratPaint(); // the scan came in: the cards have their counts
   const list = el.querySelector(".invscanlist");
   if (list) {
     list.scrollTop = invScanTop;
@@ -768,6 +876,7 @@ const invBtPeriod = () => {
   const d = new Date();
   return [b.span === "all" ? -Infinity : d.setUTCFullYear(d.getUTCFullYear() - +b.span), Infinity];
 };
+for (const x of invSel.sets) x.p ||= invSetPlan(); // saved before strategies had a trade plan: the one set now
 // what each folded section has set, for its summary line
 const invBtSumT = n => {
   const b = invSel.bt,
@@ -1205,7 +1314,7 @@ function invRender() {
   const scan = invSel.view === "scan",
     bt = invSel.view === "bt" && invLocal;
   // Backtest: its setup sections fold (closed until opened, kept over repaints), so the results are in view
-  const fold = (id, title, sum) => `<details class="panel" id="${id}"${(v.querySelector(`#${id}`)?.open ?? matchMedia("(min-width: 1440px)").matches) ? " open" : ""}><summary style="cursor:pointer;font-family:var(--display);font-stretch:85%;font-weight:600;font-size:16px"><span style="margin-left:4px">${title}</span><span class="sumval" style="margin-left:12px">${esc(sum)}</span></summary><div style="height:14px"></div>`;
+  const fold = (id, title, sum, def = matchMedia("(min-width: 1440px)").matches) => `<details class="panel" id="${id}"${(v.querySelector(`#${id}`)?.open ?? def) ? " open" : ""}><summary style="cursor:pointer;font-family:var(--display);font-stretch:85%;font-weight:600;font-size:16px"><span style="margin-left:4px">${title}</span><span class="sumval" style="margin-left:12px">${esc(sum)}</span></summary><div style="height:14px"></div>`;
   invScanRefocus ||= !!document.activeElement?.closest?.("#invScan tr[data-scan]");
   // a timeframe's MS filter (click a checked one again to clear); its section stays as the user left it open or
   // closed, and starts open when a filter is set
@@ -1253,7 +1362,7 @@ function invRender() {
         ? `<button role="tab" type="button" disabled title="Local only for now" style="opacity:.45;cursor:default" aria-selected="false">${l}</button>`
         : `<button role="tab" type="button" data-invview="${k}" aria-selected="${k === (bt ? "bt" : scan ? "scan" : "ticker")}">${l}</button>`
     )
-    .join("")}</nav>
+    .join("")}</nav><div id="invStrat"></div>
     ${
       bt
         ? `<div class="invbench"><div class="invrail">${fold("invFoldT", "Setup", invBtSumT(0))}<div id="invBt"></div></details>`
@@ -1261,7 +1370,7 @@ function invRender() {
         ? ""
         : `<div class="panel"><form class="invbar" id="invForm" style="margin:0"><input type="text" id="invT" value="${esc(invSel.t)}" aria-label="Ticker" autocomplete="off" spellcheck="false" /><button class="btn small" type="submit">Load</button>${d && (d.loading || d.err) ? `<span class="hint" style="margin:0">${status}</span>` : ""}</form></div>`
     }
-    ${fold("invFoldA", "Analysis", invBtSumA())}<div class="fields">${invSetField()}</div>
+    ${fold("invFoldA", "Analysis", invBtSumA(), scan && invSel.sets.length ? false : undefined)}
       ${msSec("12M")}
       <details class="subsec" open><summary><span>6 Monthly</span><span class="sumval">${invSel.ms["6M"] ? (invSel.ms["6M"] === 1 ? "MS bullish" : "MS bearish") : ""}</span></summary><div class="wgrp"><div class="fields">${msField("6M")}<div class="f"><span>Pattern</span><div class="segs">
         <label class="seg"><input type="checkbox" id="invSixBM" ${invSel.sixBM ? "checked" : ""}/><span>BM</span></label></div></div>
@@ -1285,6 +1394,7 @@ function invRender() {
           : `<div class="panel" id="invScan"></div>`
         : `${chart}${invFilterOn() ? `<div class="panel"><h2>Valid periods</h2>${invValidHtml(d)}</div>` : ""}`}`;
   invScanPaint();
+  if (!scan) invStratPaint();
   invBtPaint();
   invBtResPaint();
   if (railY && v.querySelector(".invrail")) v.querySelector(".invrail").scrollTop = railY;
@@ -1296,28 +1406,6 @@ function invRender() {
   v.querySelectorAll("[data-tpdel]").forEach(b => (b.onclick = () => (invSel.bt.tp.splice(+b.dataset.tpdel, 1), invSave(), invRender())));
   // a new exit: the first level not used yet, with what is left of the position
   if ($("#invBtTpAdd")) $("#invBtTpAdd").onclick = () => (invSel.bt.tp.push({ k: (INV_BT_TP.find(l => !invSel.bt.tp.some(x => x.k === l[0])) || [""])[0], pct: Math.max(0, 100 - invSel.bt.tp.reduce((m, x) => m + (+x.pct || 0), 0)) || "" }), invSave(), invRender());
-  // saved filter sets: pick one to load it, save the current filters under a name (an existing name is replaced)
-  if ($("#invSet"))
-    $("#invSet").onchange = e => {
-      const x = invSel.sets[+e.target.value];
-      if (!x) return;
-      for (const k of INV_SET_KEYS) invSel[k] = JSON.parse(JSON.stringify(x.f[k] ?? null)) ?? { ms: {}, room: {}, legs: {}, sixLvl: [], wPat: [], ...INV_SET_DEF }[k] ?? null;
-      (invView = null), invSave(), invRender();
-    };
-  if ($("#invSetSave"))
-    $("#invSetSave").onclick = () => {
-      const name = (prompt("Name for these filters") || "").trim();
-      if (!name) return;
-      const f = JSON.parse(JSON.stringify(Object.fromEntries(INV_SET_KEYS.map(k => [k, invSel[k] ?? null])))),
-        i = invSel.sets.findIndex(x => x.name === name);
-      i >= 0 ? (invSel.sets[i].f = f) : invSel.sets.push({ name, f });
-      invSave(), invRender();
-    };
-  if ($("#invSetDel"))
-    $("#invSetDel").onclick = () => {
-      const i = invSel.sets.findIndex(x => invSetOf(x.f) === invSetNow());
-      if (i >= 0 && confirm(`Delete the saved filters "${invSel.sets[i].name}"?`)) invSel.sets.splice(i, 1), invSave(), invRender();
-    };
   if ($("#invBtBe")) $("#invBtBe").onchange = e => ((invSel.bt.be = e.target.value), invSave(), invRender());
   if ($("#invBtMinUp")) $("#invBtMinUp").onchange = e => ((invSel.bt.minUp = e.target.value), invSave(), invRender());
   if ($("#invBtMinRatio")) $("#invBtMinRatio").onchange = e => ((invSel.bt.minRatio = e.target.value), invSave(), invRender());
