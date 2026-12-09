@@ -1952,53 +1952,11 @@ const FX_DUR = { W: 5 * 864e5, D: 864e5, H4: 4 * 36e5 }; // the last candle's le
 // History's pairs: the 28 majors and crosses, gold, and any other pair in the journal
 const FX_PAIRS = "AUDCAD AUDCHF AUDJPY AUDNZD AUDUSD CADCHF CADJPY CHFJPY EURAUD EURCAD EURCHF EURGBP EURJPY EURNZD EURUSD GBPAUD GBPCAD GBPCHF GBPJPY GBPNZD GBPUSD NZDCAD NZDCHF NZDJPY NZDUSD USDCAD USDCHF USDJPY XAUUSD".split(" ");
 const fxPairList = () => [...new Set([...FX_PAIRS, ...labPairList()])].sort();
-const fxData = {}; // pair -> { loading, err, bars: { W, D, H4 }, ms: { W, D, H4 }, valid }
+const fxData = {}; // pair -> { loading, err, bars: { W, D, H4 }, eng, facts, valid }
 let fxView = null, // the chart's view { i0, n (candles), lo, hi (prices) }; null = fit
   fxFull = false; // the chart over the whole screen
 // closed candles, each with its end; the running one is left out
 const fxClosed = (rows, tf) => rows.map((r, i) => ({ t: r[0], o: r[1], h: r[2], l: r[3], c: r[4], end: rows[i + 1]?.[0] ?? r[0] + FX_DUR[tf] })).filter(b => b.end <= Date.now());
-// market structure as spans in time (as the Invest Lab's): bullish after a confirmed HH, bearish after a confirmed LL
-// (outer swings, closed candles) -> [{ dir (1 | -1), from, to (Infinity = now) }]
-function fxSpans(bars, dirs) {
-  const out = [];
-  bars.forEach((b, i) => {
-    const cur = out[out.length - 1];
-    if (!dirs[i] || cur?.dir === dirs[i]) return;
-    if (cur) cur.to = b.end;
-    out.push({ dir: dirs[i], from: b.end, to: Infinity });
-  });
-  return out;
-}
-// a pair's structure per timeframe: d.ms (the spans) and d.line (the MS line's swing points: { t, end of its candle, p })
-// the weekly lookback (the indicators' Start N candles back; empty: all history): every week is read as a chart at that
-// week shows it with the structure starting that many candles back
-const fxLook = () => Math.max(0, Math.round(+labSel.fxLook || 0));
-// the weekly MS line as the lookback reads it: for the picked period at its last week (the structure that held it),
-// with none picked at the latest week, as a chart there shows it with Start N candles back
-function fxLookLine(d, w) {
-  const B = d.bars.W,
-    look = fxLook(),
-    k = w && w.to !== Infinity ? B.findLastIndex(b => b.end < w.to) : B.length - 1,
-    i = Math.max(k, w ? B.findIndex(b => b.end > w.from) : 0, 0),
-    a = Math.max(0, i - look - 5);
-  if (d.lookLine?.key !== `${look}|${i}`) d.lookLine = { key: `${look}|${i}`, pts: PatternsEngine.run(B.slice(a, i + 1), { from: Math.max(0, i - look + 2 - a) }).msLine.map(q => ({ t: B[q.i + a].t, p: q.p })) };
-  return d.lookLine.pts;
-}
-function fxStruct(d) {
-  d.ms = {};
-  d.line = {};
-  const look = (d.look = fxLook());
-  for (const [tf] of FX_TF) {
-    const B = d.bars[tf],
-      r = PatternsEngine.run(B);
-    // weekly with a lookback: a run per week, from that many candles back
-    // the structure turns at the break, before the swing is confirmed (user, 2026-12-08: weekly, then all three)
-    const k = "msEarly";
-    const ms = tf === "W" && look ? B.map((b, i) => (a => PatternsEngine.run(B.slice(a, i + 1), { from: Math.max(0, i - look + 2 - a) })[k][i - a])(Math.max(0, i - look - 5))) : r[k];
-    d.ms[tf] = fxSpans(B, ms);
-    d.line[tf] = r.msLine.map(q => ({ t: B[q.i].t, end: B[q.i].end, p: q.p }));
-  }
-}
 async function fxLoad(pair) {
   const d = (fxData[pair] = { loading: `Loading ${pair}…` });
   labRender();
@@ -2012,230 +1970,272 @@ async function fxLoad(pair) {
       }), tf);
       if (!d.bars[tf].length) throw new Error(`no ${short} candles for ${pair} at this broker`);
     }
-    fxStruct(d);
   } catch (e) {
     d.err = e.message || String(e);
   }
   d.loading = "";
   if (tab === "lab") labRender();
 }
-// the times every ticked filter holds, newest first: [{ key, from, to (Infinity = now), why (what ended it) }]
-function fxValid(d) {
-  if (d.look !== fxLook()) fxStruct(d), (d.valid = null);
-  const sel = labSel.fxMs || {},
-    lvls = fxLvls(),
-    sws = fxSws(),
-    fib = fxFib(),
-    fsFib = fxFsFib(),
-    s1 = fxS1Fib(),
-    memo = JSON.stringify([sel, fxContOn(), fxRevOn(), lvls, sws, fib, fsFib, s1, fxIhs(), fxRevSws(), fxLook(), fxRevS2(), labSel.fxRoom ? fxLegs() : 0, fxH4(), fxH4Max(), fxH4Scale(), !!labSel.fxWick3]);
-  if (d.valid?.memo !== memo) {
-    // the weekly continuation on: its periods (the Invest Lab's 6M BM rules on the weekly, touches read on the 4H:
-    // PhaseA.periodsOn), else all of time; then cut down to where the MS filters hold
-    // outer and inner swings: either one (both ticked: the periods of both, one found by both listed once, as outer)
-    // the Fib narrows them: only the part where the same pattern's fib level (Invest rules too) is touched and holds
-    const on = (sw, lv) => {
-      const o = { inner: sw === "inner", fib, zone: true, tf: "W", sub: FX_DUR.H4, slack: 0, wick3: !!labSel.fxWick3, reBoc: true },
-        // the FS fib: only the patterns whose FS lies inside that fib zone (at or under the level, top to 100)
-        inFs = q => !fsFib || q.lvl !== "FS" || (t => q.bm.fs <= t - (fsFib / 100) * (t - q.bm.p100))(q.bm.topP ?? q.bm.pts[3][1]),
-        ps = PhaseA.periodsOn(d.bars.W, d.bars.H4, { ...o, lvls: lv }).filter(inFs);
-      if (!fib) return ps;
-      const fs = PhaseA.periodsOn(d.bars.W, d.bars.H4, { ...o, lvls: ["FIB"] });
-      return ps.flatMap(q =>
-        fs
-          .filter(x => x.bm.pts[0][0] === q.bm.pts[0][0] && x.from < q.to && q.from < x.to)
-          .map(x => ({ ...q, key: `${q.key}|f${x.from}`, from: Math.max(q.from, x.from), to: Math.min(q.to, x.to), why: x.to < q.to ? x.why.replace("FIB", `fib ${fib}`) : q.why, fib: x.price }))
-      );
-    };
-    // the same continuation read on both swings (the same H1 candle, at the same time; user, 2026-12-08, EURCHF 2023-03:
-    // the outer and inner L1 a week and 14 pips apart gave two rows) is listed once too, as outer
-    const cont = () => {
-      const out = [];
-      for (const sw of sws)
-        for (const q of on(sw, lvls)) if (!out.some(x => x.lvl === q.lvl && ((x.from === q.from && x.to === q.to && x.price === q.price) || (x.sw !== sw && x.bm.pts[1][0] === q.bm.pts[1][0] && x.from < q.to && q.from < x.to)))) out.push({ ...q, sw, key: sw === "inner" ? `i:${q.key}` : q.key });
-      return out;
-    };
-    // the weekly reversal (an IHS, the Patterns engine's): from the weekly close that breaks its neck until it completes
-    // or ends. Its level is S1: the body edge of the nearest shoulder zone. S1 inside fib: only the shoulders at or under
-    // that fib level count; the fib runs from the high of the candle that breaks the neck (wick) = 0 to the head (body)
-    // = 100 (user, 2026-12-08)
-    const rev = () => {
-      const out = [],
-        B = d.bars.W;
-      // its swings (user, 2026-12-08: "add outer / inner to reversals"; what they mean is my reading): the head and S1
-      // have to be swing lows of the ticked kind. Outer: lows of the market structure (the MS line's). Inner: lows of the
-      // line chart (a close under the closes on both sides), the candle itself or the one next to it, as the head is read
-      // by wick. A kink is no swing: it has its own toggle and passes
-      const r = PatternsEngine.run(B, { kinks: fxIhsOn("kinks"), kinkPace: +fxIhs().kinkPace || 0, pullbacks: fxIhsOn("pullbacks") }),
-        L = r.msLine,
-        outer = new Set(L.filter((q, j) => (j ? q.p < L[j - 1].p : L[1] && q.p < L[1].p)).map(q => q.i)),
-        inner = new Set();
-      for (let i = 1, k = 0, dir = 0; i < B.length; i++) {
-        const dd = Math.sign(B[i].c - B[i - 1].c);
-        if (!dd) continue;
-        if (dd === 1 && dir === -1) for (let j = k; j < i; j++) inner.add(j); // the low close (and its equals)
-        (dir = dd), (k = i);
-      }
-      // the candle itself or the one next to it: the engine marks a shoulder by its close, the swing low's wick can be a
-      // candle later (CADCHF 2014-01: shoulder candle 01-19, the structure's low 01-26)
-      const isSw = (sw, i) => (S => S.has(i) || S.has(i - 1) || S.has(i + 1))(sw === "outer" ? outer : inner);
-      for (const sw of fxRevSws()) {
-        for (const x of [...r.revs, ...r.revDone]) {
-          if (x.k !== -1) continue;
-          const hi = B[x.at].h,
-            hb = Math.min(B[x.headT].c, x.headT ? B[x.headT - 1].c : B[x.headT].o), // no-gap body: opens at the close before
-            lv = hi - (s1 / 100) * (hi - hb),
-            zs = isSw(sw, x.headT) && !(sw === "outer" && x.pull) ? x.zones.filter(z => (z.kink || z.pull ? sw === "inner" : isSw(sw, z.s1T)) && (!s1 || z.zb <= lv)) : [],
-            seen = B[x.at].end,
-            to = x.end == null ? Infinity : B[x.end].end,
-            headT = B[x.headT].t,
-            price = zs.length ? Math.max(...zs.map(z => z.zb)) : NaN,
-            // S2 (user, 2026-12-08): only from the right shoulder, the first 4H touch of S1's top edge after the break
-            from = !fxRevS2() || !zs.length ? seen : (q => (q ? q.t : Infinity))(d.bars.H4.find(q => q.t >= seen && q.l <= price));
-          if (!zs.length || to <= from || out.some(q => q.rev.headT === headT && q.from === from && q.to === to)) continue;
-          out.push({ key: `${sw === "inner" ? "i:" : ""}IHS@${from}`, lvl: "IHS", sw, price, from, to, why: to === Infinity ? "" : x.done ? "completed" : x.expired ? "continuation above the neck" : x.replaced ? "lower head" : "W close under the head", rev: { s2: fxRevS2(), seen, head: x.head, headT, hi, hiT: B[x.at].t, hb, fib: s1 ? lv : null, zones: zs.map(z => ({ t: B[z.s1T].t, zb: z.zb, zw: z.zw })) } });
-        }
-      }
-      return out;
-    };
-    // the lookback on a pattern (user, 2026-12-08: the structure matters when the pattern forms): it counts when, in the
-    // week it appears, its first candle (a continuation's leg 1 start, a reversal's first shoulder) is inside the
-    // lookback, as a chart at that week shows it with Start N candles back. After that it lives by its own rules
-    const look = fxLook(),
-      inLook = q => {
-        if (!look) return [q];
-        const W = d.bars.W,
-          t0 = q.rev ? Math.min(q.rev.headT, ...q.rev.zones.map(z => z.t)) : q.bm.pts[0][0],
-          seen = q.rev ? q.rev.seen : q.bm.seenT,
-          i = W.findIndex(b => b.end >= seen);
-        return i < 0 || W.findIndex(b => b.t >= t0) >= i - look + 2 ? [q] : [];
-      };
-    const base = fxPatOn() ? [...(fxContOn() ? cont() : []), ...(fxRevOn() ? rev() : [])].flatMap(inLook) : [{ key: "MS", lvl: "MS", price: null, from: -Infinity, to: Infinity, why: "" }];
-    const ms = PhaseA.narrow(base, d.ms, sel, (tf, dir) => `${FX_TF.find(x => x[0] === tf)[2]} MS turned ${dir === 1 ? "bearish" : "bullish"}`);
-    // room on the daily (user, 2026-12-08), as the Invest Lab's: the closest structure above price in the last legs is
-    // not tapped (PhaseA.roomOn on the daily candles, taps read on the 4H)
-    const rm = labSel.fxRoom ? fxRoomCut(d, ms) : ms;
-    // each period with the 4H pattern(s) holding it (h4: "Cont", "Rev" or both), for the list
-    const hs = fxH4On() ? fxH4Spans(d) : [],
-      h4Of = p => ["Cont", "Rev"].filter(k => hs.some(s => s.kind === k && s.from < p.to && s.to > p.from && !(s.low < (p.start ?? p.from)) && !(s.blk >= (p.start ?? p.from)))).join(", ");
-    d.valid = { memo, list: (fxH4On() ? PhaseA.narrow(rm, { H4: hs }, { H4: 1 }, () => "4H pattern ended").map(p => ({ ...p, h4: h4Of(p) })) : rm).sort((x, y) => y.from - x.from) };
-  }
-  return d.valid.list;
+/* Analysis on the new forex engine (js/fx.js, built from the Glossary): the user adds timeframes, each with its own
+   options; a period is valid while every ticked option of every added timeframe holds, read at candle closes.
+   labSel.fxA = { dir (1 long | -1 short), rows: [{ tf, look, ms, trend, cont, rev, conf, outer, inner, fib, room }] } */
+const FX_TFN = Object.fromEntries(FX_TF.map(q => [q[0], q])),
+  fxTfIdx = tf => FX_TF.findIndex(q => q[0] === tf); // 0: the highest
+const fxA = () => {
+  const a = labSel.fxA || {};
+  // a continuation "at the 61.8" was an option until 2026-12-10: one saved then is dropped
+  return { dir: a.dir === -1 ? -1 : 1, rows: (Array.isArray(a.rows) ? a.rows : []).filter(r => r && FX_TFN[r.tf]).map(r => (r.cont === "618" ? { ...r, cont: "" } : r)) };
+};
+function fxASet(f) {
+  const a = fxA();
+  f(a);
+  labSel.fxA = a;
+  labSel.fxPer = null;
+  fxView = null;
+  labSave();
+  labRender();
 }
-const fxLvls = () => ["FS", "100"].filter(k => (labSel.fxLvl || []).includes(k)); // the continuation's ticked variants
-// its swings: outer (the market structure's) and / or inner (the line chart's); outer when nothing is saved
-const fxSws = () => (s => (s.length ? s : ["outer"]))(["outer", "inner"].filter(k => (labSel.fxSw || ["outer"]).includes(k)));
-// Pattern's Fib number (user, 2026-12-08): how far the correction has to come, 0 to 100 (0 or empty: none). It narrows
-// the continuation's periods, by the pattern's own fib under the Invest rules (PhaseA.periodsOn, "FIB"): 0 = the top as
-// it stood at the touch, 100 = the continuation's 100
-const fxFib = () => Math.max(0, Math.min(100, +labSel.fxFib || 0));
-// the FS fib (user, 2026-12-08: "does it lay inside"): the continuation's FS has to lie inside the fib zone, from this number to 100
-// only with the FS variant ticked, and only for its periods
-const fxFsFib = () => (fxLvls().includes("FS") ? Math.max(0, Math.min(100, +labSel.fxFsFib || 0)) : 0);
-// the weekly continuation filter is on: Pattern ticked, and Continuation under it
-const fxContOn = () => !!(labSel.fxPat && labSel.fxCont);
-// the reversal's IHS options, as the Invest Lab's and the Patterns indicator's: kinks as shoulders, their pace limit
-// (x the weeks from the kink to the head, "" = none), pullback IHSs
-const fxIhs = () => ({ kinks: true, kinkPace: 1, pullbacks: false, ...(labSel.fxIhs || {}) });
-// a kink and a pullback IHS are always inner (user, 2026-12-08): only with Inner ticked, and never as an outer reversal
-const fxIhsOn = k => fxRevSws().includes("inner") && !!fxIhs()[k];
-// the reversal's swings: outer and / or inner, both when nothing is saved; one always stays ticked
-const fxRevSws = () => (q => (q.length ? q : ["outer", "inner"]))(["outer", "inner"].filter(k => (labSel.fxRevSw || ["outer", "inner"]).includes(k)));
-const fxRevS2 = () => !!(fxRevOn() && labSel.fxRevS2);
-const fxRevOn = () => !!(labSel.fxPat && labSel.fxRev);
-const fxPatOn = () => fxContOn() || fxRevOn();
-// S1 inside fib (reversal): 0 or empty = any shoulder
-const fxS1Fib = () => (fxRevOn() ? Math.max(0, Math.min(100, +labSel.fxS1Fib || 0)) : 0);
-const fxRevSum = () => (fxRevOn() ? `reversal${fxRevS2() ? " S2" : ""}${fxRevSws().length === 1 ? ` ${fxRevSws()[0]}` : ""}${fxS1Fib() ? ` · S1 in ${fxS1Fib()}` : ""}` : "");
-const fxContSum = () => [fxContSum0(), fxRevSum()].filter(Boolean).join(" · ") + (fxContOn() && fxSws().join() !== "outer" ? ` · ${fxSws().join(" / ")}` : "");
-const fxContSum0 = () => (fxContOn() ? `continuation${fxLvls().length ? ` ${fxLvls().join(" / ")}` : ""}${fxFib() ? ` · fib ${fxFib()}` : ""}${fxFsFib() ? ` · FS in ${fxFsFib()}` : ""}` : "");
-const FX_LVL_COL = { BM: "#2962ff", FS: "#f5c518", 100: "#ff7a2f", IHS: "#2962ff", MS: "#fff" }; // as the Invest Lab's: bullish blue, FS yellow, 100 orange
-const fxFilterOn = () => fxPatOn() || !!labSel.fxRoom || fxH4On() || FX_TF.some(([tf]) => (labSel.fxMs || {})[tf]);
-// the 4H patterns (user, 2026-12-08), either one: a continuation from a touch of its FS (always the FS, no fib) until it
-// ends, a reversal from the close that breaks its neck until it completes or ends; outer and inner swings alike. As the
-// Invest Lab's weekly patterns it has to form in the period: its low (L1, the head) not before the period starts
-const fxH4 = () => ({ cont: !!labSel.fxH4?.cont, rev: !!labSel.fxH4?.rev });
-const fxH4On = () => fxH4().cont || fxH4().rev;
-const fxH4Scale = () => !!labSel.fxH4Scale; // also the patterns after the first one since the low
-const fxH4Max = () => Math.max(0, Math.round(+labSel.fxH4Max) || 0); // the most 4H candles a pattern may span (0: any)
-function fxH4Spans(d) {
-  const B = d.bars.H4,
-    max = fxH4Max(),
-    c = ((d.h4 ||= {})[max] ||= {}),
-    both = f => [false, true].flatMap(f).filter(s => s.from < s.to),
-    cs = fxRoom(d).csAt;
-  // Room on (user, 2026-12-08, EURUSD 2026-03: a reversal whose head came after an earlier tap ran on through the next
-  // one): a pattern dies at the first 4H candle after its low that reaches the daily CS as it stands then, tapped
-  // before or not, and stays dead
-  const hit = s => {
-    let j = cs.findLastIndex(q => q.t <= s.low);
-    for (let i = fxFirst(B, s.low) + 1; i < B.length && B[i].t < s.to; i++) {
-      while (j + 1 < cs.length && cs[j + 1].t <= B[i].t) j++;
-      if (j >= 0 && cs[j].p != null && B[i].h >= cs[j].p) return { ...s, to: Math.max(s.from, B[i].t) };
+const fxRow = tf => fxA().rows.find(r => r.tf === tf);
+// a timeframe's fib level, filled in under Fib: in percent (0: not filled in), and as the engine takes it (61.8 then)
+const fxFibPct = r => (v => (v > 0 && v < 100 ? v : 0))(r && r.fib === true ? 61.8 : +(r && r.fib) || 0),
+  fxFibOf = tf => (fxFibPct(fxRow(tf)) || 61.8) / 100,
+  fxFibName = tf => String(+(fxFibOf(tf) * 100).toFixed(2));
+const fxRowLook = r => Math.max(0, Math.round(+(r && r.look)) || 0); // candles back (0: all history)
+// a timeframe's ticked options as tests on a candle's facts (the engine's snapshot at its close): [{ k, name, of, ok }].
+// dir is the trade's side: a continuation is then a BM (short: BW), a reversal an IHS (HS), the room is above (below)
+function fxRowTests(r, dir) {
+  const T = [],
+    side = q => q.dir === dir && (q.inner ? !!r.inner : r.outer !== false),
+    // of: what the option finds in a snapshot (a pattern option: the live patterns that fit); ok: it holds
+    add = (k, name, of) => T.push({ k, name, of, ok: s => (x => (Array.isArray(x) ? x.length > 0 : !!x))(of(s)) });
+  if (r.ms) add("ms", `MS ${r.ms > 0 ? "bullish" : "bearish"}`, s => s.ms === r.ms);
+  if (r.trend) add("trend", `trend ${r.trend > 0 ? "bullish" : "bearish"}`, s => s.trend === r.trend);
+  if (r.cont) add("cont", `continuation${r.cont === "valid" ? "" : ` at the ${r.cont === "fs" ? "FS" : "100"}`}`, s => s.live.filter(q => q.k === "c" && side(q) && (r.cont === "valid" || (q.awake && q[r.cont]))));
+  if (r.rev) add("rev", `reversal${r.rev === "s2" ? " S2" : ""}${r.conf ? ` ${r.conf}` : ""}`, s => s.live.filter(q => q.k === "r" && side(q) && (!r.conf || q.conf === r.conf) && (r.rev === "valid" || (q.awake && q.s2))));
+  if (fxFibPct(r)) add("fib", `fib ${fxFibName(r.tf)} active`, s => !!s.fib && s.fib.dir === dir && s.fib.state === "active");
+  if (r.room) add("room", "room", s => (c => !c || !c.tapped)(dir > 0 ? s.room.up : s.room.dn));
+  return T;
+}
+const fxFilterOn = () => fxA().rows.some(r => fxRowTests(r, 1).length);
+const fxEngAll = (d, tf) => ((d.eng ||= {})[`${tf}|${fxFibOf(tf)}`] ||= FxEngine.run(d.bars[tf], { fib: fxFibOf(tf) })); // one run over all history
+// a timeframe's facts: the engine's snapshot at every candle's close. With a lookback every candle gets its own run from
+// that many candles back (what a chart there shows with Start N candles back): done in slices so the page stays alive,
+// null until it is ready (the Lab is drawn again then)
+function fxFacts(d, tf, look) {
+  const jobs = (d.facts ||= {}),
+    fib = fxFibOf(tf),
+    key = `${tf}|${look}|${fib}`;
+  if (jobs[key]) return jobs[key].done ? jobs[key].out : null;
+  const B = d.bars[tf],
+    job = (jobs[key] = { out: [], done: !look });
+  if (!look) return (job.out = fxEngAll(d, tf).bars);
+  const work = first => {
+    const t0 = performance.now();
+    while (job.out.length < B.length && performance.now() - t0 < 40) {
+      const i = job.out.length,
+        e = FxEngine.create({ from: i >= look ? 1 : 0, fib }); // one candle more than the lookback: the first one's previous close
+      let snap;
+      for (let j = Math.max(0, i - look); j <= i; j++) snap = e.step(B[j]);
+      job.out.push(snap);
     }
-    return s;
+    job.done = job.out.length === B.length;
+    d.factsBusy = job.done ? "" : `${FX_TFN[tf][2]} ${Math.round((100 * job.out.length) / B.length)}%`;
+    if (!job.done) {
+      const el = document.getElementById("fxFacts");
+      if (el) el.textContent = `Reading the lookback… ${d.factsBusy}`;
+      setTimeout(work, 0);
+    } else if (!first && typeof tab !== "undefined" && tab === "lab") labRender();
   };
-  // max size (user, 2026-12-08: only the last leg counts, not the Invest Lab's H1 / shoulder age): a continuation of
-  // more candles than this from L1 to the candle it appears in is ignored, and so is a reversal of more candles than
-  // this from its head to the close that breaks the neck (empty: any size)
-  const key = JSON.stringify([fxH4(), labSel.fxRoom ? fxLegs() : 0, fxH4Scale()]);
-  if (c.key === key) return c.out;
-  const all = [
-    ...(fxH4().cont ? (c.cont ||= both(inner => PhaseA.periodsOn(B, B, { inner, lvls: ["FS"], zone: true, tf: "4H", sub: FX_DUR.H4, slack: 0 }).filter(q => !max || q.seenK - fxFirst(B, q.bm.pts[2][0]) <= max).map(q => ({ dir: 1, from: q.from, to: q.to, low: q.bm.pts[2][0], k: q.seenK, kind: "Cont", bm: q.bm })))) : []),
-    ...(fxH4().rev ? (c.rev ||= both(inner => (r => [...r.revs, ...r.revDone].filter(x => x.k === -1 && (!max || x.at - x.headT <= max)).map(x => ({ dir: 1, from: B[x.at].end, to: x.end == null ? Infinity : B[x.end].end, low: B[x.headT].t, k: x.at, kind: "Rev", head: x.head, zones: x.zones.map(z => ({ t: B[z.s1T].t, zb: z.zb, zw: z.zw })) })))(PatternsEngine.run(B, { inner })))) : []),
-  ].map(s => ({ ...s }));
-  // Scale in off (user, 2026-12-08; the Invest Lab's First since the low, turned around: the scale-ins are the patterns
-  // after the first): only the first pattern since the lowest point, so none (of the ticked kinds) appeared between that
-  // low and this one. blk, as PhaseA.weekly's: the latest candle, up to the pattern before this one, with a low at or
-  // under every low since; a period starting after it has its low after that pattern, so this one is the first
-  if (!fxH4Scale()) {
-    let pk = -1,
-      last = -1;
-    for (const s of [...all].sort((a, b) => a.k - b.k)) {
-      if (s.k > last) (pk = last), (last = s.k);
-      s.blk = null;
-      if (pk < 0) continue;
-      let lo = Infinity;
-      for (let j = pk + 1; j <= s.k; j++) lo = Math.min(lo, B[j].l);
-      for (let j = pk; j >= 0; j--)
-        if (B[j].l <= lo) {
-          s.blk = B[j].t;
-          break;
+  work(true);
+  return job.done ? job.out : null;
+}
+// the times two lists of spans both hold; what ended the one that ended first is what ended it
+function fxCross(a, b) {
+  const out = [];
+  for (let i = 0, j = 0; i < a.length && j < b.length; a[i].to < b[j].to ? i++ : j++) {
+    const from = Math.max(a[i].from, b[j].from),
+      to = Math.min(a[i].to, b[j].to);
+    if (from < to) out.push({ from, to, why: a[i].to <= b[j].to ? a[i].why : b[j].why });
+  }
+  return out;
+}
+// the times every ticked option holds, newest first: [{ key, from, to (Infinity = now), why (the option that ended it) }];
+// null while a lookback is still being read. A candle's facts count from its close to the next candle's close
+function fxValid(d) {
+  const A = fxA(),
+    memo = JSON.stringify(A);
+  if (d.valid?.memo === memo) return d.valid.ps;
+  let all = null,
+    wait = false;
+  for (const r of A.rows) {
+    const T = fxRowTests(r, A.dir);
+    if (!T.length) continue; // a timeframe with nothing ticked is skipped
+    const F = fxFacts(d, r.tf, fxRowLook(r));
+    if (!F) {
+      wait = true;
+      continue;
+    }
+    const B = d.bars[r.tf],
+      own = [];
+    let cur = null;
+    F.forEach((snap, i) => {
+      const bad = T.find(q => !q.ok(snap));
+      if (!bad && !cur) own.push((cur = { from: B[i].end, to: Infinity, why: "" }));
+      else if (bad && cur) (cur.to = B[i].end), (cur.why = `${FX_TFN[r.tf][2]} ${bad.name}`), (cur = null);
+    });
+    all = all ? fxCross(all, own) : own;
+  }
+  if (wait) return null;
+  const ps = (all || []).reverse().map(q => ({ ...q, key: String(q.from) }));
+  d.valid = { memo, ps };
+  return ps;
+}
+// the engine's whole read (patterns too) at candle k of a timeframe, with that row's lookback: as fxFacts reads it
+function fxReadAt(d, tf, k, look) {
+  if (!look) return fxEngAll(d, tf);
+  const key = `${tf}|${look}|${k}|${fxFibOf(tf)}`;
+  if (Object.keys((d.readAt ||= {})).length > 12) d.readAt = {};
+  return (d.readAt[key] ||= FxEngine.run(d.bars[tf].slice(0, k + 1), { lookback: look, fib: fxFibOf(tf) }));
+}
+// what a period rests on: per added timeframe, at its last candle closed when the period starts, every ticked option
+// with the thing that makes it hold -> [{ tf, k, items: [{ name, text, conts, revs, cs, fib }] }]
+function fxWhy(d, w) {
+  const A = fxA(),
+    memo = w.key + JSON.stringify(A);
+  if (d.why?.memo === memo) return d.why.rows;
+  const rows = [];
+  for (const r of [...A.rows].sort((a, b) => fxTfIdx(a.tf) - fxTfIdx(b.tf))) {
+    const T = fxRowTests(r, A.dir);
+    if (!T.length) continue;
+    const B = d.bars[r.tf],
+      k = Math.max(0, fxCnt(B, w.from) - 1),
+      R = fxReadAt(d, r.tf, k, fxRowLook(r)),
+      s = R.bars[k],
+      f = v => labFmt(v, digitsOf(B)),
+      day = i => labDate(B[i].t),
+      items = T.map(t => {
+        const it = { name: t.name, text: "" };
+        if (t.k === "ms") {
+          const b = R.bos.findLast(q => q.i <= k);
+          it.text = b ? `since the BOS of ${day(b.i)} at ${f(b.lvl)}` : "";
+        } else if (t.k === "trend") it.text = `the last two in a row were ${r.trend > 0 ? "HHs" : "LLs"}`;
+        else if (t.k === "cont") {
+          it.conts = t.of(s).map(q => R.conts[q.id]);
+          it.text = it.conts.map(c => `${c.inner ? "inner" : "outer"} ${c.kind}: FS ${f(c.fs)}, 100 ${f(c.p100)}${c.zoneAt != null && c.zoneAt <= k ? `, FS hit ${day(c.zoneAt)}` : ""}${c.t100 != null && c.t100 <= k ? `, 100 hit ${day(c.t100)}` : ""}, valid since ${day(c.at)}`).join(" | ");
+        } else if (t.k === "rev") {
+          it.revs = t.of(s).map(q => R.revs[q.id]);
+          it.text = it.revs.map(v => `${v.inner ? "inner" : "outer"} ${v.kind} (${v.conf}): head ${f(v.head.p)} on ${day(v.head.i)}, neck ${f(v.neck)}, S1 ${v.zones.filter(z => z.at <= k).map(z => `${f(z.edge)} to ${f(z.wick)}`).join(" and ")}${v.rs != null && v.rs <= k ? `, S2 on ${day(v.rs)}` : ""}`).join(" | ");
+        } else if (t.k === "fib") {
+          it.fib = s.fib;
+          it.fibAt = k; // the candle that touched the level: back to where this fib became active
+          while (it.fibAt > 0 && (q => q && q.state === "active" && q.p0 === s.fib.p0 && q.p100 === s.fib.p100)(R.bars[it.fibAt - 1].fib)) it.fibAt--;
+          it.text = `${fxFibName(r.tf)} at ${f(s.fib.l618)} hit ${day(it.fibAt)}, 0 at ${f(s.fib.p0)}, 100 at ${f(s.fib.p100)}, −27 FC at ${f(s.fib.fc27)}`;
+        } else if (t.k === "room") {
+          it.cs = A.dir > 0 ? s.room.up : s.room.dn;
+          it.text = it.cs ? `closest structure ${A.dir > 0 ? "above" : "below"}: ${it.cs.inner ? "inner " : ""}${it.cs.kind} at ${f(it.cs.p)}, not tapped` : `no structure ${A.dir > 0 ? "above" : "below"}`;
         }
+        return it;
+      });
+    rows.push({ tf: r.tf, k, items });
+  }
+  d.why = { memo, rows };
+  return rows;
+}
+// where a period's levels were hit before it starts, as candles of the chart's timeframe:
+// [{ j, p (the level), c (colour), s (name), high (the level is of a timeframe above the chart's) }]
+function fxWhyHits(d, why, tf) {
+  const bars = d.bars[tf],
+    out = [];
+  for (const row of why) {
+    if (fxTfIdx(row.tf) > fxTfIdx(tf)) continue;
+    const T2 = d.bars[row.tf],
+      high = row.tf !== tf,
+      nm = FX_TFN[row.tf][high ? 1 : 2],
+      // i: the candle of the row's timeframe that hit level p, coming down to it (down) or up to it
+      add = (i, p, down, dir, s) => {
+        if (i == null || i > row.k) return;
+        let j = high ? fxCnt(bars, T2[i].t) : i;
+        if (high) for (let q = j; q < bars.length && bars[q].end <= T2[i].end; q++) if (down ? bars[q].l <= p : bars[q].h >= p) { j = q; break; } // prettier-ignore
+        out.push({ j, p, c: dir > 0 ? "#1f4fd8" : "#c62828", s: `${nm} ${s} hit`, high });
+      };
+    for (const it of row.items) {
+      for (const c of it.conts || []) add(c.zoneAt, c.fs, c.dir > 0, c.dir, `${c.kind} FS`), add(c.t100, c.p100, c.dir > 0, c.dir, `${c.kind} 100`);
+      for (const v of it.revs || []) add(v.rs, v.zone, v.dir > 0, v.dir, `${v.kind} S1`);
+      if (it.fib) add(it.fibAt, it.fib.l618, it.fib.dir > 0, it.fib.dir, `fib ${fxFibName(row.tf)}`);
     }
   }
-  c.key = key;
-  return (c.out = labSel.fxRoom ? all.map(hit).filter(s => s.from < s.to) : all);
+  return out;
 }
-// room on the daily: how many legs back to look (as the Invest Lab's, 4 when nothing is saved), and the room per pair
-const fxLegs = () => Math.min(12, Math.max(1, Math.round(labSel.fxLegs) || 4));
-const fxRoom = d => ((d.room ||= {})[fxLegs()] ||= PhaseA.roomOn(d.bars.D, d.bars.H4, fxLegs()));
-// the periods cut down to where there is room. Inside a period (user, 2026-12-08, EURUSD 2025-08: after the FS touch the
-// CS was tapped, and a later, closer structure handed the room back 2 pips under it): once the CS is tapped the room is
-// gone, whatever structure comes next, until price trades under the period's low from before that tap (read on the 4H)
-function fxRoomCut(d, ps) {
-  const H = d.bars.H4,
-    sp = fxRoom(d).spans.filter(s => s.dir === 1),
-    why = () => "D counter structure tapped";
-  return ps.flatMap(p => {
-    if (p.from === -Infinity) return PhaseA.narrow([p], { D: sp }, { D: 1 }, why); // all of time: no period to hold the low
-    const out = [];
-    let ok = p.from, // room counts from here
-      lo = Infinity, // the period's low so far
-      k = fxFirst(H, p.from);
-    for (const s of sp) {
-      if (s.to <= ok) continue;
-      if (s.from >= p.to) break;
-      const from = Math.max(s.from, ok),
-        to = Math.min(s.to, p.to);
-      if (from < to) out.push({ ...p, key: out.length ? `${p.key}#r${out.length}` : p.key, start: p.start ?? p.from, from, to, why: s.to < p.to ? why() : p.why });
-      if (s.to >= p.to) break;
-      for (; k < H.length && H[k].t < s.to; k++) lo = Math.min(lo, H[k].l);
-      while (k < H.length && H[k].l >= lo) k++;
-      ok = k < H.length ? H[k].t : Infinity;
+// a picked period's drawing: only what its options rest on (fxWhy), of this chart's timeframe and the ones above it
+// (a lower one's patterns are a few candles wide here: its own chart shows them).
+// - a level of a timeframe above the chart's: a heavy line across the chart to its right edge, named there in full
+//   ("Weekly BW FS"), as a higher timeframe's level is marked on a trading chart (user, 2026-12-10)
+// - a level of the chart's own timeframe: to the period's end, named there in one column, a thin line tying a name
+//   that had to move to its level; the pattern's legs are drawn too
+// - a ring on the candle that hit a level (fxWhyHits), named for a higher timeframe's
+function fxWhySvg(d, why, w, { tf, bars, len, X, y, dx, px }) {
+  const f = px(11),
+    { W, R, T, H, Bm } = fxPlot,
+    zEnd = Math.min(W - R, w.to === Infinity ? X(len - 1) + dx / 2 : X(fxCnt(bars, w.to)) - dx / 2),
+    col = dir => (dir > 0 ? "#1f4fd8" : "#c62828"),
+    tags = [],
+    text = (x, yy, s, c, anchor = "start", size = f) => `<text x="${x}" y="${yy}" text-anchor="${anchor}" style="font-size:${size}px;font-weight:600;paint-order:stroke" stroke="#9c9c9c" stroke-width="${px(3)}" fill="${c}">${s}</text>`;
+  let under = "",
+    over = "";
+  for (const row of why) {
+    if (fxTfIdx(row.tf) > fxTfIdx(tf)) continue;
+    const T2 = d.bars[row.tf],
+      at = i => X(fxCnt(bars, T2[i].t)), // a candle of the row's timeframe on this chart
+      own = row.tf === tf,
+      sh = FX_TFN[row.tf][own ? 2 : 1],
+      xEnd = own ? zEnd : W - R,
+      tag = (yy, s, c) => (tags.push({ y0: yy, y: own ? yy : yy - f * 0.75, s, c, own }), ""), // a higher one's name sits on its line
+      line = (x0, yy, c, wd, dash) => `<path d="M${Math.min(x0, xEnd - dx)},${yy}H${xEnd}" stroke="${c}" stroke-width="${own ? wd : wd + 1}"${dash ? ` stroke-dasharray="${dash}"` : ""}/>`;
+    for (const it of row.items) {
+      for (const c of it.conts || []) {
+        const k = col(c.dir),
+          xa = at(c.a.i) - dx / 2,
+          nm = `${sh} ${c.inner ? "inner " : ""}${c.kind}`;
+        under += `<rect x="${xa}" y="${Math.min(y(c.fs), y(c.p100))}" width="${Math.max(0, xEnd - xa)}" height="${Math.abs(y(c.p100) - y(c.fs))}" fill="${k}" fill-opacity=".12"/>`;
+        if (own) under += `<path d="M${[c.sw, c.a, c.b, ...(c.c ? [c.c] : [])].map(q => `${X(q.i)},${y(q.w)}`).join("L")}" fill="none" stroke="${k}" stroke-width="2"/>`;
+        over += line(xa, y(c.fs), k, 2) + line(at(c.b.i) - dx / 2, y(c.p100), k, 1.5, "5 3") + tag(y(c.fs), `${nm} FS`, k) + tag(y(c.p100), `${nm} 100`, k);
+        if (c.c && c.boc != null && isFinite(c.boc)) over += line(at(c.c.i), y(c.boc), "#000", 1, "2 3") + tag(y(c.boc), `${nm} BOC`, "#000");
+      }
+      for (const v of it.revs || []) {
+        const k = col(v.dir),
+          up = v.dir > 0,
+          hx = at(v.head.i),
+          nm = `${sh} ${v.inner ? "inner " : ""}${v.kind}`;
+        under += v.zones.filter(z => z.at <= row.k).map((z, j) => (zx => `<rect x="${zx}" y="${Math.min(y(z.edge), y(z.wick))}" width="${Math.max(0, xEnd - zx)}" height="${Math.max(1, Math.abs(y(z.wick) - y(z.edge)))}" fill="${k}" fill-opacity=".2" stroke="${k}" stroke-opacity=".6"/>${tag((y(z.edge) + y(z.wick)) / 2 + (own ? 0 : f * 0.75), `${nm} S1${j ? " (2)" : ""}`, k)}`)(at(z.s) - dx / 2)).join("");
+        over += `<path d="M${hx - dx},${y(v.head.p)}H${hx + dx * (own ? 1 : 2)}" stroke="${k}" stroke-width="2.5"/>${text(hx, y(v.head.p) + (up ? f + px(4) : -px(6)), own ? "head" : `${sh} head`, k, "middle")}` + line(at(v.neckI) - dx / 2, y(v.neck), k, 1.5, "5 3") + tag(y(v.neck), `${nm} neck (${v.conf})`, k);
+        if (own && v.rs != null && v.rs <= row.k) over += text(at(v.rs), y(up ? T2[v.rs].l : T2[v.rs].h) + (up ? f + px(8) : -px(10)), "S2", k, "middle");
+      }
+      if (it.cs) over += line(at(it.cs.at) - dx / 2, y(it.cs.p), "#111", 1.5, "2 3") + tag(y(it.cs.p), `${sh} CS: ${it.cs.inner ? "inner " : ""}${it.cs.kind}`, "#111");
+      if (it.fib) for (const [q, l] of [["l618", fxFibName(row.tf)], ["fc27", "−27 FC"]]) over += line(X(fxCnt(bars, w.from)) - dx * 12, y(it.fib[q]), "#3a2a00", 1.5, "5 3") + tag(y(it.fib[q]), `${sh} fib ${l}`, "#3a2a00");
     }
-    return out;
-  });
+  }
+  // where the levels were hit: a ring on the candle, at the level
+  for (const h of fxWhyHits(d, why, tf)) over += `<circle cx="${X(h.j)}" cy="${y(h.p)}" r="${px(h.high ? 6 : 4)}" fill="#fff" stroke="${h.c}" stroke-width="${h.high ? 2.5 : 1.5}"><title>${esc(h.s)}: ${fxWhen(bars[h.j].t)}</title></circle>${h.high ? text(X(h.j), y(h.p) - px(11), h.s, h.c, "middle") : ""}`;
+  // the names. Own levels: one column right of the period (a period that runs to the chart's edge: inside it).
+  // Higher ones: at the chart's right edge. Top to bottom, spread where they would overlap
+  const wdOf = q => q.s.length * (q.own ? f : f * 1.1) * 0.62,
+    mine = tags.filter(q => q.own),
+    high = tags.filter(q => !q.own),
+    wd = Math.max(0, ...mine.map(wdOf)),
+    tx = Math.min(zEnd + px(14), W - R - px(4) - wd),
+    spread = list => {
+      const gap = f * 1.3,
+        lo = T + f,
+        hi = H - Bm - px(4);
+      list.sort((a, b) => a.y - b.y);
+      list.forEach((q, n) => (q.y = Math.max(lo, q.y, n ? list[n - 1].y + gap : -Infinity)));
+      for (let n = list.length - 1; n >= 0; n--) list[n].y = Math.min(list[n].y, n === list.length - 1 ? hi : list[n + 1].y - gap);
+    };
+  if (tx + wd > W - R - px(4) - Math.max(0, ...high.map(wdOf))) spread(tags);
+  else spread(mine), spread(high);
+  for (const q of mine) over += `${tx > zEnd ? `<path d="M${zEnd},${q.y0}L${tx - px(3)},${q.y}" stroke="${q.c}" stroke-opacity=".6"/>` : ""}${text(tx, q.y + f * 0.35, q.s, q.c)}`;
+  for (const q of high) over += text(W - R - px(4), q.y + f * 0.35, q.s, q.c, "end", f * 1.1);
+  return { under, over };
 }
 const fxWhen = t => (t === Infinity ? "now" : Number.isFinite(t) ? new Date(t).toISOString().slice(0, 16).replace("T", " ") : "–");
 const fxCnt = (B, t) => {
@@ -2253,17 +2253,84 @@ const fxCnt = (B, t) => {
 // close, scroll to zoom, drag to move, drag the prices to stretch, double-click to fit
 const FX_SPAN = { W: 156, D: 200, H4: 240 }; // candles in view at the start
 const fxTfNow = d => (d.bars[labSel.fxTf] ? labSel.fxTf : "D");
-const fxFirst = (B, t) => {
-  // the first candle starting at or after t
-  let a = 0,
-    z = B.length;
-  while (a < z) {
-    const m = (a + z) >> 1;
-    if (B[m].t < t) a = m + 1;
-    else z = m;
+// the engine's whole read drawn over History's chart, as it stood at the last candle in view (drag the chart back to
+// replay). Only without an Analysis, and switched on by hand; with one the chart draws fxWhySvg. Only the patterns live then; "Ended" adds the ones that ended,
+// whole, which fills the chart fast. The lookback is the one of this timeframe in Analysis
+const FX_ENG = [["hl", "Highs / lows"], ["cont", "Continuations"], ["rev", "Reversals"], ["fib", "Fib"], ["room", "Room"], ["inner", "Inner"], ["past", "Ended"]];
+const fxEng = () => ({ on: false, hl: true, cont: true, rev: true, fib: false, room: true, inner: false, past: false, ...(labSel.fxEng || {}) });
+const fxEngLook = tf => fxRowLook(fxRow(tf));
+// the engine's read at candle k. With a lookback: as a chart at k shows it with Start N candles back (a run per k, the
+// last one kept); without: the one run over all history serves every k
+function fxEngRun(d, tf, k) {
+  const look = fxEngLook(tf),
+    key = `${tf}|${look}|${k}|${fxFibOf(tf)}`;
+  if (!look) return fxEngAll(d, tf);
+  if (d.engAt?.key !== key) d.engAt = { key, r: FxEngine.run(d.bars[tf].slice(0, k + 1), { lookback: look, fib: fxFibOf(tf) }) };
+  return d.engAt.r;
+}
+function fxEngSvg(d, tf, { bars, len, s0, n, X, y, dx, px, dg, at }) {
+  const S = fxEng(),
+    e0 = s0 + n - 1,
+    kl = at ?? Math.min(e0, len - 1),
+    r = fxEngRun(d, tf, kl),
+    look = fxEngLook(tf),
+    f = px(10),
+    col = dir => (dir > 0 ? "#1f4fd8" : "#c62828"), // bullish blue, bearish red
+    L = i => X(i) - dx / 2,
+    Rt = i => X(i) + dx / 2,
+    txt = (x, yy, s, c, anchor = "start") => `<text x="${x}" y="${yy}" text-anchor="${anchor}" style="font-size:${f}px" fill="${c}">${s}</text>`,
+    // a mark beyond a candle's wick, on the pattern's far side (under a low for a bullish one)
+    liveAt = q => q.at <= kl && (q.end == null || q.end > kl), // live at the last candle in view
+    upTo = a => (S.past ? a : a.filter(i => i <= kl)),
+    dot = (i, dir, c) => `<circle cx="${X(i)}" cy="${dir > 0 ? y(bars[i].l) + px(5) : y(bars[i].h) - px(5)}" r="${px(2.5)}" fill="${c}"/>`;
+  let under = "",
+    over = "";
+  if (look && kl - look + 1 > s0) over += `<path d="M${L(kl - look + 1)},0V9999" stroke="#111" stroke-opacity=".5" stroke-dasharray="5 4"><title>The lookback starts here: ${look} candles back</title></path>`;
+  if (S.hl) {
+    const P = r.points.filter(p => S.past || p.at <= kl).sort((a, b) => a.i - b.i),
+      vis = P.filter((p, j) => (P[j + 1]?.i ?? p.i) >= s0 && (P[j - 1]?.i ?? p.i) <= e0);
+    if (vis.length > 1) over += `<polyline fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="${px(1.4)}" stroke-linejoin="round" points="${vis.map(p => `${X(p.i)},${y(p.w)}`).join(" ")}"/>`;
+    if (vis.length <= 90) for (const p of vis) over += txt(X(p.i), p.k === "HH" || p.k === "LH" ? y(p.w) - px(4) : y(p.w) + f + px(2), p.k, "#111", "middle");
+    for (const b of r.bos) if (b.i >= s0 && b.i <= e0) over += `<path d="M${L(b.i) - dx * 3},${y(b.lvl)}H${Rt(b.i)}" stroke="${col(b.dir)}" stroke-width="1.5" stroke-dasharray="1 3"/>${txt(L(b.i) - dx * 3, y(b.lvl) + (b.dir > 0 ? -px(3) : f), "BOS", col(b.dir), "end")}`;
   }
-  return a;
-};
+  if (S.cont)
+    for (const c of r.conts) {
+      const end = S.past ? (c.end ?? len - 1) : kl;
+      if ((c.inner && !S.inner) || c.sw.i > e0 || end < s0 || (!S.past && !liveAt(c))) continue;
+      const k = col(c.dir),
+        a = Rt(end),
+        legs = [c.sw, c.a, c.b, ...(c.c && c.c.i < end ? [c.c] : [])].map(q => `${X(q.i)},${y(q.w)}`).join("L");
+      under += `<rect x="${L(c.a.i)}" y="${Math.min(y(c.fs), y(c.p100))}" width="${Math.max(0, a - L(c.a.i))}" height="${Math.abs(y(c.p100) - y(c.fs))}" fill="${k}" fill-opacity=".1"><title>${c.inner ? "Inner" : "Outer"} ${c.kind}: FS ${labFmt(c.fs, dg)}, 100 ${labFmt(c.p100, dg)}${c.why ? `, ended by ${c.why === "bos" ? "a BOS" : "the next one"}` : ", live"}</title></rect><path d="M${legs}" fill="none" stroke="${k}" stroke-width="1.5"${c.inner ? ` stroke-dasharray="4 3"` : ""}/>`;
+      over += `<path d="M${L(c.a.i)},${y(c.fs)}H${a}" stroke="${k}" stroke-width="1.5"/><path d="M${L(c.b.i)},${y(c.p100)}H${a}" stroke="${k}" stroke-width="1" stroke-dasharray="4 3"/>${txt(L(c.a.i) + px(2), y(c.fs) + (c.dir > 0 ? -px(3) : f), `${c.inner ? "inner " : ""}${c.kind} FS`, k)}`;
+      if (c.c && c.zoneAt != null && c.zoneAt <= end) over += `<path d="M${X(c.c.i)},${y(c.boc)}H${a}" stroke="#000" stroke-width="1" stroke-dasharray="2 3"/>${txt(a - px(3), y(c.boc) - px(3), "BOC", "#000", "end")}`;
+      over += upTo(c.actions).map(i => dot(i, c.dir, k)).join("") + upTo(c.bocAt).map(i => txt(X(i), y(c.boc) + f / 3, "×", "#000", "middle")).join("") + upTo(c.fake).map(i => txt(X(i), c.dir > 0 ? y(bars[i].l) + f + px(8) : y(bars[i].h) - px(10), "F", k, "middle")).join("");
+    }
+  if (S.rev)
+    for (const v of r.revs) {
+      const end = S.past ? (v.end ?? len - 1) : kl,
+        from = Math.min(...v.zones.map(z => z.s));
+      if ((v.inner && !S.inner) || from > e0 || end < s0 || (!S.past && !liveAt(v))) continue;
+      const k = col(v.dir),
+        a = Rt(end),
+        hx = X(v.head.i);
+      under += v.zones.filter(z => S.past || z.at <= kl).map(z => `<rect x="${L(z.s)}" y="${Math.min(y(z.edge), y(z.wick))}" width="${Math.max(0, a - L(z.s))}" height="${Math.max(1, Math.abs(y(z.wick) - y(z.edge)))}" fill="${k}" fill-opacity=".18" stroke="${k}" stroke-opacity=".5"><title>${v.kind} S1 zone${z.ic ? " (IC)" : ""}: ${labFmt(z.edge, dg)} to ${labFmt(z.wick, dg)}</title></rect>`).join("");
+      over += `<path d="M${hx - dx},${y(v.head.p)}H${hx + dx}" stroke="${k}" stroke-width="2"/>${txt(hx, y(v.head.p) + (v.dir > 0 ? f * 1.3 : -px(4)), `${v.inner ? "inner " : ""}${v.kind} ${v.conf}${v.dbl ? " · double head" : ""}`, k, "middle")}
+        <path d="M${L(v.neckI)},${y(v.neck)}H${Rt(v.at)}" stroke="${k}" stroke-width="1" stroke-dasharray="4 3"><title>Neck ${labFmt(v.neck, dg)}; ${v.why ? `ended: ${v.why}` : "live"}</title></path>`;
+      if (v.rs != null && v.rs <= end) over += `<path d="M${X(v.top.i)},${y(v.top.w)}H${a}" stroke="#000" stroke-width="1" stroke-dasharray="2 3"/>${txt(a - px(3), y(v.top.w) - px(3), "BOC", "#000", "end")}${txt(X(v.rs), v.dir > 0 ? y(bars[v.rs].l) + f + px(8) : y(bars[v.rs].h) - px(10), "S2", k, "middle")}` + upTo(v.actions.slice(1)).map(i => dot(i, v.dir, k)).join("") + upTo(v.bocAt).map(i => txt(X(i), y(v.top.w) + f / 3, "×", "#000", "middle")).join("");
+    }
+  const now = r.bars[kl];
+  if (S.fib && now?.fib) {
+    const fb = now.fib,
+      same = q => q && q.p0 === fb.p0 && q.p100 === fb.p100;
+    let st = kl;
+    while (st > 0 && same(r.bars[st - 1].fib)) st--;
+    over += [["p0", "0"], ["l618", `${fxFibName(tf)} · ${fb.state}`], ["p100", "100"], ["fc27", "−27 FC"], ["fc68", "−68 FC"]].map(([q, l]) => `<path d="M${L(st)},${y(fb[q])}H${Rt(kl)}" stroke="#3a2a00" stroke-width="${q === "l618" ? 1.5 : 1}"${q === "p0" || q === "p100" ? "" : ` stroke-dasharray="5 3"`}/>${txt(Rt(kl) - px(3), y(fb[q]) - px(3), l, "#3a2a00", "end")}`).join("");
+  }
+  if (S.room && now)
+    for (const [cs, ar] of [[now.room.up, "↑"], [now.room.dn, "↓"]])
+      if (cs) over += `<path d="M${L(cs.at)},${y(cs.p)}H${Rt(kl)}" stroke="#111" stroke-width="1.5" stroke-dasharray="2 3"/>${txt(Rt(kl) - px(3), y(cs.p) - px(3), `CS ${ar} ${cs.inner ? "inner " : ""}${cs.kind} · ${cs.tapped ? "tapped" : "room"}`, "#111", "end")}`;
+  return { under, over };
+}
 function fxPlot(d) {
   const tf = fxTfNow(d),
     bars = d.bars[tf],
@@ -2277,21 +2344,22 @@ function fxPlot(d) {
     R = Math.round(60 * K),
     T = Math.round(10 * K),
     Bm = Math.round(20 * K),
-    ps = fxFilterOn() ? fxValid(d) : [],
-    w = ps.find(p => p.key === labSel.fxPer);
+    w = (fxFilterOn() ? fxValid(d) || [] : []).find(p => p.key === labSel.fxPer);
+  const why = w ? fxWhy(d, w) : null;
   if (!fxView) {
     const n = Math.min(len, FX_SPAN[tf]);
     fxView = { i0: len - n, n };
     if (w) {
-      // the picked period, filling about two thirds of the chart: more of the run-up before it than of what came
-      // after, and one valid now at the right. On the weekly chart a continuation shows whole, from its first leg; on
-      // the daily and 4H that would be months of candles, so there the period itself is what is fitted
+      // the picked period with this timeframe's own patterns from their start, filling a bit over half the chart:
+      // room on the right for the names of the levels (one valid now sits at the right)
       const now = w.to === Infinity,
-        a = Math.min(len - 1, fxCnt(bars, w.from), w.bm && tf === "W" ? fxFirst(bars, w.bm.pts[0][0]) : Infinity, w.rev && tf === "W" ? fxFirst(bars, Math.min(w.rev.headT, ...w.rev.zones.map(z => z.t))) : Infinity),
+        a = Math.min(len - 1, fxCnt(bars, w.from)),
         z = now ? len - 1 : Math.max(a, fxCnt(bars, w.to) - 1),
-        core = z - a + 1,
-        m = Math.max({ W: 40, D: 60, H4: 90 }[tf], Math.round(core * 1.5));
-      fxView = { i0: now ? z + Math.max(3, Math.round(m * 0.08)) + 1 - m : a - (m - core) * 0.6, n: m };
+        e0 = Math.min(a, ...why.filter(q => q.tf === tf).flatMap(q => q.items.flatMap(it => [...(it.conts || []).map(c => c.sw.i), ...(it.revs || []).map(r => Math.min(r.neckI, ...r.zones.map(zn => zn.s)))]))),
+        e = Math.min(e0, ...fxWhyHits(d, why, tf).filter(h => h.high && e0 - h.j < 250).map(h => h.j - 2)), // a higher timeframe's hit, when not far back
+        core = z - e + 1,
+        m = Math.max({ W: 30, D: 40, H4: 50 }[tf], Math.round(core * 1.8));
+      fxView = { i0: now ? z + Math.max(3, Math.round(m * 0.08)) + 1 - m : e - (m - core) * 0.3, n: m };
     }
   }
   const v = fxView;
@@ -2301,11 +2369,12 @@ function fxPlot(d) {
     B = bars.slice(s0, Math.max(s0, Math.floor(v.i0 + v.n + 0.5))),
     off = s0 - v.i0;
   if (v.lo == null && B.length) {
-    // the picked continuation's levels stay in view: all of them on the weekly chart, on the daily and 4H only the
-    // period's own level (a far 100 would squash the candles)
-    const lv = w?.rev ? (tf === "W" ? [w.rev.head, w.price] : [w.price]) : !w?.bm ? [] : tf === "W" ? [w.bm.fs, w.bm.p100, ...(w.bm.bocT === Infinity ? [] : [w.bm.boc])] : [w.price ?? w.fib ?? w.bm.fs],
-      a0 = Math.min(...B.map(b => b.l), ...lv),
-      a1 = Math.max(...B.map(b => b.h), ...lv),
+    // the picked period's near levels (an FS, an S1, the CS) stay in view when they are close to the candles
+    const c0 = Math.min(...B.map(b => b.l)),
+      c1 = Math.max(...B.map(b => b.h)),
+      near = (why || []).flatMap(q => q.items.flatMap(it => [...(it.conts || []).map(c => c.fs), ...(it.revs || []).map(z => z.zone), ...(it.cs ? [it.cs.p] : [])])).filter(p => p > c0 - (c1 - c0) && p < c1 + (c1 - c0)),
+      a0 = Math.min(c0, ...near),
+      a1 = Math.max(c1, ...near),
       r = a1 - a0 || 0.01;
     v.lo = a0 - r * 0.05;
     v.hi = a1 + r * 0.08;
@@ -2326,134 +2395,15 @@ function fxPlot(d) {
     return `<line x1="${x(i)}" x2="${x(i)}" y1="${y(Math.max(b.h, o))}" y2="${y(Math.min(b.l, o))}" stroke="#2e2e2e"/><rect x="${x(i) - bw / 2}" y="${top}" width="${bw}" height="${Math.max(1, y(Math.min(o, b.c)) - top)}" fill="${b.c >= pc ? "#4b77ef" : "#e75f61"}" stroke="#2e2e2e"/>`;
   }).join("");
   // only the picked period is marked (user, 2026-12-08, as the Invest chart): a band from its start to its end
-  const bands = (w ? [w] : [])
-    .map(p => {
-      const a = X(fxCnt(bars, p.from)) - dx / 2,
-        z = p.to === Infinity ? X(len - 1) + dx / 2 : X(fxCnt(bars, p.to)) - dx / 2;
-      return z > a && z > 0 && a < W - R ? `<rect x="${a}" y="${T}" width="${z - a}" height="${H - T - Bm}" fill="${FX_LVL_COL[p.lvl] || "#fff"}" fill-opacity="${p.lvl === "MS" ? 0.38 : 0.3}"><title>${p.lvl === "MS" ? "Filters match" : p.lvl === "IHS" ? "Weekly reversal" : p.price == null ? "Weekly continuation" : `Weekly continuation at the ${p.lvl} (${labFmt(p.price, dg)})`}: ${fxWhen(p.from)} to ${p.to === Infinity ? "now" : `${fxWhen(p.to)}, ${p.why}`}</title></rect>` : "";
-    })
-    .join("");
-  // the picked period's weekly continuation, drawn as the Invest chart draws its BM (so as the Patterns indicator
-  // does): the zone between the FS and the 100, FS solid from H1 and 100 dashed from L1 to the period's end with their
-  // names there, the BOC once it can be retested, the variant's level in the price column. Legs (4 and 5 dashed: still
-  // forming) and the BM tag on the weekly chart only
-  let bmLeg = "", // under the candles
-    bmSvg = "", // over them
-    axTag = ""; // in the price column
-  if (w?.bm && B.length) {
-    const col = FX_LVL_COL.BM,
-      // a weekly point on this timeframe: the candle inside that week with the high (or low)
-      at = (t, top) => {
-        let k = -1;
-        for (let i = fxFirst(bars, t); i < len && bars[i].t < t + 6.9 * 864e5; i++) if (k < 0 || (top ? bars[i].h > bars[k].h : bars[i].l < bars[k].l)) k = i;
-        return k < 0 ? Math.max(0, bars.findLastIndex(q => q.t <= t)) : k;
-      },
-      [st, h1, l1, top0] = w.bm.pts,
-      // an FS / 100 period has its own top: the body close as it stood at the touch, on the candle that made it
-      segTop = w.bm.topW != null,
-      top = segTop ? [top0[0], w.bm.topP] : top0,
-      ix = [at(st[0], false), at(h1[0], true), at(l1[0], false), segTop ? Math.max(0, bars.findLastIndex(q => q.t <= w.bm.topW)) : at(top0[0], true)],
-      end = w.to === Infinity ? len - 1 : Math.max(ix[2], bars.findLastIndex(q => q.t < w.to)),
-      a = X(end) + dx / 2, // the drawing's right end: the period's end
-      zx = X(ix[1]) - dx / 2, // the blue zone runs as far as the FS line: from H1's candle (user, 2026-12-08)
-      f = px(11),
-      yFs = y(w.bm.fs),
-      y100 = y(w.bm.p100),
-      yl = w.price == null ? NaN : y(w.price),
-      P = [st, h1, l1, top].map(([, q], k) => [X(ix[k]), y(q)]),
-      onW = tf === "W";
-    bmLeg = `<rect x="${zx}" y="${Math.min(yFs, y100)}" width="${Math.max(0, a - zx)}" height="${Math.abs(y100 - yFs)}" fill="${col}" fill-opacity=".12"/>`;
-    if (onW) {
-      bmLeg += `<path d="M${P.map(q => q.join(",")).join("L")}" fill="none" stroke="${col}" stroke-width="2"/>`;
-      const last = Math.min(w.bm.endT === Infinity ? len - 1 : bars.findLastIndex(q => q.t < w.bm.endT), segTop && w.to !== Infinity ? bars.findLastIndex(q => q.t <= w.to) : len - 1);
-      let k4 = -1,
-        k5 = -1;
-      for (let k = ix[3] + 1; k <= last; k++) if (k4 < 0 || bars[k].l < bars[k4].l) k4 = k;
-      for (let k = k4 + 1; k4 >= 0 && !w.bm.bos && k <= last; k++) if (k5 < 0 || bars[k].h > bars[k5].h) k5 = k;
-      if (k4 >= 0) bmLeg += `<path d="M${P[3].join(",")}L${X(k4)},${y(bars[k4].l)}${k5 >= 0 ? `L${X(k5)},${y(bars[k5].h)}` : ""}" fill="none" stroke="${col}" stroke-width="2" stroke-dasharray="6 4"/>`;
-    }
-    const tw = f * 2.2,
-      th = f * 1.45,
-      ty = P[3][1] - th - px(4),
-      yBoc = y(w.bm.boc),
-      iBoc = w.bm.bocAt == null ? ix[3] : at(w.bm.bocAt, true),
-      boc = w.bm.bocT <= Math.min(w.to, Date.now());
-    bmSvg = `<path d="M${X(ix[1]) - dx / 2},${yFs}H${a}" stroke="${col}" stroke-width="2"/><path d="M${X(ix[2]) - dx / 2},${y100}H${a}" stroke="${col}" stroke-width="1" stroke-dasharray="4 3"/>
-      <text x="${a + px(3)}" y="${yFs + f / 3}" style="font-size:${f}px" fill="${col}">FS</text><text x="${a + px(3)}" y="${y100 + f / 3}" style="font-size:${f}px" fill="${col}">100</text>
-      ${boc ? `<path d="M${X(iBoc) - dx / 2},${yBoc}H${a}" stroke="#000" stroke-width="1.5"/><text x="${a + px(3)}" y="${yBoc + f / 3}" style="font-size:${f}px" fill="#000">BOC</text>` : ""}
-      ${w.why === "new high" && w.bm.topP != null ? `<path d="M${X(ix[3]) - dx / 2},${y(w.bm.topP)}H${a}" stroke="#000" stroke-width="1" stroke-dasharray="2 3"/><text x="${a + px(3)}" y="${y(w.bm.topP) - px(4)}" style="font-size:${f}px" fill="#000">new high</text>` : ""}
-      ${w.fib != null ? `<path d="M${X(fxCnt(bars, w.from)) - dx / 2},${y(w.fib)}H${a}" stroke="${col}" stroke-width="1.5" stroke-dasharray="2 3"/><text x="${a + px(3)}" y="${y(w.fib) + f / 3}" style="font-size:${f}px" fill="${col}">${fxFib()}</text>` : ""}
-      ${onW ? `<rect x="${P[3][0] - tw / 2}" y="${ty}" width="${tw}" height="${th}" rx="${px(3)}" fill="${col}"/><text x="${P[3][0]}" y="${ty + th * 0.74}" text-anchor="middle" style="font-size:${f}px" fill="#fff">BM</text>` : ""}`;
-    if (yl > T && yl < H - Bm) axTag = `<rect x="${W - R + 1}" y="${yl - px(9)}" width="${R - 2}" height="${px(18)}" rx="${px(3)}" fill="${col}"/><text x="${W - R + px(6)}" y="${yl + px(4)}" style="font-size:${f}px" fill="#fff">${labFmt(w.price, dg)}</text>`;
+  let band = "";
+  if (w) {
+    const a = X(fxCnt(bars, w.from)) - dx / 2,
+      z = Math.max(a + px(3), w.to === Infinity ? X(len - 1) + dx / 2 : X(fxCnt(bars, w.to)) - dx / 2); // shorter than a candle here: a sliver
+    if (z > 0 && a < W - R) band = `<rect x="${a}" y="${T}" width="${z - a}" height="${H - T - Bm}" fill="#fff" fill-opacity=".3"><title>Every ticked option holds: ${fxWhen(w.from)} to ${w.to === Infinity ? "now" : `${fxWhen(w.to)}, ended by ${esc(w.why)}`}</title></rect>`;
   }
-  // the picked reversal, as the Invest Lab draws an IHS: its shoulder zones to the period's end, its head, S1's price tag
-  if (w?.rev && B.length) {
-    const col = FX_LVL_COL.IHS,
-      f = px(11),
-      a = X(w.to === Infinity ? len - 1 : Math.max(0, bars.findLastIndex(q => q.t < w.to))) + dx / 2,
-      inWk = (t, top) => (k => (k < 0 ? 0 : k))(bars.reduce((m, q, i) => (q.t >= t && q.t < t + 6.9 * 864e5 && (m < 0 || (top ? q.h > bars[m].h : q.l < bars[m].l)) ? i : m), -1)),
-      hx = X(inWk(w.rev.headT, false)),
-      bx = X(inWk(w.rev.hiT, true)),
-      yl = y(w.price);
-    bmLeg = w.rev.zones.map(z => `<rect x="${X(fxFirst(bars, z.t)) - dx / 2}" y="${Math.min(y(z.zb), y(z.zw))}" width="${Math.max(0, a - X(fxFirst(bars, z.t)) + dx / 2)}" height="${Math.max(1, Math.abs(y(z.zw) - y(z.zb)))}" fill="${col}" fill-opacity=".18" stroke="${col}" stroke-opacity=".5"/>`).join("");
-    bmSvg = `<path d="M${hx - dx},${y(w.rev.head)}H${hx + dx}" stroke="${col}" stroke-width="2"/><text x="${hx}" y="${y(w.rev.head) + f * 1.3}" text-anchor="middle" style="font-size:${f}px" fill="${col}">IHS</text>
-      <path d="M${X(fxCnt(bars, w.from)) - dx / 2},${yl}H${a}" stroke="${col}" stroke-width="2"/><text x="${a + px(3)}" y="${yl + f / 3}" style="font-size:${f}px" fill="${col}">S1</text>
-      ${w.rev.fib != null ? `<path d="M${hx},${y(w.rev.hb)}L${bx},${y(w.rev.hi)}" stroke="${col}" stroke-width="1" stroke-dasharray="4 3"/><path d="M${bx},${y(w.rev.fib)}H${a}" stroke="${col}" stroke-width="1.5" stroke-dasharray="2 3"/><text x="${a + px(3)}" y="${y(w.rev.fib) + f / 3}" style="font-size:${f}px" fill="${col}">${fxS1Fib()}</text>` : ""}`;
-    if (yl > T && yl < H - Bm) axTag = `<rect x="${W - R + 1}" y="${yl - px(9)}" width="${R - 2}" height="${px(18)}" rx="${px(3)}" fill="${col}"/><text x="${W - R + px(6)}" y="${yl + px(4)}" style="font-size:${f}px" fill="#fff">${labFmt(w.price, dg)}</text>`;
-  }
-  // the MS line, on its own timeframe only: drawn while this chart's timeframe has its MS filter ticked
-  const rank = FX_TF.findIndex(q => q[0] === tf),
-    pts = (labSel.fxMs || {})[tf] ? (tf === "W" && fxLook() ? fxLookLine(d, w) : d.line[tf]).map(q => [fxFirst(bars, q.t), q.p]) : [],
-    seg = pts.filter((q, j) => (pts[j + 1]?.[0] ?? q[0]) >= s0 && (pts[j - 1]?.[0] ?? q[0]) <= s0 + B.length),
-    lines = seg.length > 1 ? `<polyline fill="none" stroke="#fff" stroke-opacity=".4" stroke-width="${px(1.6)}" stroke-linejoin="round" points="${seg.map(([j, p]) => `${X(j)},${y(p)}`).join(" ")}"><title>${FX_TF[rank][2]} MS</title></polyline>` : "";
-  // Room ticked (user, 2026-12-08: "show it on the chart", "only the selected one"): the picked period's daily counter
-  // structure, on the daily and 4H charts, drawn as the Invest chart's CS line
-  let csSvg = "";
-  if (labSel.fxRoom && w && tf !== "W" && B.length) {
-    const runs = [];
-    for (const q of fxRoom(d).csAt) {
-      const c = runs[runs.length - 1];
-      if (c && c.p === q.p) continue;
-      if (c) c.to = q.t;
-      runs.push({ p: q.p, at: q.end, from: q.t, to: Infinity });
-    }
-    // the CS the period had (the one that ended it too)
-    const vis = runs.filter(r => r.p != null && r.to > B[0].t && r.from < B[B.length - 1].end && r.from <= w.to && r.to > w.from);
-    csSvg = vis
-      .map((r, i) => {
-        const a = X(fxCnt(bars, r.at)) - dx, // from the structure's own candle
-          end = Math.min(r.to, w.to),
-          z = end === Infinity ? X(len - 1) + dx / 2 : X(fxCnt(bars, end)) - dx / 2;
-        return `<path d="M${a},${y(r.p)}H${z}" stroke="#111" stroke-width="1.5" stroke-dasharray="2 3"><title>D CS ${labFmt(r.p, dg)}</title></path>${i === vis.length - 1 ? `<text x="${Math.max(a, 0) + px(4)}" y="${y(r.p) - px(4)}" style="font-size:${px(11)}px" fill="#111">D CS</text>` : ""}`;
-      })
-      .join("");
-  }
-  // the 4H pattern that holds the picked period (user, 2026-12-08), on the 4H chart: a continuation's legs and FS (no 100: user, 2026-12-08),
-  // a reversal's shoulder zones and head, to where it or the period ends
-  let h4Leg = "", // under the candles
-    h4Svg = ""; // over them
-  if (w && tf === "H4" && fxH4On() && B.length) {
-    const col = FX_LVL_COL.BM,
-      f = px(11),
-      seen = new Set();
-    for (const s of fxH4Spans(d)) {
-      const id = `${s.from}|${s.to}|${s.low}`;
-      if (s.from >= w.to || s.to <= w.from || s.low < (w.start ?? w.from) || s.blk >= (w.start ?? w.from) || seen.has(id)) continue;
-      seen.add(id);
-      const end = Math.min(s.to, w.to),
-        a = end === Infinity ? X(len - 1) + dx / 2 : X(fxCnt(bars, end)) - dx / 2,
-        tag = (yy, l) => `<text x="${a + px(3)}" y="${yy + f / 3}" style="font-size:${f}px" fill="${col}">${l}</text>`;
-      if (s.bm) {
-        const P = s.bm.pts.map(([t, q]) => [X(fxFirst(bars, t)), y(q)]);
-        h4Leg += `<path d="M${P.map(q => q.join(",")).join("L")}" fill="none" stroke="${col}" stroke-width="1.5"/>`;
-        h4Svg += `<path d="M${P[1][0]},${y(s.bm.fs)}H${a}" stroke="${col}" stroke-width="1.5"/>${tag(y(s.bm.fs), "4H FS")}`;
-      } else {
-        const hx = X(fxFirst(bars, s.low));
-        h4Leg += s.zones.map(z => (zx => `<rect x="${zx}" y="${Math.min(y(z.zb), y(z.zw))}" width="${Math.max(0, a - zx)}" height="${Math.max(1, Math.abs(y(z.zw) - y(z.zb)))}" fill="${col}" fill-opacity=".18" stroke="${col}" stroke-opacity=".5"/>`)(X(fxFirst(bars, z.t)) - dx / 2)).join("");
-        h4Svg += `<path d="M${hx - dx},${y(s.head)}H${hx + dx}" stroke="${col}" stroke-width="2"/><text x="${hx}" y="${y(s.head) + f * 1.3}" text-anchor="middle" style="font-size:${f}px" fill="${col}">4H IHS</text>`;
-      }
-    }
-  }
+  // with an Analysis: only what the picked period's options rest on (none picked: bare candles). Without one: the
+  // engine's whole read at the last candle in view, when switched on (user, 2026-12-10)
+  const eng = !B.length ? { under: "", over: "" } : why ? fxWhySvg(d, why, w, { tf, bars, len, X, y, dx, px }) : !fxFilterOn() && fxEng().on ? fxEngSvg(d, tf, { bars, len, s0, n: B.length, X, y, dx, px, dg }) : { under: "", over: "" };
   // round prices at least 55 screen pixels apart
   const yt = [],
     raw = ((hi - lo) * px(55)) / (H - T - Bm),
@@ -2473,12 +2423,12 @@ function fxPlot(d) {
     const xx = x(i) - dx / 2;
     if (!marks.length || xx - marks[marks.length - 1][0] >= px(70)) marks.push([xx, part(b.t)[1]]);
   });
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${FX_TF[rank][1]} candles of ${esc(labSel.fxPair)}" style="display:block;background:#9c9c9c;border-radius:6px;--line:rgba(0,0,0,.14);--muted:#2b2b2b">
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${FX_TFN[tf][1]} candles of ${esc(labSel.fxPair)}" style="display:block;background:#9c9c9c;border-radius:6px;--line:rgba(0,0,0,.14);--muted:#2b2b2b">
   <style>#fxChartBox line,#fxChartBox rect{vector-effect:non-scaling-stroke}</style>
   ${yt.map(p => `<line x1="0" x2="${W - R}" y1="${y(p)}" y2="${y(p)}" stroke="var(--line)"/><text x="${W - R + px(6)}" y="${y(p) + px(4)}" style="font-size:${px(11)}px" fill="var(--muted)">${p.toFixed(dg)}</text>`).join("")}
   ${marks.map(([xx, l]) => `<line x1="${xx}" x2="${xx}" y1="${T}" y2="${H - Bm}" stroke="var(--line)" stroke-dasharray="2 3"/><text x="${xx + px(3)}" y="${H - px(6)}" style="font-size:${px(11)}px" fill="var(--muted)">${l}</text>`).join("")}
   <defs><clipPath id="fxClip"><rect x="0" y="${T}" width="${W - R}" height="${H - T - Bm}"/></clipPath></defs>
-  <g clip-path="url(#fxClip)">${bands}${bmLeg}${h4Leg}${candles}${lines}${csSvg}${bmSvg}${h4Svg}</g>${axTag}
+  <g clip-path="url(#fxClip)">${band}${eng.under}${candles}${eng.over}</g>
   <line id="fxCross" x1="-10" x2="-10" y1="${T}" y2="${H - Bm}" stroke="var(--muted)" stroke-dasharray="3 3" pointer-events="none"/>
   <g id="fxCrossY" visibility="hidden" pointer-events="none"><line x1="0" x2="${W - R}" y1="0" y2="0" stroke="var(--muted)" stroke-dasharray="3 3"/><rect x="${W - R + 1}" y="${-px(9)}" width="${R - 2}" height="${px(18)}" rx="${px(3)}" fill="#d1d4dc"/><text x="${W - R + px(6)}" y="${px(4)}" style="font-size:${px(11)}px" fill="#131722"></text></g></svg>`;
 }
@@ -2554,14 +2504,14 @@ function fxPlotBind(d) {
     const cx = (W - R) * ((a.i - fxView.i0 + 0.5) / fxView.n),
       b = bars[a.i];
     if (cross) cross.setAttribute("x1", cx), cross.setAttribute("x2", cx);
-    // the candle's time and every timeframe's MS then (as known at its start: turns at closes before it)
-    const msAt = FX_TF.map(([tf, , short]) => {
-      const q = d.ms[tf].find(z => z.from <= b.t && b.t < z.to);
-      return q ? `${short} <b style="color:${q.dir === 1 ? "#4b77ef" : "#e75f61"}">${q.dir === 1 ? "▲" : "▼"}</b>` : "";
-    })
-      .filter(Boolean)
-      .join(" ");
-    if (info) info.innerHTML = `${fxWhen(b.t)}${msAt ? ` · MS ${msAt}` : ""}`;
+    // the candle's time and the engine's facts at its close (with a lookback: only once Analysis has read them)
+    const tf = fxTfNow(d),
+      look = fxEngLook(tf),
+      job = look ? d.facts?.[`${tf}|${look}|${fxFibOf(tf)}`] : null,
+      eg = !look ? fxEngAll(d, tf).bars[a.i] : job?.done ? job.out[a.i] : null,
+      ar = q => (q > 0 ? `<b style="color:#4b77ef">▲</b>` : q < 0 ? `<b style="color:#e75f61">▼</b>` : "–"),
+      rm = cs => (!cs ? "free" : cs.tapped ? "tapped" : "yes");
+    if (info) info.innerHTML = `${fxWhen(b.t)}${eg ? ` · MS ${ar(eg.ms)} trend ${ar(eg.trend)}${eg.fib ? ` · fib ${eg.fib.state}` : ""} · room ↑ ${rm(eg.room.up)} ↓ ${rm(eg.room.dn)}` : ""}`;
   };
   box.onpointerleave = () => {
     $("#fxCrossY")?.setAttribute("visibility", "hidden");
@@ -2577,17 +2527,23 @@ function fxHistory(signed) {
     d = fxData[pair],
     ready = d && !d.loading && !d.err,
     tf = labSel.fxTf || "D";
-  let per = "";
+  let per = "",
+    whyHtml = "";
   if (ready && fxFilterOn()) {
     const ps = fxValid(d),
-      MAX = 300;
+      MAX = 300,
+      w = ps && ps.find(p => p.key === labSel.fxPer);
+    // the picked period: what every ticked option rests on when it starts (the chart draws the same)
+    if (w) whyHtml = `<p class="hint" style="margin:8px 0 4px">What holds from ${fxWhen(w.from)}. The chart draws this timeframe and the ones above it; click a timeframe to see its chart.</p><table class="invtab" style="margin-bottom:8px"><tbody>${fxWhy(d, w).flatMap(q => q.items.map((it, j) => `<tr${fxTfIdx(q.tf) > fxTfIdx(tf) ? ` style="opacity:.55" title="Drawn on the ${FX_TFN[q.tf][1]} chart"` : ""}><td style="white-space:nowrap">${j ? "" : `<button type="button" class="btn small ghost" data-fxgo="${q.tf}" title="Show the ${FX_TFN[q.tf][1]} chart">${FX_TFN[q.tf][1]}</button>`}</td><td style="white-space:nowrap">${esc(it.name)}</td><td>${esc(it.text)}</td></tr>`)).join("")}</tbody></table>`;
     per = `<div class="panel"><h2>Valid periods</h2>${
-      ps.length
-        ? `<p class="hint">${ps.length} on ${esc(pair)}${ps.length > MAX ? `, the last ${MAX} shown` : ""}. Click one to see it on the chart.</p><div class="invscanlist"><table class="invtab"><thead><tr>${fxPatOn() ? `<th>${fxH4On() ? "Weekly – 4H" : "Variant"}</th>${fxSws().length > 1 ? `<th class="c-x">Swings</th>` : ""}<th class="c-x">Level</th>${fxFib() ? `<th class="c-x">Fib ${fxFib()}</th>` : ""}` : ""}<th>Valid from</th><th>Until</th><th class="c-x">Ended by</th></tr></thead><tbody>${ps
-            .slice(0, MAX)
-            .map(p => `<tr class="clickrow${p.key === labSel.fxPer ? " sel" : ""}" data-fxper="${p.key}" tabindex="0"${p.why ? ` title="Ended by: ${esc(p.why)}"` : ""}>${fxPatOn() ? `<td><i style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;background:${FX_LVL_COL[p.lvl]}"></i>${p.lvl === "BM" ? "Continuation" : p.lvl === "IHS" ? (p.rev.s2 ? "Reversal S2" : "Reversal") : p.lvl}${p.h4 ? ` – ${p.h4}` : ""}</td>${fxSws().length > 1 ? `<td class="c-x">${p.sw === "inner" ? "Inner" : "Outer"}</td>` : ""}<td class="num c-x">${p.price == null ? "–" : labFmt(p.price, digitsOf(d.bars.W))}</td>${fxFib() ? `<td class="num c-x">${p.fib == null ? "–" : labFmt(p.fib, digitsOf(d.bars.W))}</td>` : ""}` : ""}<td>${fxWhen(p.from)}</td><td>${p.to === Infinity ? "<b>valid now</b>" : fxWhen(p.to)}</td><td class="c-x">${p.why}</td></tr>`)
-            .join("")}</tbody></table></div>`
-        : `<p class="hint">No time on ${esc(pair)} where every ticked filter holds.</p>`
+      !ps
+        ? `<p class="hint" id="fxFacts">Reading the lookback… ${esc(d.factsBusy || "")}</p>`
+        : ps.length
+          ? `<p class="hint">${ps.length} on ${esc(pair)}${ps.length > MAX ? `, the last ${MAX} shown` : ""}. Click one to see it on the chart.</p><div class="invscanlist"><table class="invtab"><thead><tr><th>Valid from</th><th>Until</th><th class="c-x">Ended by</th></tr></thead><tbody>${ps
+              .slice(0, MAX)
+              .map(p => `<tr class="clickrow${p.key === labSel.fxPer ? " sel" : ""}" data-fxper="${p.key}" tabindex="0"><td>${fxWhen(p.from)}</td><td>${p.to === Infinity ? "<b>valid now</b>" : fxWhen(p.to)}</td><td class="c-x">${esc(p.why)}</td></tr>`)
+              .join("")}</tbody></table></div>`
+          : `<p class="hint">No time on ${esc(pair)} where every ticked option holds.</p>`
     }</div>`;
   }
   return {
@@ -2596,10 +2552,11 @@ function fxHistory(signed) {
       ? `${per ? `<div class="invsplit fx">${per}<div class="invchartcol">` : ""}<div class="panel" ${fxFull ? `style="position:fixed;inset:0;z-index:100;margin:0;border-radius:0;overflow:auto"` : ""}><div class="invtools"><span class="eyebrow">${esc(pair)}</span>
         <div class="segs" role="radiogroup" aria-label="Candles">${FX_TF.map(([k, , s]) => `<label class="seg"><input type="radio" name="fxTf" value="${k}" ${tf === k ? "checked" : ""}><span>${s}</span></label>`).join("")}</div>
         <button type="button" class="btn small ghost" id="fxFit" title="Fit: the picked period, else the latest candles (double-click the chart does the same)">Fit</button>
-        <button type="button" class="btn small ${fxFull ? "" : "ghost"}" id="fxFull" title="${fxFull ? "Exit full screen (Esc)" : "Full screen"}" aria-label="Full screen" aria-pressed="${fxFull}">⛶</button></div>
-        <p id="fxInfo" class="hint num">Scroll to zoom · drag to move · drag the prices to stretch · double-click to reset</p>
+        <button type="button" class="btn small ${fxFull ? "" : "ghost"}" id="fxFull" title="${fxFull ? "Exit full screen (Esc)" : "Full screen"}" aria-label="Full screen" aria-pressed="${fxFull}">⛶</button>
+        ${fxFilterOn() ? "" : `<label class="seg" title="Draw everything the engine reads on this chart, as it stood at the last candle in view"><input type="checkbox" id="fxEngOn" ${fxEng().on ? "checked" : ""}/><span>Engine</span></label>${fxEng().on ? FX_ENG.map(([k, l]) => `<label class="seg"><input type="checkbox" data-fxeng="${k}" ${fxEng()[k] ? "checked" : ""}/><span>${l}</span></label>`).join("") : ""}`}</div>
+        ${whyHtml}<p id="fxInfo" class="hint num">Scroll to zoom · drag to move · drag the prices to stretch · double-click to reset</p>
         <div style="position:relative"><div id="fxChartBox" style="touch-action:none;cursor:crosshair;user-select:none"></div>
-        <div style="position:absolute;right:6px;bottom:6px;display:flex;gap:4px"><label class="seg" title="Each candle opens at the previous close"><input type="checkbox" id="fxNoGap" ${labSel.fxNoGap !== false ? "checked" : ""}/><span style="padding:3px 10px;font-size:12px">No gaps</span></label></div></div>${fxFilterOn() ? "" : `<p class="hint">Tick a filter in Analysis to see when it holds.</p>`}</div>${per ? "</div></div>" : ""}`
+        <div style="position:absolute;right:6px;bottom:6px;display:flex;gap:4px"><label class="seg" title="Each candle opens at the previous close"><input type="checkbox" id="fxNoGap" ${labSel.fxNoGap !== false ? "checked" : ""}/><span style="padding:3px 10px;font-size:12px">No gaps</span></label></div></div>${fxFilterOn() ? (whyHtml ? "" : `<p class="hint">Click a period to see what it rests on.</p>`) : `<p class="hint">Add a timeframe in Analysis and tick its options to see when they hold.</p>`}</div>${per ? "</div></div>" : ""}`
       : "",
   };
 }
@@ -2615,13 +2572,18 @@ function fxHistoryBind(v, signed) {
   fxPlotBind(d);
   v.querySelector("#fxNoGap").onchange = e => ((labSel.fxNoGap = e.target.checked), go()); // the view stays as it is
   v.querySelector("#fxFull").onclick = () => fxFullSet(!fxFull);
+  if (v.querySelector("#fxEngOn")) v.querySelector("#fxEngOn").onchange = e => ((labSel.fxEng = { ...fxEng(), on: e.target.checked }), go());
+  v.querySelectorAll("[data-fxeng]").forEach(i => (i.onchange = () => ((labSel.fxEng = { ...fxEng(), [i.dataset.fxeng]: i.checked }), go())));
+  v.querySelectorAll("[data-fxgo]").forEach(b => (b.onclick = () => ((labSel.fxTf = b.dataset.fxgo), (fxView = null), go())));
   v.querySelector("#fxFit").onclick = () => ((fxView = null), labRender());
   v.querySelectorAll("[data-fxper]").forEach(
     tr =>
       (tr.onclick = tr.onkeydown = e => {
         if (e.type === "keydown" && e.key !== "Enter") return;
-        const p = fxValid(d).find(q => q.key === tr.dataset.fxper);
-        labSel.fxPer = p.key === labSel.fxPer ? null : p.key; // again: unpick it
+        labSel.fxPer = tr.dataset.fxper === labSel.fxPer ? null : tr.dataset.fxper; // again: unpick it
+        // a picked period opens on the lowest timeframe with a ticked option: the chart that draws all of them
+        const low = fxA().rows.filter(r => fxRowTests(r, 1).length).sort((a, b) => fxTfIdx(b.tf) - fxTfIdx(a.tf))[0];
+        if (labSel.fxPer && low) labSel.fxTf = low.tf;
         fxView = null;
         go();
       })
@@ -2632,10 +2594,32 @@ function labRender() {
   const v = $("#view-lab");
   const fxTab = labSel.fxTab || "bt",
     signed = typeof SB !== "undefined" && SB,
-    fxMs = labSel.fxMs || {}; // timeframe -> 1 bullish / -1 bearish / 0 off
+    A = fxA();
   labSel.fxPair ||= labSel.pair || "EURUSD";
   const hist = fxTab === "ticker" ? fxHistory(signed) : null,
-    listY = v.querySelector(".invscanlist")?.scrollTop || 0;
+    listY = v.querySelector(".invscanlist")?.scrollTop || 0,
+    rows = FX_TF.map(([tf]) => A.rows.find(r => r.tf === tf)).filter(Boolean), // top down, whatever order they were added in
+    pat = A.dir > 0 ? ["BM", "IHS"] : ["BW", "HS"],
+    sumOf = r => [...fxRowTests(r, A.dir).map(q => q.name), fxRowLook(r) ? `lookback ${fxRowLook(r)}` : ""].filter(Boolean).join(" · "),
+    // one of a group (click the ticked one again to clear) / a plain tick
+    one = (r, k, val, l, tip) => `<label class="seg"${tip ? ` title="${tip}"` : ""}><input type="checkbox" data-fxr="${r.tf}" data-k="${k}" data-v="${val}" ${String(r[k] ?? "") === String(val) ? "checked" : ""}/><span>${l}</span></label>`,
+    tick = (r, k, l, on, tip) => `<label class="seg"${tip ? ` title="${tip}"` : ""}><input type="checkbox" data-fxr="${r.tf}" data-k="${k}" ${on ? "checked" : ""}/><span>${l}</span></label>`,
+    field = (l, body) => `<div class="f"><span>${l}</span><div class="segs">${body}</div></div>`,
+    side = (c, a, l) => `<b style="color:${c};font-size:.8em;margin-right:5px" aria-hidden="true">${a}</b>${l}`,
+    both = (r, k) => one(r, k, 1, side("#4b77ef", "▲", "Bullish")) + one(r, k, -1, side("#e75f61", "▼", "Bearish")),
+    rowHtml = r => {
+      const was = v.querySelector(`#fxRow${r.tf}`);
+      return `<details class="subsec" id="fxRow${r.tf}"${(was ? was.open : true) ? " open" : ""}><summary><span>${FX_TFN[r.tf][1]}</span><span class="sumval">${esc(sumOf(r))}</span></summary><div class="wgrp"><div class="fxrow">
+        <div class="f"><span>Lookback (candles)</span><input type="number" data-fxr="${r.tf}" data-k="look" min="5" step="1" inputmode="numeric" placeholder="All history" value="${esc(String(r.look ?? ""))}" style="width:8em" aria-label="${FX_TFN[r.tf][1]} lookback in candles" title="Every candle is read as a chart there shows it with Start N candles back set to this. Empty: all history"/></div>
+        ${field("Market structure", both(r, "ms"))}${field("Trend", both(r, "trend"))}
+        ${field(`Continuation (${pat[0]})`, one(r, "cont", "valid", "Valid", "From the close that makes it valid until it is broken or replaced") + one(r, "cont", "fs", "At the FS", "The FS was touched, and no BOC touch since without a new action") + one(r, "cont", "100", "At the 100", "The 100 was touched, and no BOC touch since without a new action"))}
+        ${field(`Reversal (${pat[1]})`, one(r, "rev", "valid", "Valid", "From the close above the neck until it ends") + one(r, "rev", "s2", "S2", "After the pullback into the S1 zone, and no BOC touch since without a new action"))}
+        ${field("Room", tick(r, "room", "Room", r.room, "No structure against the trade, or the closest one is not tapped"))}
+        <div class="f"><span>&nbsp;</span><button type="button" class="btn small ghost" data-fxdel="${r.tf}">Remove</button></div></div>
+        ${r.cont || r.rev ? `<div class="fxnest" role="group" aria-label="${FX_TFN[r.tf][1]} patterns"><b class="fxtag">Patterns</b>${field("From", tick(r, "outer", "Outer", r.outer !== false, "Patterns of the outer structure") + tick(r, "inner", "Inner", !!r.inner, "Patterns inside one leg of the outer structure"))}${r.rev ? field("Confirmed by", one(r, "conf", "BOS", "BOS") + one(r, "conf", "SoM", "SoM")) : ""}</div>` : ""}
+        <div class="fxnest" role="group" aria-label="${FX_TFN[r.tf][1]} fib"><b class="fxtag">Fib</b><div class="f"><span>Level (%)</span><input type="number" data-fxr="${r.tf}" data-k="fib" min="1" max="99" step="0.1" inputmode="decimal" placeholder="Off" value="${fxFibPct(r) || ""}" style="width:7em" aria-label="${FX_TFN[r.tf][1]} fib level in percent" title="Fill in a level, 61.8 for example: the outer fib on the trade's side must be active at it. Empty: fib is not used"/></div><span class="hint" style="margin:0;align-self:end">${fxFibPct(r) ? `Holds while the ${fxFibName(r.tf)} was touched, with no BOS or BOC touch since.` : "Fill in a level to use the fib."}</span></div>
+      </div></details>`;
+    };
   v.innerHTML = `<nav class="invnav" role="tablist" aria-label="Forex lab">${[
     ["bt", "Backtest"],
     ["ticker", "History"],
@@ -2643,59 +2627,28 @@ function labRender() {
   ]
     .map(([k, l]) => `<button role="tab" type="button" data-fxtab="${k}" aria-selected="${k === fxTab}">${l}</button>`)
     .join("")}</nav>${hist ? hist.bar : ""}
-    <details class="panel" id="fxFoldA"${(v.querySelector("#fxFoldA")?.open ?? true) ? " open" : ""}><summary style="cursor:pointer;font-family:var(--display);font-stretch:85%;font-weight:600;font-size:16px"><span style="margin-left:4px">Analysis</span><span class="sumval" style="margin-left:12px">${
-      [...FX_TF.filter(([tf]) => fxMs[tf]).map(([tf, , s]) => `${s} ${fxMs[tf] === 1 ? "bullish" : "bearish"}`), fxContSum() && `W ${fxContSum()}`, labSel.fxRoom && "D room", fxH4On() && `4H ${[fxH4().cont && "continuation", fxH4().rev && "reversal"].filter(Boolean).join(" / ")}`].filter(Boolean).join(" · ") || "no filters"
-    }</span></summary><div style="height:14px"></div>
-      ${FX_TF.map(([tf, name]) => {
-        const was = v.querySelector(`#fxMs${tf}`),
-          on = fxMs[tf] || 0,
-          sum = [on ? (on === 1 ? "MS bullish" : "MS bearish") : "", tf === "W" ? fxContSum() : "", tf === "D" && labSel.fxRoom ? "Room" : "", tf === "H4" && fxH4().cont ? "Continuation" : "", tf === "H4" && fxH4().rev ? "Reversal" : ""].filter(Boolean).join(" · "),
-          h4 =
-            tf !== "H4"
-              ? ""
-              : `<div class="f"><span>Pattern</span><div class="segs" role="group" aria-label="4 Hour pattern (either one)"><label class="seg" title="A 4H continuation, from a touch of its FS until it ends"><input type="checkbox" name="fxH4" value="cont" ${fxH4().cont ? "checked" : ""}/><span>Continuation</span></label><label class="seg" title="A 4H reversal (inverse head and shoulders) is live: from the 4H close that breaks its neck until it completes or ends"><input type="checkbox" name="fxH4" value="rev" ${fxH4().rev ? "checked" : ""}/><span>Reversal</span></label></div></div>${fxH4On() ? `<div class="f"><span>Scale in</span><div class="segs"><label class="seg" title="Also the patterns after the first one. Off: only the first 4H pattern since the period's lowest point"><input type="checkbox" id="fxH4Scale" ${fxH4Scale() ? "checked" : ""}/><span>Scale in</span></label></div></div><div class="f"><span>Max size (candles)</span><input type="number" id="fxH4Max" min="0" step="1" inputmode="numeric" placeholder="any" value="${esc(String(fxH4Max() || ""))}" style="width:6em" aria-label="Most 4H candles a 4H pattern may span" title="The most 4H candles the last leg may take: a continuation from L1 to the candle it appears in, a reversal from its head to the close that breaks the neck. Bigger ones are ignored. Empty: any size"/></div>` : ""}`,
-          room =
-            tf !== "D"
-              ? ""
-              : `<div class="f"><span>Room</span><div class="segs"><label class="seg" title="The closest daily structure above price in the last legs is not tapped"><input type="checkbox" id="fxRoom" ${labSel.fxRoom ? "checked" : ""}/><span>Room</span></label></div></div>${labSel.fxRoom ? `<div class="f"><span>Legs back</span><input type="number" id="fxLegs" min="1" max="12" step="1" value="${fxLegs()}" style="width:5em" aria-label="Daily legs back"/></div>` : ""}`,
-          // weekly: the continuation (a bullish M: leg 1 up, leg 2 down, leg 3 closing above leg 1's high), alone or at its FS / 100
-          pat =
-            tf !== "W"
-              ? ""
-              : `<div class="f"><span>Pattern</span><div class="segs"><label class="seg" title="Filter on a weekly pattern: ticking it shows the patterns to pick from"><input type="checkbox" id="fxPat" ${labSel.fxPat ? "checked" : ""}/><span>Pattern</span></label>${labSel.fxPat ? `<i class="fxsep" aria-hidden="true"></i><label class="seg" title="A weekly continuation is live: from the weekly close that makes it until it ends"><input type="checkbox" id="fxCont" ${labSel.fxCont ? "checked" : ""}/><span>Continuation</span></label><label class="seg" title="A weekly reversal (inverse head and shoulders) is live: from the weekly close that breaks its neck until it completes or ends"><input type="checkbox" id="fxRev" ${labSel.fxRev ? "checked" : ""}/><span>Reversal</span></label>` : ""}</div></div>
-            ${fxContOn() ? `<div class="fxnest" role="group" aria-label="Weekly continuation"><b class="fxtag">Continuation</b><div class="f"><span>Swings</span><div class="segs" role="group" aria-label="Swings (either one)">${[["outer", "Outer", "Swings of the market structure (candle-colour highs and lows)"], ["inner", "Inner", "Swings of the line chart (closes only)"]].map(([k, l, ti]) => `<label class="seg" title="${ti}"><input type="checkbox" name="fxSw" value="${k}" ${fxSws().includes(k) ? "checked" : ""}/><span>${l}</span></label>`).join("")}</div></div>${fxSws().includes("inner") ? `<div class="f"><span>Leg 3</span><div class="segs"><label class="seg" title="Inner swings: leg 3 has to close above H1's wick, not just above its close (outer swings always need this)"><input type="checkbox" id="fxWick3" ${labSel.fxWick3 ? "checked" : ""}/><span>Above H1's wick</span></label></div></div>` : ""}<div class="f"><span>Variants</span><div class="segs" role="group" aria-label="Variants (either one)">${["FS", "100"].map(k => `<label class="seg" title="From a touch of the continuation's ${k} (read on the 4H)"><input type="checkbox" name="fxLvl" value="${k}" ${fxLvls().includes(k) ? "checked" : ""}/><span>${k}</span></label>`).join("")}</div></div><div class="f"><span>Fib zone</span><input type="number" id="fxFib" min="0" max="100" step="any" inputmode="decimal" placeholder="any" value="${esc(String(labSel.fxFib ?? ""))}" style="width:6em" aria-label="How far the correction has to come" title="How far the correction has to come: the continuation only counts while price has come into its fib zone, from this level down (0 = the top, 100 = the continuation's 100). Empty: no matter how far"/></div>${fxLvls().includes("FS") ? `<div class="f"><span>FS inside fib</span><input type="number" id="fxFsFib" min="0" max="100" step="any" inputmode="decimal" placeholder="any" value="${esc(String(labSel.fxFsFib ?? ""))}" style="width:6em" aria-label="The FS has to lie inside this fib zone" title="Only continuations whose FS lies inside the fib zone: at or under this fib level (0 = the top, 100 = the continuation's 100). Empty: wherever the FS is"/></div>` : ""}</div>` : ""}
-            ${fxRevOn() ? `<div class="fxnest" role="group" aria-label="Weekly reversal"><b class="fxtag">Reversal</b><div class="f"><span>Swings</span><div class="segs" role="group" aria-label="Reversal swings (either one)">${[["outer", "Outer", "The head and S1 are lows of the market structure"], ["inner", "Inner", "The head and S1 are lows of the line chart (closes only)"]].map(([k, l, ti]) => `<label class="seg" title="${ti}"><input type="checkbox" name="fxRevSw" value="${k}" ${fxRevSws().includes(k) ? "checked" : ""}/><span>${l}</span></label>`).join("")}</div></div><div class="f"><span>Variants</span><div class="segs"><label class="seg" title="Only from the right shoulder: the first touch of S1's top edge after the neck break (read on the 4H)"><input type="checkbox" id="fxRevS2" ${labSel.fxRevS2 ? "checked" : ""}/><span>S2</span></label></div></div>${fxRevSws().includes("inner") ? `<div class="f"><span>IHS</span><div class="segs"><label class="seg" title="A flat stretch of 1 to 3 weeks in a leg down can be the left shoulder"><input type="checkbox" name="fxIhs" value="kinks" ${fxIhs().kinks ? "checked" : ""}/><span>Kinks</span></label><label class="seg" title="Riskier: the head's body goes under the shoulder's body, its wick does not go under the shoulder's wick"><input type="checkbox" name="fxIhs" value="pullbacks" ${fxIhs().pullbacks ? "checked" : ""}/><span>Pullback IHS</span></label></div></div>${fxIhs().kinks ? `<div class="f"><span>Kink pace (×)</span><input type="number" id="fxIhsPace" min="0" step="0.1" inputmode="decimal" placeholder="none" value="${esc(String(fxIhs().kinkPace))}" style="width:6em" aria-label="Kink pace limit" title="A kink IHS must break the neck within this many times the weeks from the kink to the head, counted from the last week with its low under the kink's low. Empty: no limit"/></div>` : ""}` : ""}<div class="f"><span>S1 inside fib</span><input type="number" id="fxS1Fib" min="0" max="100" step="any" inputmode="decimal" placeholder="any" value="${esc(String(labSel.fxS1Fib ?? ""))}" style="width:6em" aria-label="S1 has to lie inside this fib zone" title="Only shoulders inside the fib zone count as S1: at or under this fib level. 0 = the high of the candle that breaks the neck (wick), 100 = the head (body). Empty: any shoulder"/></div></div>` : ""}`;
-        return `<details class="subsec" id="fxMs${tf}"${(was ? was.open : sum) ? " open" : ""}><summary><span>${name}</span><span class="sumval">${sum}</span></summary><div class="wgrp"><div class="fxrow">${tf === "W" ? `<div class="f"><span>Lookback (candles)</span><input type="number" id="fxLook" min="5" step="1" inputmode="numeric" placeholder="All history" value="${esc(String(labSel.fxLook ?? ""))}" style="width:8em" aria-label="Weekly lookback in candles" title="For the weekly filters: each week is read as the indicators show it with Start N candles back set to this, on a chart at that week. Empty: all history"/></div>` : ""}<div class="f"><span>Market structure</span><div class="segs" role="group" aria-label="${name} market structure">${[
-          [1, "▲", "#4b77ef", "Bullish"],
-          [-1, "▼", "#e75f61", "Bearish"],
-        ]
-          .map(([dv, a, c, l]) => `<label class="seg"><input type="checkbox" name="fxMs" data-tf="${tf}" value="${dv}" ${on === dv ? "checked" : ""}/><span><b style="color:${c};font-size:.8em;margin-right:5px" aria-hidden="true">${a}</b>${l}</span></label>`)
-          .join("")}</div></div>${room}${h4}${pat}</div></div></details>`;
-      }).join("")}</details>${hist ? hist.body : ""}`;
+    <details class="panel" id="fxFoldA"${(v.querySelector("#fxFoldA")?.open ?? true) ? " open" : ""}><summary style="cursor:pointer;font-family:var(--display);font-stretch:85%;font-weight:600;font-size:16px"><span style="margin-left:4px">Analysis</span><span class="sumval" style="margin-left:12px">${esc(rows.length ? `${A.dir > 0 ? "Long" : "Short"} · ${rows.map(r => `${FX_TFN[r.tf][2]} ${sumOf(r) || "nothing ticked"}`).join(" · ")}` : "no timeframes")}</span></summary><div style="height:14px"></div>
+      <div class="fxrow">${field("Direction", [[1, "Long"], [-1, "Short"]].map(([dv, l]) => `<label class="seg"><input type="radio" name="fxDir" value="${dv}" ${A.dir === dv ? "checked" : ""}/><span>${l}</span></label>`).join(""))}
+      <div class="f"><span>Add a timeframe</span><div class="segs">${FX_TF.filter(([tf]) => !rows.some(r => r.tf === tf)).map(([tf, name]) => `<button type="button" class="btn small ghost" data-fxadd="${tf}">+ ${name}</button>`).join("") || `<span class="hint" style="margin:0">All three are added.</span>`}</div></div></div>
+      ${rows.map(rowHtml).join("")}</details>${hist ? hist.body : ""}`;
   v.querySelectorAll("[data-fxtab]").forEach(b => (b.onclick = () => ((labSel.fxTab = b.dataset.fxtab), labSave(), labRender())));
-  // a timeframe's MS filter: one side at a time, click the ticked one again to clear
-  v.querySelectorAll('input[name="fxMs"]').forEach(i => (i.onchange = () => ((labSel.fxMs = { ...fxMs, [i.dataset.tf]: i.checked ? +i.value : 0 }), (labSel.fxPer = null), (fxView = null), labSave(), labRender())));
-  const refilter = () => ((labSel.fxPer = null), (fxView = null), labSave(), labRender());
-  v.querySelector("#fxPat").onchange = e => ((labSel.fxPat = e.target.checked), refilter());
-  v.querySelectorAll('input[name="fxH4"]').forEach(i => (i.onchange = () => ((labSel.fxH4 = { ...fxH4(), [i.value]: i.checked }), refilter())));
-  if (v.querySelector("#fxWick3")) v.querySelector("#fxWick3").onchange = e => ((labSel.fxWick3 = e.target.checked), refilter());
-  if (v.querySelector("#fxH4Scale")) v.querySelector("#fxH4Scale").onchange = e => ((labSel.fxH4Scale = e.target.checked), refilter());
-  if (v.querySelector("#fxH4Max")) v.querySelector("#fxH4Max").onchange = e => ((labSel.fxH4Max = Math.max(0, Math.round(+e.target.value) || 0) || ""), refilter());
-  v.querySelector("#fxRoom").onchange = e => ((labSel.fxRoom = e.target.checked), refilter());
-  if (v.querySelector("#fxLegs")) v.querySelector("#fxLegs").onchange = e => ((labSel.fxLegs = +e.target.value), refilter());
-  if (v.querySelector("#fxFsFib")) v.querySelector("#fxFsFib").onchange = e => ((labSel.fxFsFib = e.target.value === "" ? "" : Math.max(0, Math.min(100, +e.target.value || 0)) || ""), refilter());
-  if (v.querySelector("#fxFib")) v.querySelector("#fxFib").onchange = e => ((labSel.fxFib = e.target.value === "" ? "" : Math.max(0, Math.min(100, +e.target.value || 0)) || ""), refilter());
-  v.querySelectorAll('input[name="fxIhs"]').forEach(i => (i.onchange = () => ((labSel.fxIhs = { ...fxIhs(), [i.value]: i.checked }), refilter())));
-  if (v.querySelector("#fxIhsPace")) v.querySelector("#fxIhsPace").onchange = e => ((labSel.fxIhs = { ...fxIhs(), kinkPace: Math.max(0, +e.target.value || 0) || "" }), refilter());
-  v.querySelectorAll('input[name="fxRevSw"]').forEach(i => (i.onchange = () => ((labSel.fxRevSw = (q => (q.length ? q : [i.value]))([...v.querySelectorAll('input[name="fxRevSw"]:checked')].map(x => x.value))), refilter())));
-  v.querySelector("#fxLook").onchange = e => ((labSel.fxLook = e.target.value === "" ? "" : Math.max(5, Math.round(+e.target.value || 0))), refilter());
-  if (v.querySelector("#fxRevS2")) v.querySelector("#fxRevS2").onchange = e => ((labSel.fxRevS2 = e.target.checked), refilter());
-  if (v.querySelector("#fxRev")) v.querySelector("#fxRev").onchange = e => ((labSel.fxRev = e.target.checked), refilter());
-  if (v.querySelector("#fxS1Fib")) v.querySelector("#fxS1Fib").onchange = e => ((labSel.fxS1Fib = e.target.value === "" ? "" : Math.max(0, Math.min(100, +e.target.value || 0)) || ""), refilter());
-  if (v.querySelector("#fxCont")) v.querySelector("#fxCont").onchange = e => ((labSel.fxCont = e.target.checked), refilter());
-  // swings: either one, and one always stays ticked
-  v.querySelectorAll('input[name="fxSw"]').forEach(i => (i.onchange = () => ((labSel.fxSw = (q => (q.length ? q : [i.value]))([...v.querySelectorAll('input[name="fxSw"]:checked')].map(x => x.value))), refilter())));
-  v.querySelectorAll('input[name="fxLvl"]').forEach(i => (i.onchange = () => ((labSel.fxLvl = [...v.querySelectorAll('input[name="fxLvl"]:checked')].map(x => x.value)), refilter())));
+  v.querySelectorAll('input[name="fxDir"]').forEach(i => (i.onchange = () => fxASet(a => (a.dir = +i.value))));
+  v.querySelectorAll("[data-fxadd]").forEach(b => (b.onclick = () => fxASet(a => a.rows.push({ tf: b.dataset.fxadd }))));
+  v.querySelectorAll("[data-fxdel]").forEach(b => (b.onclick = () => fxASet(a => (a.rows = a.rows.filter(r => r.tf !== b.dataset.fxdel)))));
+  v.querySelectorAll("[data-fxr]").forEach(
+    i =>
+      (i.onchange = () =>
+        fxASet(a => {
+          const r = a.rows.find(q => q.tf === i.dataset.fxr),
+            k = i.dataset.k,
+            num = k === "ms" || k === "trend";
+          if (k === "fib") r.fib = i.value === "" ? "" : Math.min(99, Math.max(1, +(+i.value).toFixed(2) || 61.8));
+          else if (k === "look") r.look = i.value === "" ? "" : Math.max(5, Math.round(+i.value || 0));
+          else if (i.dataset.v != null) r[k] = !i.checked ? (num ? 0 : "") : num ? +i.dataset.v : i.dataset.v;
+          else r[k] = i.checked;
+          if (r.outer === false && !r.inner) r[k === "outer" ? "inner" : "outer"] = true; // one of the two stays ticked
+        }))
+  );
   if (hist) {
     if (listY && v.querySelector(".invscanlist")) v.querySelector(".invscanlist").scrollTop = listY;
     fxHistoryBind(v, signed);
