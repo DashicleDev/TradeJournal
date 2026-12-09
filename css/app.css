@@ -205,6 +205,41 @@ input[name="fxMs"]:checked + span b {
   z-index: 1;
   background: var(--surface);
 }
+/* Screener by stage: one table, a heading row per stage (entry open, forming, at the zone) */
+.invstage td {
+  vertical-align: middle;
+}
+.invstage .r {
+  text-align: right;
+}
+.invstage small {
+  font-size: 11px;
+  margin-left: 4px;
+}
+.invstage tr.grp th {
+  padding: 22px 6px 8px;
+  font-family: var(--display);
+  font-stretch: 85%;
+  font-size: 15px;
+  color: var(--ink);
+}
+.invstage tbody:first-of-type tr.grp th {
+  padding-top: 12px;
+}
+.invstage tr.grp .num {
+  margin-left: 8px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.invstage tr.grp small {
+  margin-left: 12px;
+  font-family: var(--body);
+  font-stretch: 100%;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
 /* Invest Lab Backtest: stacked (settings folds, then results); on wide screens a bench: the settings as one rail on
    the left that stays in view, the results beside it, so a changed setting shows its result without scrolling */
 .invbench,

@@ -27,8 +27,13 @@ const invWMax = () => +invSel.wMax || 0;
 // weekly IHS options (user, 2026-12-07), as the Patterns indicator's: kinks as shoulders, their pace limit (x the weeks
 // from the kink to the head, "" = none), and pullback IHSs (head body under the shoulder's, wick not)
 invSel.ihs = { kinks: true, kinkPace: 1, pullbacks: false, ...(invSel.ihs && typeof invSel.ihs === "object" ? invSel.ihs : {}) };
-const invRevOpts = () => ({ kinks: !!invSel.ihs.kinks, kinkPace: +invSel.ihs.kinkPace || 0, pullbacks: !!invSel.ihs.pullbacks }),
-  invPatKey = () => `${invWMax()}:${JSON.stringify(invRevOpts())}`;
+// max weeks (user, 2026-12-09, as the Forex Lab's 4H max size): a BM from L1 to the week it appears (wMax), an IHS
+// from its head to the week of its first break (ihs.max; a strategy saved before has none: the BM's)
+const invIhsMax = () => Math.max(0, Math.round(+(invSel.ihs.max ?? invSel.wMax)) || 0),
+  invIhsLive = () => Math.max(0, Math.round(+invSel.ihs.live) || 0), // the weeks an IHS counts for after its first break (0 = until it ends)
+  invWMaxes = () => ({ BM: invWMax(), IHS: invIhsMax(), IHSlive: invIhsLive() }),
+  invRevOpts = () => ({ kinks: !!invSel.ihs.kinks, kinkPace: +invSel.ihs.kinkPace || 0, pullbacks: !!invSel.ihs.pullbacks }),
+  invPatKey = () => `${invWMax()}:${invIhsMax()}:${invIhsLive()}:${JSON.stringify(invRevOpts())}`;
 const invData = {}; // ticker -> { wk, mo, name, cur, err, loading, res: { six: PhaseA result } }
 // signals grouped per week: [{ t, what: { IHS: ["outer", "inner"], BM: [...] } }]
 const invWeeks = hits => {
@@ -42,7 +47,7 @@ const invWeeks = hits => {
 // strategies (user, 2026-12-07 and -08): the Analysis filters and the trade plan (the Backtest's entry, stop and exits)
 // under a name, the same in Backtest, History and Screener. The run itself (period, capital, markets) is no part of it
 const INV_SET_KEYS = ["six", "sixBM", "sixLvl", "q3BM", "q3Lvl", "ms", "room", "legs", "wPat", "wFirst", "wMax", "ihs"],
-  INV_PLAN_KEYS = ["on", "ord", "trail", "trailAt", "trailBuf", "stop", "slPct", "buf", "trig", "tp", "be", "minRatio", "minUp", "minUpAt", "minRatioAt"]; // of invSel.bt
+  INV_PLAN_KEYS = ["on", "ord", "trail", "trailAt", "trailBuf", "stop", "slPct", "buf", "trig", "tp", "be", "minRatio", "minUp", "minUpAt", "minRatioAt", "minPx", "minAge", "minRun"]; // of invSel.bt
 if (!Array.isArray(invSel.sets)) invSel.sets = [];
 const invCopy = v => JSON.parse(JSON.stringify(v ?? null)),
   invSetNow = () => JSON.stringify(INV_SET_KEYS.map(k => invSel[k] ?? null)),
@@ -79,7 +84,7 @@ const invCopy = v => JSON.parse(JSON.stringify(v ?? null)),
   };
 let invHome = true; // the strategies overview is showing
 // Scratch has settings of its own (invSel.scratch, kept as they were left), empty at first
-const INV_BLANK = { f: { six: "outer", sixBM: false, sixLvl: [], q3BM: false, q3Lvl: [], ms: {}, room: {}, legs: {}, wPat: [], wFirst: false, wMax: "", ihs: { kinks: true, kinkPace: 1, pullbacks: false } }, p: { on: [], ord: null, trail: null, trailAt: null, trailBuf: null, stop: "", slPct: "", buf: "", trig: "touch", tp: [], be: "", minRatio: "", minUp: "", minUpAt: "", minRatioAt: "" } },
+const INV_BLANK = { f: { six: "outer", sixBM: false, sixLvl: [], q3BM: false, q3Lvl: [], ms: {}, room: {}, legs: {}, wPat: [], wFirst: false, wMax: "", ihs: { kinks: true, kinkPace: 1, pullbacks: false } }, p: { on: [], ord: null, trail: null, trailAt: null, trailBuf: null, stop: "", slPct: "", buf: "", trig: "touch", tp: [], be: "", minRatio: "", minUp: "", minUpAt: "", minRatioAt: "", minPx: "", minAge: "", minRun: "" } },
   invScratchLoad = x => (invSetLoad(x), (invSel.cur = null));
 const invDay = t => (t === Infinity ? "now" : Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : "–");
 // The strategies follow the account: they are kept in the settings doc too (invSets), so every device has them.
@@ -138,6 +143,18 @@ const invSave = () => {
     localStorage.setItem("tj-invlab", JSON.stringify({ t: invSel.t, six: invSel.six, tf: invSel.tf, phase: invSel.phase, sixBM: invSel.sixBM, sixLvl: invSel.sixLvl, q3BM: invSel.q3BM, q3Lvl: invSel.q3Lvl, view: invSel.view, mkts: invSel.mkts, ms: invSel.ms, room: invSel.room, legs: invSel.legs, wPat: invSel.wPat, wFirst: invSel.wFirst, wMax: invSel.wMax, ihs: invSel.ihs, noGap: invSel.noGap, bt: invSel.bt, sets: invSel.sets, cur: invSel.cur, scratch: invSel.scratch }));
   } catch {}
 };
+// Another tab saved the Lab's settings: this one takes them over (its own ticker and view aside), so a tab left open
+// never writes its old ones back over them (user, 2026-12-09: "it keeps reenabling IHS")
+window.addEventListener("storage", e => {
+  if (e.key !== "tj-invlab" || !e.newValue) return;
+  try {
+    const { t, tf, view, ...o } = JSON.parse(e.newValue);
+    Object.assign(invSel, o);
+  } catch {
+    return;
+  }
+  if (typeof tab !== "undefined" && tab === "invlab") invRender();
+});
 
 // weekly and monthly candles of one ticker from the stocks function
 async function invFetch(t) {
@@ -416,7 +433,48 @@ function invScanPaint() {
     done = rows.filter(r => r.scanned_at && !r.err),
     errs = rows.filter(r => r.err),
     last = done.reduce((m, r) => (r.scanned_at > m ? r.scanned_at : m), ""),
-    hits = invScanHits();
+    all = invScanHits(),
+    // the tickers at the BM's zone, the weekly pattern aside (user, 2026-12-09: "see which are at the 6M zone"): listed
+    // too, under the ones with the pattern
+    zone = invSel.wPat.length && (invSel.sixBM || invSel.q3BM) ? (keep => {
+      invSel.wPat = [];
+      try {
+        return invScanHits();
+      } finally {
+        invSel.wPat = keep;
+      }
+    })(invSel.wPat) : all,
+    // a trade plan: which of them have an entry open now (checked from their candles, a dozen at a time)
+    trOn = invScanTrOn() && all.length > 0 && !S.loading,
+    inAll = new Set(all.map(h => h.t)),
+    zoneOnly = zone.filter(h => !inAll.has(h.t)),
+    need = (trOn || zoneOnly.length > 0) && !S.loading;
+  if (need) invScanTrade(trOn ? all : [], zoneOnly);
+  // R: the check from the candles (the entries, and which of the zone ones still wait for their first pattern)
+  const R = need ? invScanTr : null,
+    T = trOn ? R : null,
+    // 0 an entry open now | 1 valid by every filter | 2 at the zone, no weekly pattern (yet)
+    st = h => (T?.res[h.t] ? 0 : inAll.has(h.t) ? 1 : 2),
+    hits = [...all, ...zoneOnly.filter(h => !R || R.err || R.fresh[h.t])].map((h, i) => [h, i]).sort((a, b) => st(a[0]) - st(b[0]) || a[1] - b[1]).map(x => x[0]),
+    nOpen = hits.filter(h => st(h) === 0).length,
+    mk = invSel.mkts.length > 1,
+    // the list by stage (user, 2026-12-09: "which are at the zone and which are forming an entry"), the furthest first
+    STAGE = [
+      [0, "Entry open", "passes the trade plan"],
+      [1, zone !== all ? "Forming an entry" : T ? "No entry yet" : "Valid now", zone !== all ? "the weekly pattern is there" : ""],
+      [2, `At the ${invZ()} zone`, "no weekly pattern since its low yet"],
+    ],
+    // a ticker with more than one period (two BMs): one line each in Zone; the row opens the newest
+    row = h =>
+      `<tr class="clickrow${h.t === invSel.t && h.ps.some(p => p.key === invSel.per) ? " sel" : ""}" data-scan="${esc(h.t)}" data-sper="${h.ps[0].key}" tabindex="0"><td><b>${esc(h.t)}</b></td><td class="c-name" title="${esc(h.name)}">${esc(h.name)}</td>${mk ? `<td class="c-x hint">${invMktOf(h.mk)}</td>` : ""}<td class="num">${h.ps.map(p => `<i style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;background:${INV_LVL_COL[p.lvl]}"></i><span style="font-family:var(--body)">${p.lvl}</span>${p.price == null ? "" : ` ${p.price.toFixed(2)}`}`).join("<br>")}</td><td class="num r c-x">${h.close.toFixed(2)}${h.cur && h.cur !== "USD" ? ` <small class="hint">${esc(h.cur)}</small>` : ""}${(p => (p ? ` <small class="hint">${h.close >= p ? "+" : "−"}${Math.abs((h.close / p - 1) * 100).toFixed(1)}%</small>` : ""))(h.ps[0].price)}</td><td class="c-x hint">${invDay(h.since)}</td>${nOpen ? (st(h) === 0 ? trTd(h) : `<td colspan="5"></td>`) : ""}</tr>`,
+    pc1 = x => `${(x * 100).toFixed(1)}%`,
+    trTd = h => {
+      const e = T.res[h.t],
+        risk = e.sl != null ? 1 - e.sl / e.px : 0,
+        f = (e.tps || []).reduce((m, g) => m + g.f, 0),
+        gain = f > 0 ? e.tps.reduce((m, g) => m + g.f * (g.px / e.px - 1), 0) / f : 0;
+      return `<td>${invBtKindL(e.kind)}</td><td class="num r">${e.px.toFixed(2)}</td><td class="num r">${e.sl != null ? `${e.sl.toFixed(2)} <small class="neg">−${pc1(risk)}</small>` : "–"}</td><td class="num r pos">${gain > 0 ? `+${pc1(gain)}` : "–"}</td><td class="num r">${risk > 0 && gain > 0 ? `1:${(gain / risk).toFixed(1)}` : "–"}</td>`;
+    };
   const ddOpen = $("#invMkts")?.open;
   el.innerHTML = `<div class="invtools"><details class="invdd" id="invMkts" style="margin-right:auto"${ddOpen ? " open" : ""}><summary>${invSel.mkts.map(k => INV_MKT[k]).join(", ")}</summary><div class="invddp fpopts">${Object.entries(INV_MKT)
     .map(([k, l]) => {
@@ -425,7 +483,7 @@ function invScanPaint() {
     })
     .join("")}</div></details>
       ${S.local ? `<span class="hint"><b>Local data</b> (dev/scan.json) &middot; scanned ${last.slice(0, 16).replace("T", " ")}</span>` : last ? `<span class="hint">Scanned ${last.slice(0, 10)} &middot; weekly, on Saturdays</span>` : ""}</div>
-    ${errs.length ? `<p class="hint">Not scanned (${errs.length}): ${errs.slice(0, 20).map(r => esc(r.ticker)).join(", ")}${errs.length > 20 ? "…" : ""}</p>` : ""}
+    ${errs.length ? `<p class="hint" title="${errs.map(r => esc(r.ticker)).join(", ")}">${errs.length} ticker${errs.length > 1 ? "s" : ""} not scanned</p>` : ""}
     ${
       S.loading
         ? `<p class="hint">Loading the scan…</p>`
@@ -435,17 +493,11 @@ function invScanPaint() {
             ? `<p class="hint">No scan yet: the server scans all ${rows.length} tickers every Saturday.</p>`
             : !invFilterOn()
               ? `<p class="hint">Turn on a filter above to find stocks.</p>`
-              : !hits.length
+              : !hits.length && !R?.loading
                 ? `<p class="hint">No ticker in a valid period now (${done.length} scanned).</p>`
-                : `<p class="hint">${hits.length} valid now, of ${done.length} scanned.</p>
-      <div class="invscanlist"><table class="invtab"><thead><tr><th>Ticker</th><th>Company</th><th class="c-x">Market</th><th>Variant</th><th class="c-x">Level</th><th class="c-x">Close</th><th class="c-x">Valid since</th></tr></thead><tbody>
-      ${hits
-        .map(
-          // a ticker with more than one period (two BMs): one line each in Variant and Level; the row opens the newest
-          h =>
-            `<tr class="clickrow${h.t === invSel.t && h.ps.some(p => p.key === invSel.per) ? " sel" : ""}" data-scan="${esc(h.t)}" data-sper="${h.ps[0].key}" tabindex="0"><td><b>${esc(h.t)}</b></td><td class="c-name" title="${esc(h.name)}">${esc(h.name)}</td><td class="c-x hint">${invMktOf(h.mk)}</td><td>${h.ps.map(p => `<i style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;background:${INV_LVL_COL[p.lvl]}"></i>${p.lvl}`).join("<br>")}</td><td class="num c-x">${h.ps.map(p => (p.price == null ? "–" : `${p.price.toFixed(2)} <small class="hint">${((h.close / p.price - 1) * 100).toFixed(1)}%</small>`)).join("<br>")}</td><td class="num c-x">${h.close.toFixed(2)}${h.cur && h.cur !== "USD" ? ` <small class="hint">${esc(h.cur)}</small>` : ""}</td><td class="c-x">${invDay(h.since)}</td></tr>`
-        )
-        .join("")}</tbody></table></div>`
+                : `${R?.loading ? `<p class="hint">Checking the candles… ${R.done} / ${R.total}</p>` : R?.err ? `<p class="hint">No candles here to check the entries with.</p>` : ""}
+      <div class="invscanlist"><table class="invtab invstage"><thead><tr><th>Ticker</th><th>Company</th>${mk ? `<th class="c-x">Market</th>` : ""}<th>Zone</th><th class="r c-x" title="The last close, and how far it is from the zone's level">Close</th><th class="c-x">Since</th>${nOpen ? `<th>Entry on</th><th class="r">Entry</th><th class="r">Stop</th><th class="r" title="Potential gain: from the entry to the take-profit levels, weighted by their share">+% pot</th><th class="r" title="Potential gain against potential loss">Ratio</th>` : ""}</tr></thead>
+      ${STAGE.map(([k, title, note]) => (g => (g.length ? `<tbody><tr class="grp"><th colspan="${(mk ? 6 : 5) + (nOpen ? 5 : 0)}">${title}<span class="num">${g.length}</span>${note ? `<small>${note}</small>` : ""}</th></tr>${g.map(row).join("")}</tbody>` : ""))(hits.filter(h => st(h) === k))).join("")}</table></div>`
     }`;
   // the last market ticked stays ticked
   el.querySelectorAll("[data-invmkt]").forEach(
@@ -670,7 +722,7 @@ function invPlot(d, w, ex = null) {
   // has ended (failed, completed, or room lost) is faded, drawn to its last week (NAMS: an inner IHS valid for a week)
   if (!ex && invSel.tf === "W" && invSel.wPat.length && B.length) {
     const closed = d.wk.filter(b => b.t + 4.75 * 864e5 <= Date.now()), // the same closed weeks PhaseA.weekly reads
-      runs = ((d.wpe ||= {})[invPatKey()] ||= [false, true].map(inner => PatternsEngine.run(closed, { inner, maxBars: invWMax(), maxRev: invWMax() || 104, ...invRevOpts() }))),
+      runs = ((d.wpe ||= {})[invPatKey()] ||= [false, true].map(inner => PatternsEngine.run(closed, { inner, ...invRevOpts() }))),
       endT = k => (k == null ? Infinity : closed[k].t + 4.75 * 864e5),
       lastTouch = () => (invSel.sixBM || invSel.q3BM ? invZone(d).reduce((m, p) => Math.max(m, p.from), -Infinity) : -Infinity),
       touchKey = invZoneKey(),
@@ -699,7 +751,7 @@ function invPlot(d, w, ex = null) {
     for (const r of runs) {
       if (invSel.wPat.includes("BM"))
         for (const p of [...r.live, ...r.ended]) {
-          if (p.dir !== 1 || !on(p.at, p.end, p.l1) || seen.has(`BM${p.h1}:${p.topT}`)) continue;
+          if (p.dir !== 1 || (invWMax() && p.at - p.l1 > invWMax()) || !on(p.at, p.end, p.l1) || seen.has(`BM${p.h1}:${p.topT}`)) continue;
           seen.add(`BM${p.h1}:${p.topT}`);
           const k = lastK(p.at, p.end, p.l1),
             e = X(k ?? len - 1) + dx / 2,
@@ -708,9 +760,10 @@ function invPlot(d, w, ex = null) {
         }
       if (invSel.wPat.includes("IHS"))
         for (const h of [...r.revs, ...r.revDone]) {
-          if (h.k !== -1 || !on(h.at, h.end, h.headT) || seen.has(`IHS${h.headT}`)) continue;
+          const hEnd = invIhsLive() && h.at + invIhsLive() < closed.length ? Math.min(h.end ?? Infinity, h.at + invIhsLive()) : h.end; // as PhaseA.weekly
+          if (h.k !== -1 || (invIhsMax() && h.at - h.headT > invIhsMax()) || !on(h.at, hEnd, h.headT) || seen.has(`IHS${h.headT}`)) continue;
           seen.add(`IHS${h.headT}`);
-          const k = lastK(h.at, h.end, h.headT),
+          const k = lastK(h.at, hEnd, h.headT),
             e = X(k ?? len - 1) + dx / 2;
           bmSvg += `<g${fade(k)}>`;
           for (const z of h.zones) bmSvg += `<rect x="${X(z.s1T) - dx / 2}" y="${Math.min(y(z.zb), y(z.zw))}" width="${Math.max(0, e - X(z.s1T) + dx / 2)}" height="${Math.abs(y(z.zw) - y(z.zb))}" fill="${col}" fill-opacity=".18" stroke="${col}" stroke-opacity=".5"/>`;
@@ -970,7 +1023,7 @@ function invValid(d, lvls) {
 }
 // room on one timeframe at its legs back (PhaseA.room), cached per legs
 // the ticked weekly patterns' spans (PhaseA.weekly), blk kept only with First after low on
-const invWeekly = d => ((d.wkp ||= {})[`${invSel.wPat}:${invPatKey()}`] ||= PhaseA.weekly(d.wk, invSel.wPat, invWMax(), invRevOpts())).map(s => (invSel.wFirst ? s : { ...s, blk: null }));
+const invWeekly = d => ((d.wkp ||= {})[`${invSel.wPat}:${invPatKey()}`] ||= PhaseA.weekly(d.wk, invSel.wPat, invWMaxes(), invRevOpts())).map(s => (invSel.wFirst ? s : { ...s, blk: null }));
 const invRoom = (d, tf) => ((d.room ||= {})[invLegs(tf)] ||= PhaseA.room(d.wk, d.mo, invLegs(tf)))[tf];
 const invFilterOn = () => invSel.sixBM || invSel.q3BM || invMsOn() || invRoomOn() || invSel.wPat.length > 0;
 function invValidHtml(d) {
@@ -1094,6 +1147,9 @@ invSel.bt = { span: INV_BT_SPAN.some(x => x[0] === invSel.bt.span) ? invSel.bt.s
   // the least potential gain against the potential loss an entry needs ("" = any)
   minRatio: invSel.bt.minRatio ?? "",
   minUp: invSel.bt.minUp ?? "",
+  // the stock as it stood at the entry (user, 2026-12-09; nothing from after it, so no hindsight): its price at least
+  // minPx, at least minAge years of candles before it, and a run-up of at least minRun % (invRunUp)
+  minPx: invSel.bt.minPx ?? "", minAge: invSel.bt.minAge ?? "", minRun: invSel.bt.minRun ?? "",
   // what the potential is measured to: "" the exits weighted by their share | "top" the highest exit
   minUpAt: invSel.bt.minUpAt === "top" ? "top" : "",
   minRatioAt: invSel.bt.minRatioAt === "top" ? "top" : "",
@@ -1141,14 +1197,14 @@ const invBtSumA = () =>
     invSel.sixBM ? `6M BM${invSel.sixLvl.length ? ` ${invSel.sixLvl.join(" / ")}` : ""}` : "",
     invSel.q3BM ? `3M BM${invSel.q3Lvl.length ? ` ${invSel.q3Lvl.join(" / ")}` : ""}` : "",
     ...INV_ROOM_TF.filter(tf => invSel.room[tf]).map(tf => `${tf} room`),
-    invSel.wPat.length ? `W ${invSel.wPat.join(" / ")}${invWMax() ? ` ≤ ${invWMax()}w` : ""}` : "",
+    invSel.wPat.length ? `W ${invSel.wPat.map(k => `${k}${(m => (m ? ` ≤ ${m}w` : ""))(k === "BM" ? invWMax() : invIhsMax())}`).join(" / ")}` : "",
   ].filter(Boolean).join(" · ") || "no filters";
 const invBtSumE = () => {
   const b = invSel.bt,
     st = invBtStop() === "pct" ? (+b.slPct > 0 ? `${+b.slPct}% under the entry` : "") : invBtStop() ? `${+b.buf > 0 ? `${+b.buf}% under` : "at"} the ${{ pat: "weekly pattern low", low: "period low", 100: `${invZ()} 100`, start: `${invZ()} BM start`, U100: "6M 100", Ustart: "6M BM start" }[invBtStop()]}` : "",
     when = { touch: "on a touch", close: "on a weekly close under it", m: "on a monthly close under it", "3m": "on a 3M close under it", "6m": "on a 6M close under it" }[b.trig];
   const tp = invBtTp().map(g => `${Math.round(g.f * 100)}% at ${invBtTpL(1).find(x => x[0] === g.k)[1]}`).join(", ");
-  return `${b.ord === "mkt" ? "market order at open" : invBtOn().map(k => invBtOnL(1).find(x => x[0] === k)[1]).join(", ") || "no entry"}${st ? ` · stop ${st}, ${when}` : ""}${tp ? ` · sell ${tp}` : ""}${invBtBe() ? ` · break even at ${invBtTpL(1).find(x => x[0] === invBtBe())[1]}` : ""}${invBtTrail() ? ` · weekly trailing stop from ${invBtTrail() === "entry" ? "the entry" : invBtTpL(1).find(x => x[0] === invBtTrail())[1]}, ${+b.trailBuf > 0 ? `${+b.trailBuf}% under` : "at"} the ${b.trailAt === "body" ? "body" : "wick"}` : ""}${+b.minRatio > 0 ? ` · min ratio 1:${+b.minRatio}${b.minRatioAt === "top" ? " to the highest exit" : ""}` : ""}${+b.minUp > 0 ? ` · min +${+b.minUp}% potential${b.minUpAt === "top" ? " to the highest exit" : ""}` : ""}`;
+  return `${b.ord === "mkt" ? "market order at open" : invBtOn().map(k => invBtOnL(1).find(x => x[0] === k)[1]).join(", ") || "no entry"}${st ? ` · stop ${st}, ${when}` : ""}${tp ? ` · sell ${tp}` : ""}${invBtBe() ? ` · break even at ${invBtTpL(1).find(x => x[0] === invBtBe())[1]}` : ""}${invBtTrail() ? ` · weekly trailing stop from ${invBtTrail() === "entry" ? "the entry" : invBtTpL(1).find(x => x[0] === invBtTrail())[1]}, ${+b.trailBuf > 0 ? `${+b.trailBuf}% under` : "at"} the ${b.trailAt === "body" ? "body" : "wick"}` : ""}${+b.minRatio > 0 ? ` · min ratio 1:${+b.minRatio}${b.minRatioAt === "top" ? " to the highest exit" : ""}` : ""}${+b.minUp > 0 ? ` · min +${+b.minUp}% potential${b.minUpAt === "top" ? " to the highest exit" : ""}` : ""}${+b.minPx > 0 ? ` · price from ${+b.minPx}` : ""}${+b.minAge > 0 ? ` · listed ${+b.minAge}y` : ""}${+b.minRun > 0 ? ` · run-up from ${+b.minRun}%` : ""}`;
 };
 let invBtIdx, // undefined: not loaded, null: none there
   invBtBusy = false; // the list is loading
@@ -1209,14 +1265,93 @@ function invBtPaint() {
 // the entries: every ticker of the list, its periods valid under Analysis, PhaseA.entries inside them; within the
 // period tested. Runs again when a filter, the tickers, the period or the entries change.
 let invBtRes = { memo: null };
-const invBtMemo = () => JSON.stringify([invSel.six, invSel.sixBM, invSel.sixLvl, invSel.q3BM, invSel.q3Lvl, invSel.ms, invSel.room, INV_ROOM_TF.map(invLegs), invSel.wPat, invSel.wFirst, invPatKey(), invSel.mkts, invSel.bt.span, invSel.bt.from, invSel.bt.to, invBtOn(), invSel.bt.ord, invBtTrail(), invSel.bt.trailAt, +invSel.bt.trailBuf || 0, invBtStop(), invSel.bt.slPct, invSel.bt.buf, invSel.bt.trig, invBtTp(), +invSel.bt.minRatio || 0, +invSel.bt.minUp || 0, invSel.bt.minUpAt, invSel.bt.minRatioAt, invBtBe()]);
+let invBtKind = ""; // the entries list: only this entry pattern (a row's kind; "" = all)
+let invBtSort = { k: "t", d: -1 }; // the entries list: the column it goes by, and which way (-1 highest first)
+// an entry pattern's name (a row's kind)
+const invBtKindL = k => ({ IHS: "W IHS", BM: "W BM", FS: `${invZ()} FS`, 100: `${invZ()} 100`, UFS: "6M FS", U100: "6M 100", MKT: "Market" })[k] || k;
+// The run-up before an entry at t: from the lowest low in the 5 years before the high, to the highest high of the 5
+// years before t, in %
+const invRunUp = (wk, t) => {
+  const Y5 = 5 * 365.25 * 864e5;
+  let h = -1;
+  for (let i = wk.length - 1; i >= 0 && wk[i].t >= t - Y5; i--) if (wk[i].t < t && (h < 0 || wk[i].h > wk[h].h)) h = i;
+  if (h < 0) return 0;
+  let lo = Infinity;
+  for (let i = h; i >= 0 && wk[i].t >= wk[h].t - Y5; i--) lo = Math.min(lo, wk[i].l);
+  return lo > 0 ? (wk[h].h / lo - 1) * 100 : 0;
+};
+const invBtStockOk = d => {
+  const px = Math.max(0, +invSel.bt.minPx || 0),
+    age = Math.max(0, +invSel.bt.minAge || 0) * 365.25 * 864e5,
+    run = Math.max(0, +invSel.bt.minRun || 0);
+  return !px && !age && !run ? null : e => e.px >= px && e.t - d.wk[0].t >= age && (!run || invRunUp(d.wk, e.t) >= run);
+};
+const invBtMemo = () => JSON.stringify([+invSel.bt.minPx || 0, +invSel.bt.minAge || 0, +invSel.bt.minRun || 0, invSel.six, invSel.sixBM, invSel.sixLvl, invSel.q3BM, invSel.q3Lvl, invSel.ms, invSel.room, INV_ROOM_TF.map(invLegs), invSel.wPat, invSel.wFirst, invPatKey(), invSel.mkts, invSel.bt.span, invSel.bt.from, invSel.bt.to, invBtOn(), invSel.bt.ord, invBtTrail(), invSel.bt.trailAt, +invSel.bt.trailBuf || 0, invBtStop(), invSel.bt.slPct, invSel.bt.buf, invSel.bt.trig, invBtTp(), +invSel.bt.minRatio || 0, +invSel.bt.minUp || 0, invSel.bt.minUpAt, invSel.bt.minRatioAt, invBtBe()]);
+// What the Trade section asks of PhaseA.entries for a ticker's candles and its valid periods (the backtest, and the
+// Screener's open entries). The weekly zone: only of the patterns ticked; the weekly patterns are only searched for
+// when an entry needs them and a period is there to trade in
+function invBtOpts(d, ps) {
+  const tp = invBtTp(),
+    has = k => invBtBe() === k || invBtTrail() === k || tp.some(g => g.k === k),
+    on = invBtOn().flatMap(k => (k === "W" ? ["IHS", "BM"].filter(p => invSel.wPat.includes(p)) : [k])),
+    wOn = ps.length && invSel.bt.ord !== "mkt" && on.some(k => k === "IHS" || k === "BM");
+  return { on, spans: !wOn ? [] : (s => (INV_ROOM_TF.some(tf => invSel.room[tf]) ? PhaseA.afterCS(s, INV_ROOM_TF.filter(tf => invSel.room[tf]).map(tf => invRoom(d, tf))) : s))(((d.wkAllM ||= {})[invPatKey()] ||= PhaseA.weekly(d.wk, ["BM", "IHS"], invWMaxes(), invRevOpts()))), mkt: invSel.bt.ord === "mkt", trail: invBtTrail(), trailBody: invSel.bt.trailAt === "body", trailBuf: Math.max(0, +invSel.bt.trailBuf || 0), stop: invBtStop(), pct: +invSel.bt.slPct || 0, buf: Math.max(0, +invSel.bt.buf || 0), trig: invSel.bt.trig, six: INV_BT_TRIG_N[invSel.bt.trig] ? ((d.mN ||= {})[invSel.bt.trig] ||= PhaseA.months(d.mo, INV_BT_TRIG_N[invSel.bt.trig])) : [], tp, be: invBtBe(), minRatio: Math.max(0, +invSel.bt.minRatio || 0), minUp: Math.max(0, +invSel.bt.minUp || 0), ok: invBtStockOk(d), minUpTop: invSel.bt.minUpAt === "top", minRatioTop: invSel.bt.minRatioAt === "top", lv: { MCS: has("MCS") ? invRoom(d, "M").csAt : [], "3MCS": has("3MCS") ? invRoom(d, "3M").csAt : [], BOC3: has("BOC3") ? (d.boc3 ||= PhaseA.bocs(d.mo, 3)) : [] } };
+}
+// The Screener with a trade plan (user, 2026-12-09): of the tickers valid now, only the ones with an entry open now
+// that passes the Trade section's checks (its stop, the min requirements, the stock filters), from their candles (the
+// backtest's). invScanTr: { key, res: { ticker: the entry (PhaseA.entries' next) | null }, done, total, loading, err }
+let invScanTr = null;
+const invScanTrOn = () => invSel.bt.ord === "mkt" || invBtOn().length > 0;
+async function invScanTrade(ents, zs) {
+  const hits = [...ents, ...zs],
+    key = JSON.stringify([invBtMemo(), invScan.mkt, ents.map(h => h.t), zs.map(h => h.t)]);
+  if (invScanTr?.key === key) return;
+  const run = (invScanTr = { key, res: {}, fresh: {}, done: 0, total: hits.length, loading: true }),
+    rows = k => k.map(([t, o, h, l, c]) => ({ t, o, h, l, c })),
+    idx = invBtIdx || (await invBtIndex().catch(() => null));
+  if (invScanTr !== run) return;
+  if (!idx) return void ((run.loading = false), (run.err = true), invScanPaint());
+  invBtIdx ||= idx;
+  for (let i = 0; i < hits.length; i += 12) {
+    await Promise.all(
+      hits.slice(i, i + 12).map(async h => {
+        const it = idx.find(r => r.t === h.t);
+        if (it && !invData[h.t]?.wk) {
+          const j = await invBtCandles(it).catch(() => null);
+          if (j) invData[h.t] = { wk: rows(j.wk), mo: rows(j.mo), name: j.name, cur: j.cur, res: {} };
+        }
+      })
+    );
+    if (invScanTr !== run) return;
+    for (const h of hits.slice(i, i + 12)) {
+      const d = invData[h.t];
+      if (i + hits.slice(i, i + 12).indexOf(h) < ents.length) {
+        const ps = d?.wk?.length ? invValid(d, invSel.sixLvl) : [];
+        run.res[h.t] = (ps.length && PhaseA.entries(d.wk, ps, { ...invBtOpts(d, ps), next: true }).find(e => e.next)) || null;
+      } else run.fresh[h.t] = !d?.wk?.length || invScanFresh(d, h.ps[0].from);
+      run.done++;
+    }
+    invScanPaint();
+    await new Promise(r => setTimeout(r));
+    if (invScanTr !== run) return;
+  }
+  run.loading = false;
+  invScanPaint();
+}
+// At the zone and still waiting (user, 2026-12-09: a 2022 touch that ran and came back "has left the station"; "it
+// should be looking for a pattern after price trading lower (new action)"): no weekly pattern (of the ones ticked) has
+// formed at or after the period's lowest low yet, so the next one is the first after the low. One that had its pattern
+// only counts again after a new low
+function invScanFresh(d, from) {
+  let lo = null;
+  for (const w of d.wk) if (w.t + 7 * 864e5 > from && (!lo || w.l <= lo.l)) lo = w;
+  return !lo || !PhaseA.weekly(d.wk, invSel.wPat, invWMaxes(), invRevOpts()).some(q => q.low >= lo.t);
+}
 async function invBtRun() {
   const run = (invBtRes = { memo: invBtMemo(), loading: true, done: 0, total: 0, rows: [] }),
     stale = () => invBtRes !== run,
     rows = k => k.map(([t, o, h, l, c]) => ({ t, o, h, l, c })),
     [t0, t1] = invBtPeriod(),
-    tp = invBtTp(),
-    has = k => invBtBe() === k || invBtTrail() === k || tp.some(g => g.k === k),
     list = (invBtIdx || []).filter(r => r.markets.some(m => m === "TEST" || invSel.mkts.includes(m)));
   run.total = list.length;
   invBtResPaint();
@@ -1225,7 +1360,6 @@ async function invBtRun() {
     const j = await invBtCandles(it).catch(() => null);
     if (j) invData[it.t] = { wk: rows(j.wk), mo: rows(j.mo), name: j.name, cur: j.cur, res: {} };
   };
-  const on = invBtOn().flatMap(k => (k === "W" ? ["IHS", "BM"] : [k]));
   for (let i = 0; i < list.length; i++) {
     const it = list[i];
     // the candles come in a dozen at a time
@@ -1234,11 +1368,9 @@ async function invBtRun() {
       if (stale()) return;
     }
     const d = invData[it.t];
-    // the weekly patterns are only searched for when an entry needs them and a period is there to trade in
-    const ps = d?.wk?.length ? invValid(d, invSel.sixLvl) : [],
-      wOn = ps.length && invSel.bt.ord !== "mkt" && on.some(k => k === "IHS" || k === "BM");
+    const ps = d?.wk?.length ? invValid(d, invSel.sixLvl) : [];
     if (ps.length)
-      for (const e of PhaseA.entries(d.wk, ps, { on, spans: !wOn ? [] : (s => (INV_ROOM_TF.some(tf => invSel.room[tf]) ? PhaseA.afterCS(s, INV_ROOM_TF.filter(tf => invSel.room[tf]).map(tf => invRoom(d, tf))) : s))(((d.wkAllM ||= {})[invPatKey()] ||= PhaseA.weekly(d.wk, ["BM", "IHS"], invWMax(), invRevOpts()))), mkt: invSel.bt.ord === "mkt", trail: invBtTrail(), trailBody: invSel.bt.trailAt === "body", trailBuf: Math.max(0, +invSel.bt.trailBuf || 0), stop: invBtStop(), pct: +invSel.bt.slPct || 0, buf: Math.max(0, +invSel.bt.buf || 0), trig: invSel.bt.trig, six: INV_BT_TRIG_N[invSel.bt.trig] ? ((d.mN ||= {})[invSel.bt.trig] ||= PhaseA.months(d.mo, INV_BT_TRIG_N[invSel.bt.trig])) : [], tp, be: invBtBe(), minRatio: Math.max(0, +invSel.bt.minRatio || 0), minUp: Math.max(0, +invSel.bt.minUp || 0), minUpTop: invSel.bt.minUpAt === "top", minRatioTop: invSel.bt.minRatioAt === "top", lv: { MCS: has("MCS") ? invRoom(d, "M").csAt : [], "3MCS": has("3MCS") ? invRoom(d, "3M").csAt : [], BOC3: has("BOC3") ? (d.boc3 ||= PhaseA.bocs(d.mo, 3)) : [] } })) {
+      for (const e of PhaseA.entries(d.wk, ps, invBtOpts(d, ps))) {
         // out: the price it counts at: what was sold at the take-profit levels, the rest where it was stopped, else
         // at the last close
         const now = d.wk[d.wk.length - 1].c;
@@ -1436,7 +1568,8 @@ function invBtDash(es, pl, sim) {
         ? tile("Account now", invMoney(sim.value), "", `<span class="${cls(sim.value - sim.cap - sim.added)}">${sgm(sim.value - sim.cap - sim.added)}</span> on ${invMoney(sim.cap + sim.added)} put in`) +
           tile("Return per year", pc(perYr), cls(perYr), bEnd != null ? `${invBench.n} ${pc(rate(bEnd))}` : `over ${span(yrs0)}`) +
           tile("Max drawdown", pc(-dd.pct), dd.amt ? "neg" : "", `−${invMoney(dd.amt)} from the peak`) +
-          tile(exits ? "Win rate" : "In profit", `${Math.round((up / n) * 100)}%`, "", `average per trade ${pc(avg)}`)
+          tile(exits ? "Win rate" : "In profit", `${Math.round((up / n) * 100)}%`, "", `average per trade ${pc(avg)}`) +
+          (sim.luck ? tile("Random order", pc(rate(sim.luck.med)), cls(rate(sim.luck.med)), `${pc(rate(sim.luck.lo))} to ${pc(rate(sim.luck.hi))} per year, 200 runs`) : "")
         : tile(exits ? "Average per trade" : "Average running", pc(avg), cls(avg), `median ${pc(med)}`) +
           tile(exits ? "Win rate" : "In profit", `${Math.round((up / n) * 100)}%`, "", `avg win ${pc(mean(wins))} · avg loss ${pc(mean(loss))}`) +
           (sim
@@ -1449,8 +1582,8 @@ function invBtDash(es, pl, sim) {
         : ""
     }
     <div class="panel"><span class="eyebrow">${exits ? "Result" : "Running now"}</span>
-      <div class="bstack" role="img" aria-label="${up} in profit, ${dn} in loss">${seg(up, "var(--good)", "In profit")}${seg(n - up - dn, "var(--be)", "Flat")}${seg(dn, "var(--bad)", "In loss")}</div>
-      <div class="blegend"><span><i style="background:var(--good)"></i>In profit <b class="num">${up}</b> <em>${Math.round((up / n) * 100)}%</em></span><span><i style="background:var(--bad)"></i>In loss <b class="num">${dn}</b> <em>${Math.round((dn / n) * 100)}%</em></span>${n - up - dn ? `<span><i style="background:var(--be)"></i>Break even <b class="num">${n - up - dn}</b> <em>${Math.round(((n - up - dn) / n) * 100)}%</em></span>` : ""}</div>
+      <div class="bstack" role="img" aria-label="${up} in profit, ${dn} in loss">${seg(up, "var(--good)", "In profit")}${seg(n - up - dn, "var(--be)", "Break even")}${seg(dn, "var(--bad)", "In loss")}</div>
+      <div class="blegend"><span><i style="background:var(--good)"></i>In profit <b class="num">${up}</b> <em>${Math.round((up / n) * 100)}%</em></span>${n - up - dn ? `<span><i style="background:var(--be)"></i>Break even <b class="num">${n - up - dn}</b> <em>${Math.round(((n - up - dn) / n) * 100)}%</em></span>` : ""}<span><i style="background:var(--bad)"></i>In loss <b class="num">${dn}</b> <em>${Math.round((dn / n) * 100)}%</em></span></div>
       <dl class="minis">${sim ? `<div title="Sold: at the take-profit levels, the stop or break even. Still open: the positions not sold yet, at today's price, so it can still change"><dt>Profit sold / still open</dt><dd class="num"><span class="${cls(real)}">${sgm(real)}</span> / <span class="${cls(tot - real)}">${sgm(tot - real)}</span></dd></div>` : `<div><dt>Best / worst</dt><dd class="num">${pc(pls[n - 1])} / ${pc(pls[0])}</dd></div>`}${exits && took ? cnt("Took profit", took) : ""}${exits && stopped ? cnt("Stopped out", stopped) : ""}${trailed ? cnt("Out on the trailing stop", trailed) : ""}${exits ? (closed.length ? `<div><dt>Avg holding time, closed</dt><dd class="num">${span(mean(closed.map(e => (end(e) - e.t) / YR)))}</dd></div>` : "") : `<div><dt>Avg time since entry</dt><dd class="num">${held.toFixed(1)} years</dd></div>`}${invBtStop() && es.some(e => e.sl == null) ? `<div title="The stop set has no price for these entries (the low of the period: an entry in the period's first week; the weekly pattern's low: an entry on a level), so they run without one">${cnt("Entered without a stop", es.filter(e => e.sl == null).length).slice(5)}` : ""}</dl>
     </div>
   </div>
@@ -1469,6 +1602,7 @@ function invBtDash(es, pl, sim) {
   </div>`
   }</div>
   <div class="jcharts" style="max-width:820px">
+    ${(g => (g.length > 1 ? `<div class="panel"><h2>By entry pattern</h2><table class="trades strades"><thead><tr><th>Setup</th><th class="r">Entries</th><th class="r">${exits ? "Win rate" : "In profit"}</th><th class="r">Average</th>${sim ? `<th class="r">P&amp;L</th>` : ""}</tr></thead><tbody>${g.map(([k, v]) => `<tr><td>${invBtKindL(k)}</td><td class="num r">${v.length}</td><td class="num r">${Math.round((v.filter(e => pl(e) > 0).length / v.length) * 100)}%</td><td class="num r ${cls(mean(v.map(pl)))}">${pc(mean(v.map(pl)))}</td>${sim ? (x => `<td class="num r ${cls(x)}">${sgm(x)}</td>`)(v.reduce((m, e) => m + e.sh * (e.out - e.px), 0)) : ""}</tr>`).join("")}</tbody></table></div>` : ""))(Object.entries(es.reduce((m, e) => ((m[e.kind] ||= []).push(e), m), {})).sort((x, y) => mean(y[1].map(pl)) - mean(x[1].map(pl))))}
     ${sim?.cap ? `<div class="panel"><span class="eyebrow">By calendar year</span><h2>Account result per year</h2><p class="hint" style="margin:0">What the account gained or lost in each year, on its value at the start of that year. Open positions count at their price at the year's end${sim.added ? "; money added is left out" : ""}.</p>${barChart(invBtYears(sim), { label: "Account result per calendar year", fmt: v => `${v > 0 ? "+" : ""}${v}%` })}</div>` : sim ? `<div class="panel"><span class="eyebrow">By the year a trade was opened</span><h2>Average result per trade</h2><p class="hint" style="margin:0">Each trade counts in the year it was bought, with its whole result, wherever it ended (the number of trades in brackets). Not what the account made in that year: that is the curve above.</p>${barChart(byYear, { label: "Average result by entry year", fmt: v => `${v > 0 ? "+" : ""}${v}%` })}</div>` : `<div class="panel"><span class="eyebrow">Activity</span><h2>Entries per year</h2>${barChart(perYear, { label: "Entries per year", fmt: v => v })}</div>`}
   </div>`;
 }
@@ -1604,7 +1738,8 @@ function invBtResPaint() {
     list = es;
   if ((cap || amt) && es.length && !R.loading) {
     const a = cap ? invBtAdd() : null,
-      pf = PhaseA.portfolio(R.rows, { capital: cap || Infinity, maxPer: !cap ? amt : per || cap, over: (+b.over || 0) / 100, add: a && { ...a, to: Date.now() }, pct: a && b.unit === "pct" && +b.maxPer > 0 ? b.maxPer / 100 : 0 }),
+      po = { capital: cap || Infinity, maxPer: !cap ? amt : per || cap, over: (+b.over || 0) / 100, add: a && { ...a, to: Date.now() }, pct: a && b.unit === "pct" && +b.maxPer > 0 ? b.maxPer / 100 : 0 },
+      pf = PhaseA.portfolio(R.rows, po),
       added = pf.added || 0,
       taken = pf.rows.filter(x => !x.skip),
       invested = taken.reduce((m, x) => m + x.cost, 0),
@@ -1613,6 +1748,18 @@ function invBtResPaint() {
     sim = { cap, invested, worth, cash: pf.cash, rows: pf.rows, taken, added, add: a && { ...a, from: pf.from }, dep: T => (a ? a.amt * Math.max(0, Math.floor((Math.min(T, Date.now()) - pf.from) / a.every)) : 0), value: cap ? cap + added + worth - invested : worth };
     list = [...pf.rows].sort((x, y) => y.t - x.t);
     if (cap && taken.length) invBenchLoad(), (sim.bench = invBenchFn(sim));
+    // was the order lucky? entries of the same week taken in random order, 200 times: the account's end each time
+    // (only when the account had to pass on an entry; a fixed seed, so the figures stand still)
+    if (cap && pf.rows.some(x => x.skip && x.skip !== "held")) {
+      const key = JSON.stringify([R.memo, { ...po, add: a }]);
+      if (R.luck?.key !== key) {
+        let s = 1;
+        const rnd = () => ((s = (s + 0x6d2b79f5) | 0), (t => ((t ^= t + Math.imul(t ^ (t >>> 7), t | 61)), ((t ^ (t >>> 14)) >>> 0) / 4294967296))(Math.imul(s ^ (s >>> 15), s | 1))),
+          vs = Array.from({ length: 200 }, () => (q => q.rows.reduce((m, x) => m + x.sh * (x.out - x.px), cap + (q.added || 0)))(PhaseA.portfolio(R.rows, { ...po, rnd }))).sort((x, y) => x - y);
+        R.luck = { key, lo: vs[0], med: (vs[99] + vs[100]) / 2, hi: vs[199] };
+      }
+      sim.luck = R.luck;
+    }
   }
   // the open strategy's card keeps this result (only of the strategy as saved); win null: nothing closed yet
   const mine = invSel.sets[invSetCur()];
@@ -1628,19 +1775,44 @@ function invBtResPaint() {
     dash = !es.length || R.loading ? "" : !sim ? invBtDash(es, pl) : sim.taken.length ? invBtDash(sim.taken, pl, sim) : `<div class="panel"><p class="hint">No position could be taken: the ${cap ? "capital or the " : ""}max per position doesn't buy one share.</p></div>`;
   // while it runs: only the count moves (the dashboard waits for the whole list)
   if (dash) requestAnimationFrame(invFitCurve);
+  // the list by the column picked (a click on its header; again: the other way). An entry without the figure (skipped,
+  // no stop, no level) goes last either way
+  const riskOf = e => (e.sl != null ? 1 - e.sl / e.px : 0),
+    gainOf = e => (f => (f > 0 ? e.tps.reduce((m, g) => m + g.f * (g.px / e.px - 1), 0) / f : 0))((e.tps || []).reduce((m, g) => m + g.f, 0)),
+    SORT = {
+      t: e => e.t,
+      tk: e => e.tk,
+      kind: e => `${name[e.kind]} ${e.lvl}`,
+      res: pl,
+      pnl: e => (e.skip ? null : e.sh * (e.out - e.px)),
+      px: e => e.px,
+      risk: e => riskOf(e) || null,
+      gain: e => gainOf(e) || null,
+      ratio: e => (riskOf(e) > 0 && gainOf(e) > 0 ? gainOf(e) / riskOf(e) : null),
+      exits: e => (e.parts ? e.parts.length : 0) * 10 + (e.xt == null ? 0 : e.why === "be" ? 1 : e.why === "trail" ? 2 : 3),
+      held: e => (e.xt ?? Date.now()) - e.t,
+    },
+    sv = SORT[invBtSort.k] || SORT.t,
+    th = (k, l, r, ti) => `<th${r ? ` class="r"` : ""} data-sort="${k}" tabindex="0" role="button" style="cursor:pointer"${ti ? ` title="${ti}"` : ""} aria-sort="${invBtSort.k === k ? (invBtSort.d < 0 ? "descending" : "ascending") : "none"}">${l}${invBtSort.k === k ? (invBtSort.d < 0 ? " ▾" : " ▴") : ""}</th>`;
+  list = list
+    .map(e => [e, sv(e)])
+    .sort((a, b) => (a[1] == null) - (b[1] == null) || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0) * invBtSort.d || b[0].t - a[0].t)
+    .map(x => x[0]);
+  // only one entry pattern (the dashboard stays over all of them)
+  const kinds = [...new Set(list.map(e => e.kind))].sort();
+  if (!kinds.includes(invBtKind)) invBtKind = "";
+  if (invBtKind) list = list.filter(e => e.kind === invBtKind);
   el.innerHTML = `${dash}<div class="panel"><h2>Entries</h2><p class="hint">${R.loading ? `Testing… ${R.done} / ${R.total} tickers` : `${es.length} entries on ${new Set(es.map(e => e.tk)).size} of ${R.total} tickers`}</p>
     ${
       es.length && !R.loading
-        ? `<div class="invscanlist"><style>#invBtRes .strades th.r,#invBtRes .strades td.r{padding-left:14px}#invBtRes .strades td,#invBtRes .strades th{white-space:nowrap}</style><table class="trades strades"><thead><tr><th>Date</th><th>Ticker</th><th>Setup</th><th>Result</th>${sim ? `<th class="r">P&amp;L</th>` : ""}<th class="r">Entry</th>${invBtStop() ? `<th class="r" title="Potential loss: from the entry to the stop">−% pot</th>` : ""}${tpOn ? `<th class="r" title="Potential gain: from the entry to the take-profit levels, weighted by their share">+% pot</th>` : ""}${invBtStop() && tpOn ? `<th class="r" title="Potential gain against potential loss">Ratio</th>` : ""}<th>Exits</th><th class="r">Held</th></tr></thead><tbody>
+        ? `${kinds.length > 1 ? `<div class="segs" role="radiogroup" aria-label="Entry pattern" style="margin:0 0 10px">${["", ...kinds].map(k => `<label class="seg"><input type="radio" name="invBtKind" value="${k}" ${invBtKind === k ? "checked" : ""}/><span>${k ? name[k] : "All"}</span></label>`).join("")}</div>` : ""}<div class="invscanlist"><style>#invBtRes .strades th.r,#invBtRes .strades td.r{padding-left:14px}#invBtRes .strades td,#invBtRes .strades th{white-space:nowrap}</style><table class="trades strades"><thead><tr>${th("t", "Date")}${th("tk", "Ticker")}${th("kind", "Setup")}${th("res", "Result")}${sim ? th("pnl", "P&amp;L", 1) : ""}${th("px", "Entry", 1)}${invBtStop() ? th("risk", "−% pot", 1, "Potential loss: from the entry to the stop") : ""}${tpOn ? th("gain", "+% pot", 1, "Potential gain: from the entry to the take-profit levels, weighted by their share") : ""}${invBtStop() && tpOn ? th("ratio", "Ratio", 1, "Potential gain against potential loss") : ""}${th("exits", "Exits")}${th("held", "Held", 1)}</tr></thead><tbody>
       ${list
         .slice(0, MAX)
         .map((e, i) => {
           const x = pl(e),
             oc = e.xt == null ? "open" : e.why === "be" && !e.parts ? "be" : x > 0 ? "win" : x < 0 ? "loss" : "be",
-            risk = e.sl != null ? 1 - e.sl / e.px : 0,
-            // the potential gain: to the take-profit levels, weighted by the share sold at each
-            tf = (e.tps || []).reduce((m, g) => m + g.f, 0),
-            gain = tf > 0 ? e.tps.reduce((m, g) => m + g.f * (g.px / e.px - 1), 0) / tf : 0,
+            risk = riskOf(e),
+            gain = gainOf(e), // the potential gain: to the take-profit levels, weighted by the share sold at each
             // what happened to it: the levels sold at, the stop, what is still running
             // (short: how many levels sold; which, and the shares, on hover)
             exL = [...(e.parts || []).map(q => [tpName[q.k], q.f]), ...(e.why === "stop" || e.why === "be" || e.why === "trail" ? [[e.why === "be" ? "break even" : e.why === "trail" ? "trailing stop" : "stop", e.rem ?? 1]] : []), ...(e.xt == null && e.parts ? [["open", e.rem]] : [])],
@@ -1652,10 +1824,16 @@ function invBtResPaint() {
             ${sim ? `<td class="r num" style="color:${e.skip ? "inherit" : col(x)}">${e.skip ? `<span title="Not taken: ${SKIP[e.skip]}">skipped</span>` : `${e.out > e.px ? "+" : ""}${invMoney(e.sh * (e.out - e.px))}`}</td>` : ""}<td class="r num">${e.px.toFixed(2)}</td>${invBtStop() ? `<td class="r num neg">${risk > 0 ? `−${(risk * 100).toFixed(1)}%` : "—"}</td>` : ""}${tpOn ? `<td class="r num pos">${gain > 0 ? `+${(gain * 100).toFixed(1)}%` : "—"}</td>` : ""}${invBtStop() && tpOn ? `<td class="r num">${risk > 0 && gain > 0 ? `1:${(gain / risk).toFixed(1)}` : "—"}</td>` : ""}
             <td title="${exTip}">${exits || "—"}</td><td class="r num">${e.xt != null ? `${days}d` : `<span class="heldrun" title="Still open, counting">${days}d</span>`}</td></tr>`;
         })
-        .join("")}</tbody></table></div>${list.length > MAX ? `<p class="hint">The newest ${MAX} of ${list.length}.</p>` : ""}`
+        .join("")}</tbody></table></div>${list.length > MAX ? `<p class="hint">The first ${MAX} of ${list.length}.</p>` : ""}`
         : ""
     }`;
   // an entry opens as a trade form (read only), with its chart; from there, its stock in History
+  el.querySelectorAll('input[name="invBtKind"]').forEach(i => (i.onchange = () => ((invBtKind = i.value), invBtResPaint())));
+  el.querySelectorAll("[data-sort]").forEach(h => {
+    const go = () => ((invBtSort = { k: h.dataset.sort, d: invBtSort.k === h.dataset.sort ? -invBtSort.d : h.dataset.sort === "tk" || h.dataset.sort === "kind" ? 1 : -1 }), invBtResPaint());
+    h.onclick = go;
+    h.onkeydown = ev => (ev.key === "Enter" || ev.key === " ") && (ev.preventDefault(), go());
+  });
   el.querySelectorAll("[data-bt]").forEach(tr => {
     const go = () => invBtPop(list, +tr.dataset.bt);
     tr.onclick = go;
@@ -1708,26 +1886,35 @@ function invRender() {
     ${invSel.room[tf] ? `<div class="f"><span>Legs back</span><input type="number" name="invLegs" data-tf="${tf}" min="1" max="12" step="1" value="${invLegs(tf)}" style="width:5em" aria-label="${tf} legs back"/></div>` : ""}`;
   // weekly patterns (either one, while live; inner or outer swings)
   const wPatField = () =>
-    `<div class="f wide"><span>Pattern</span><div class="segs" role="group" aria-label="Weekly pattern (either one)">${[
-      ["BM", "A weekly BM, while it is live"],
-      ["IHS", "A weekly IHS, from its first break until it completes or fails"],
-    ]
-      .map(([k, ti]) => `<label class="seg" title="${ti}"><input type="checkbox" name="invWPat" value="${k}" ${invSel.wPat.includes(k) ? "checked" : ""}/><span>${k}</span></label>`)
-      .join("")}</div></div>
-    ${invSel.wPat.length ? `<div class="f"><span>Which</span><div class="segs"><label class="seg" title="Only the first of the ticked patterns after the period's lowest point so far"><input type="checkbox" name="invWFirst" ${invSel.wFirst ? "checked" : ""}/><span>First after low</span></label></div></div>
-    <div class="f"><span>Max size (weeks)</span><input type="number" id="invWMax" min="0" step="1" inputmode="numeric" placeholder="any" value="${esc(String(invSel.wMax))}" style="width:6em" aria-label="Most weeks a weekly pattern may span" title="A weekly BM bigger than this (from H1, the end of its first leg, to the week it appears) is ignored; an IHS shoulder older than this is dropped. Empty: any BM size, IHS shoulders up to 104 weeks"/></div>` : ""}
-    ${invSel.wPat.includes("IHS") ? `<div class="f"><span>IHS</span><div class="segs"><label class="seg" title="A flat stretch of 1 to 3 weeks in a leg down can be the left shoulder"><input type="checkbox" name="invIhs" value="kinks" ${invSel.ihs.kinks ? "checked" : ""}/><span>Kinks</span></label><label class="seg" title="Riskier: the head's body goes under the shoulder's body, its wick does not go under the shoulder's wick"><input type="checkbox" name="invIhs" value="pullbacks" ${invSel.ihs.pullbacks ? "checked" : ""}/><span>Pullback IHS</span></label></div></div>
-    ${invSel.ihs.kinks ? `<div class="f"><span>Kink pace (×)</span><input type="number" id="invIhsPace" min="0" step="0.1" inputmode="decimal" placeholder="none" value="${esc(String(invSel.ihs.kinkPace))}" style="width:6em" aria-label="Kink pace limit" title="A kink IHS must break the neck within this many times the weeks from the kink to the head, counted from the last week with its low under the kink's low. Empty: no limit"/></div>` : ""}` : ""}`;
+    `${invSel.wPat.length ? `<div class="f wide"><span>Which</span><div class="segs"><label class="seg" title="Only the first of the ticked patterns after the period's lowest point so far"><input type="checkbox" name="invWFirst" ${invSel.wFirst ? "checked" : ""}/><span>First after low</span></label></div></div>` : ""}
+    ${(sec => ["BM", "IHS"].map(k => sec(k, !invSel.wPat.includes(k) ? "" : `<div class="f"><span>Max weeks</span><input type="number" name="invWMax" data-k="${k}" min="0" step="1" inputmode="numeric" placeholder="any" value="${esc(String((k === "BM" ? invWMax() : invIhsMax()) || ""))}" style="width:6em" aria-label="Most weeks a weekly ${k} may span" title="${k === "BM" ? "The most weeks from L1 to the week the BM appears" : "The most weeks from the head to the week of the first break"}. Empty: any"/></div>${k === "IHS" ? `<div class="f"><span>Valid for (weeks)</span><input type="number" id="invIhsLive" min="0" step="1" inputmode="numeric" placeholder="any" value="${esc(String(invIhsLive() || ""))}" style="width:6em" aria-label="Weeks an IHS counts for after its first break" title="The most weeks an IHS counts for after its first break: no entry on it later than that. Empty: until it completes or fails"/></div><div class="f wide"><span>Shoulders</span><div class="segs"><label class="seg" title="A flat stretch of 1 to 3 weeks in a leg down can be the left shoulder"><input type="checkbox" name="invIhs" value="kinks" ${invSel.ihs.kinks ? "checked" : ""}/><span>Kinks</span></label><label class="seg" title="Riskier: the head's body goes under the shoulder's body, its wick does not go under the shoulder's wick"><input type="checkbox" name="invIhs" value="pullbacks" ${invSel.ihs.pullbacks ? "checked" : ""}/><span>Pullback IHS</span></label></div></div>
+    ${invSel.ihs.kinks ? `<div class="f"><span>Kink pace (×)</span><input type="number" id="invIhsPace" min="0" step="0.1" inputmode="decimal" placeholder="none" value="${esc(String(invSel.ihs.kinkPace))}" style="width:6em" aria-label="Kink pace limit" title="A kink IHS must break the neck within this many times the weeks from the kink to the head, counted from the last week with its low under the kink's low. Empty: no limit"/></div>` : ""}` : ""}`)).join(""))((k, h) => `</div><div class="subsec"><div class="fields"><div class="f wide"><div class="segs"><label class="seg" title="${k === "BM" ? "A weekly BM, while it is live" : "A weekly IHS, from its first break until it completes or fails"}"><input type="checkbox" name="invWPat" value="${k}" ${invSel.wPat.includes(k) ? "checked" : ""}/><span>${k}</span></label></div></div>${h}</div></div><div class="fields">`)}`;
   const msSec = tf => {
     const was = v.querySelector(`#invMs${tf}`),
       on = invSel.ms[tf] || 0,
       rm = INV_ROOM_TF.includes(tf),
-      sum = [on ? (on === 1 ? "MS bullish" : "MS bearish") : "", tf === "3M" && invSel.q3BM ? `BM${invSel.q3Lvl.length ? ` ${invSel.q3Lvl.join(" / ")}` : ""}` : "", rm && invSel.room[tf] ? `room, ${invLegs(tf)} legs` : "", tf === "W" ? invSel.wPat.join(" / ") + (invSel.wPat.length && invSel.wFirst ? ", first after low" : "") + (invSel.wPat.length && invWMax() ? `, max ${invWMax()} weeks` : "") + (invSel.wPat.includes("IHS") ? (invSel.ihs.kinks ? "" : ", no kinks") + (invSel.ihs.pullbacks ? ", pullback IHS" : "") : "") : ""].filter(Boolean).join(" · ");
+      sum = [on ? (on === 1 ? "MS bullish" : "MS bearish") : "", tf === "3M" && invSel.q3BM ? `BM${invSel.q3Lvl.length ? ` ${invSel.q3Lvl.join(" / ")}` : ""}` : "", rm && invSel.room[tf] ? `room, ${invLegs(tf)} legs` : "", tf === "W" ? invSel.wPat.map(k => `${k}${(m => (m ? ` ≤ ${m}w` : ""))(k === "BM" ? invWMax() : invIhsMax())}`).join(" / ") + (invSel.wPat.length && invSel.wFirst ? ", first after low" : "") + (invSel.wPat.includes("IHS") ? (invSel.ihs.kinks ? "" : ", no kinks") + (invSel.ihs.pullbacks ? ", pullback IHS" : "") : "") : ""].filter(Boolean).join(" · ");
     return `<details class="subsec" id="invMs${tf}"${(was ? was.open : sum) ? " open" : ""}><summary><span>${INV_MS_TF.find(x => x[0] === tf)[1]}</span><span class="sumval">${sum}</span></summary><div class="wgrp"><div class="fields">${msField(tf)}${tf === "3M" ? q3Field() : ""}${rm ? roomField(tf) : ""}${tf === "W" ? wPatField() : ""}</div></div></details>`;
   };
   invBtResH = v.querySelector("#invBtRes")?.offsetHeight || 0;
   const pageY = scrollY,
     railY = v.querySelector(".invrail")?.scrollTop || 0; // the settings rail keeps its place over the repaint
+  // the trade plan: the Backtest trades it, the Screener lists the entries open now by it
+  const trade = !bt && !scan ? "" : `${fold("invFoldE", "Trade", invBtSumE())}<div class="subsec" style="margin-top:0;padding-top:0;border-top:0"><h4>Entry</h4><div class="fields"><div class="f"><span>Order</span><select id="invBtOrd" aria-label="Order type"><option value="">Limit at the level</option><option value="mkt" ${invSel.bt.ord === "mkt" ? "selected" : ""}>Market order at open</option></select></div>${invSel.bt.ord === "mkt" ? `<small class="hint" style="grid-column:1/-1">Buys once per setup, at the open of the week after it appears.</small>` : `<div class="f wide"><span>Limit at</span><div class="segs" role="group" aria-label="Entry (the first one filled)">${invBtOnL().map(([k, n, ti]) => `<label class="seg" title="${ti}"><input type="checkbox" name="invBtOn" value="${k}" ${invBtOn().includes(k) ? "checked" : ""}/><span>${n}</span></label>`).join("")}</div></div>`}</div></div>
+          <div class="subsec"><h4>Stop loss</h4><div class="fields"><div class="f"><span>Stop price</span><select id="invBtStop" aria-label="Stop loss level">${invBtStopL().map(([k, n, ti]) => `<option value="${k}" title="${ti}" ${invBtStop() === k ? "selected" : ""}>${n}</option>`).join("")}</select></div>
+          ${invBtStop() && invBtStop() !== "pct" ? `<div class="f"><span>Buffer under it (%)</span><input type="number" id="invBtBuf" min="0" step="any" inputmode="decimal" placeholder="0" value="${esc(String(invSel.bt.buf))}" aria-label="Buffer under the stop price in %" title="The stop sits this much under the level, so a wick just through it doesn't count"/></div>` : ""}
+          ${invBtStop() === "pct" ? `<div class="f"><span>How many %</span><input type="number" id="invBtSlPct" min="0" step="any" inputmode="decimal" placeholder="10" value="${esc(String(invSel.bt.slPct))}" aria-label="Stop loss in % under the entry"/></div>` : ""}
+          ${invBtStop() || invBtTrail() ? `<div class="f"><span>Sell when</span><select id="invBtTrig" aria-label="Stop loss timing">${INV_BT_TRIG.map(([k, n, ti]) => `<option value="${k}" title="${ti}" ${invSel.bt.trig === k ? "selected" : ""}>${n}</option>`).join("")}</select></div>` : ""}
+          <div class="f"><span>Break even at</span><select id="invBtBe" aria-label="Break even at" title="Once price reaches this level, the stop moves to the entry price, and a touch of it sells (whatever Sell when says)"><option value="">Never</option>${invBtTpL().map(([k, n]) => `<option value="${k}" ${invBtBe() === k ? "selected" : ""}>${n}</option>`).join("")}</select></div></div></div><div class="subsec"><h4>Weekly trailing stop</h4><div class="fields"><div class="f"><span>Starts</span><select id="invBtTrail" aria-label="Weekly trailing stop from" title="From this level on, the stop moves up under each new weekly higher low, never down. It sells as Sell when says"><option value="">Off</option><option value="entry" ${invBtTrail() === "entry" ? "selected" : ""}>From the entry</option>${invBtTpL().map(([k, n]) => `<option value="${k}" ${invBtTrail() === k ? "selected" : ""}>From ${n}</option>`).join("")}</select></div>${invBtTrail() ? `<div class="f"><span>Under the higher low&#39;s</span><select id="invBtTrailAt" aria-label="Trail under the higher low's wick or body"><option value="">Wick</option><option value="body" ${invSel.bt.trailAt === "body" ? "selected" : ""}>Body</option></select></div><div class="f"><span>Buffer under it (%)</span><input type="number" id="invBtTrailBuf" min="0" step="any" inputmode="decimal" placeholder="0" value="${esc(invSel.bt.trailBuf ?? "")}" title="How far under the higher low the trailing stop sits"/></div>` : ""}</div></div>
+          <div class="subsec"><h4>Take profit</h4>${invSel.bt.tp.map((x, i) => `<div class="exrow" style="grid-template-columns:110px minmax(0,220px) 30px;grid-template-areas:'a b x'"><label><span>% of position</span><input type="number" min="0" max="100" step="any" inputmode="decimal" data-tpi="${i}" data-tpk="pct" value="${esc(String(x.pct))}"></label><label><span>Exit at</span><select data-tpi="${i}" data-tpk="k"><option value="">Choose level…</option>${invBtTpL().map(([k, n, ti]) => `<option value="${k}" title="${ti}" ${x.k === k ? "selected" : ""}>${n}</option>`).join("")}</select></label><button type="button" class="acx" data-tpdel="${i}" aria-label="Remove exit" title="Remove">✕</button></div>`).join("")}
+          <button type="button" class="btn small" id="invBtTpAdd">+ Add exit</button>
+          <small class="hint" style="display:block;margin:8px 0 0">${(t => (!t ? "Sells a share of the position at a key level." : t > 100 ? `${t}% in total: the highest levels sell what is left.` : `${t}% sold at these levels${t < 100 ? `, ${100 - t}% runs on` : ""}. A level already under the entry: its % goes to the next one up.`))(Math.round(invBtTp().reduce((m, g) => m + g.f, 0) * 100))}</small></div>
+          <div class="subsec"><h4>Min requirements</h4><div class="fields" style="display:flex;flex-wrap:wrap;gap:12px 16px;align-items:flex-end"><div class="f"><span>+pot%</span><input type="number" id="invBtMinUp" min="0" step="any" inputmode="decimal" placeholder="any" value="${esc(String(invSel.bt.minUp))}" style="width:7em" aria-label="Minimum upward potential in %" title="An entry is only taken when its potential gain is at least this many % above the entry. Needs an exit; an entry without one is not taken"/></div><div class="f"><span>+pot% to</span><select id="invBtMinUpAt" style="width:13em" aria-label="What the potential is measured to"><option value="" title="The exits, weighted by their share of the position">Average of the exits</option><option value="top" title="The highest take profit level" ${invSel.bt.minUpAt === "top" ? "selected" : ""}>Highest exit</option></select></div><div class="f"><span>Min ratio (1 : x)</span><input type="number" id="invBtMinRatio" min="0" step="any" inputmode="decimal" placeholder="any" value="${esc(String(invSel.bt.minRatio))}" style="width:7em" aria-label="Minimum ratio of potential gain to potential loss" title="An entry is only taken when its potential gain is at least this many times its potential loss (to the stop). Needs a stop and an exit; an entry without either is not taken"/></div><div class="f"><span>Ratio to</span><select id="invBtMinRatioAt" style="width:13em" aria-label="What the ratio's gain is measured to"><option value="" title="The exits, weighted by their share of the position">Average of the exits</option><option value="top" title="The highest take profit level" ${invSel.bt.minRatioAt === "top" ? "selected" : ""}>Highest exit</option></select></div></div></div>
+          <div class="subsec"><h4>Stock at the entry</h4><div class="fields" style="display:flex;flex-wrap:wrap;gap:12px 16px;align-items:flex-end">${[
+            ["minRun", "Run-up before (%)", "The stock's rise into its high: from the lowest low in the 5 years before the high, to the highest high of the 5 years before the entry. 100 = it at least doubled"],
+            ["minAge", "Listed for (years)", "Years of candles the stock has before the entry"],
+            ["minPx", "Price from", "The entry price is at least this"],
+          ].map(([k, l, ti]) => `<div class="f"><span>${l}</span><input type="number" name="invBtStock" data-k="${k}" min="0" step="any" inputmode="decimal" placeholder="any" value="${esc(String(invSel.bt[k]))}" style="width:7em" aria-label="${l}" title="${ti}. Measured at the entry, so nothing from after it counts"/></div>`).join("")}</div></div></details>`;
   v.innerHTML =`<div id="invStrat"></div><nav class="invnav" role="tablist" aria-label="Invest lab">${[
     ["scan", "Screener"],
     ["bt", "Backtest"],
@@ -1752,18 +1939,9 @@ function invRender() {
       ${msSec("3M")}${msSec("M")}${msSec("W")}</details>
     ${
       bt
-        ? `${fold("invFoldE", "Trade", invBtSumE())}<div class="subsec" style="margin-top:0;padding-top:0;border-top:0"><h4>Entry</h4><div class="fields"><div class="f"><span>Order</span><select id="invBtOrd" aria-label="Order type"><option value="">Limit at the level</option><option value="mkt" ${invSel.bt.ord === "mkt" ? "selected" : ""}>Market order at open</option></select></div>${invSel.bt.ord === "mkt" ? `<small class="hint" style="grid-column:1/-1">Buys once per setup, at the open of the week after it appears.</small>` : `<div class="f wide"><span>Limit at</span><div class="segs" role="group" aria-label="Entry (the first one filled)">${invBtOnL().map(([k, n, ti]) => `<label class="seg" title="${ti}"><input type="checkbox" name="invBtOn" value="${k}" ${invBtOn().includes(k) ? "checked" : ""}/><span>${n}</span></label>`).join("")}</div></div>`}</div></div>
-          <div class="subsec"><h4>Stop loss</h4><div class="fields"><div class="f"><span>Stop price</span><select id="invBtStop" aria-label="Stop loss level">${invBtStopL().map(([k, n, ti]) => `<option value="${k}" title="${ti}" ${invBtStop() === k ? "selected" : ""}>${n}</option>`).join("")}</select></div>
-          ${invBtStop() && invBtStop() !== "pct" ? `<div class="f"><span>Buffer under it (%)</span><input type="number" id="invBtBuf" min="0" step="any" inputmode="decimal" placeholder="0" value="${esc(String(invSel.bt.buf))}" aria-label="Buffer under the stop price in %" title="The stop sits this much under the level, so a wick just through it doesn't count"/></div>` : ""}
-          ${invBtStop() === "pct" ? `<div class="f"><span>How many %</span><input type="number" id="invBtSlPct" min="0" step="any" inputmode="decimal" placeholder="10" value="${esc(String(invSel.bt.slPct))}" aria-label="Stop loss in % under the entry"/></div>` : ""}
-          ${invBtStop() || invBtTrail() ? `<div class="f"><span>Sell when</span><select id="invBtTrig" aria-label="Stop loss timing">${INV_BT_TRIG.map(([k, n, ti]) => `<option value="${k}" title="${ti}" ${invSel.bt.trig === k ? "selected" : ""}>${n}</option>`).join("")}</select></div>` : ""}
-          <div class="f"><span>Break even at</span><select id="invBtBe" aria-label="Break even at" title="Once price reaches this level, the stop moves to the entry price, and a touch of it sells (whatever Sell when says)"><option value="">Never</option>${invBtTpL().map(([k, n]) => `<option value="${k}" ${invBtBe() === k ? "selected" : ""}>${n}</option>`).join("")}</select></div></div></div><div class="subsec"><h4>Weekly trailing stop</h4><div class="fields"><div class="f"><span>Starts</span><select id="invBtTrail" aria-label="Weekly trailing stop from" title="From this level on, the stop moves up under each new weekly higher low, never down. It sells as Sell when says"><option value="">Off</option><option value="entry" ${invBtTrail() === "entry" ? "selected" : ""}>From the entry</option>${invBtTpL().map(([k, n]) => `<option value="${k}" ${invBtTrail() === k ? "selected" : ""}>From ${n}</option>`).join("")}</select></div>${invBtTrail() ? `<div class="f"><span>Under the higher low&#39;s</span><select id="invBtTrailAt" aria-label="Trail under the higher low's wick or body"><option value="">Wick</option><option value="body" ${invSel.bt.trailAt === "body" ? "selected" : ""}>Body</option></select></div><div class="f"><span>Buffer under it (%)</span><input type="number" id="invBtTrailBuf" min="0" step="any" inputmode="decimal" placeholder="0" value="${esc(invSel.bt.trailBuf ?? "")}" title="How far under the higher low the trailing stop sits"/></div>` : ""}</div></div>
-          <div class="subsec"><h4>Take profit</h4>${invSel.bt.tp.map((x, i) => `<div class="exrow" style="grid-template-columns:110px minmax(0,220px) 30px;grid-template-areas:'a b x'"><label><span>% of position</span><input type="number" min="0" max="100" step="any" inputmode="decimal" data-tpi="${i}" data-tpk="pct" value="${esc(String(x.pct))}"></label><label><span>Exit at</span><select data-tpi="${i}" data-tpk="k"><option value="">Choose level…</option>${invBtTpL().map(([k, n, ti]) => `<option value="${k}" title="${ti}" ${x.k === k ? "selected" : ""}>${n}</option>`).join("")}</select></label><button type="button" class="acx" data-tpdel="${i}" aria-label="Remove exit" title="Remove">✕</button></div>`).join("")}
-          <button type="button" class="btn small" id="invBtTpAdd">+ Add exit</button>
-          <small class="hint" style="display:block;margin:8px 0 0">${(t => (!t ? "Sells a share of the position at a key level." : t > 100 ? `${t}% in total: the highest levels sell what is left.` : `${t}% sold at these levels${t < 100 ? `, ${100 - t}% runs on` : ""}. A level already under the entry: its % goes to the next one up.`))(Math.round(invBtTp().reduce((m, g) => m + g.f, 0) * 100))}</small></div>
-          <div class="subsec"><h4>Min requirements</h4><div class="fields" style="display:flex;flex-wrap:wrap;gap:12px 16px;align-items:flex-end"><div class="f"><span>+pot%</span><input type="number" id="invBtMinUp" min="0" step="any" inputmode="decimal" placeholder="any" value="${esc(String(invSel.bt.minUp))}" style="width:7em" aria-label="Minimum upward potential in %" title="An entry is only taken when its potential gain is at least this many % above the entry. Needs an exit; an entry without one is not taken"/></div><div class="f"><span>+pot% to</span><select id="invBtMinUpAt" style="width:13em" aria-label="What the potential is measured to"><option value="" title="The exits, weighted by their share of the position">Average of the exits</option><option value="top" title="The highest take profit level" ${invSel.bt.minUpAt === "top" ? "selected" : ""}>Highest exit</option></select></div><div class="f"><span>Min ratio (1 : x)</span><input type="number" id="invBtMinRatio" min="0" step="any" inputmode="decimal" placeholder="any" value="${esc(String(invSel.bt.minRatio))}" style="width:7em" aria-label="Minimum ratio of potential gain to potential loss" title="An entry is only taken when its potential gain is at least this many times its potential loss (to the stop). Needs a stop and an exit; an entry without either is not taken"/></div><div class="f"><span>Ratio to</span><select id="invBtMinRatioAt" style="width:13em" aria-label="What the ratio's gain is measured to"><option value="" title="The exits, weighted by their share of the position">Average of the exits</option><option value="top" title="The highest take profit level" ${invSel.bt.minRatioAt === "top" ? "selected" : ""}>Highest exit</option></select></div></div></div></details></div><div id="invBtRes"></div></div>`
+        ? `${trade}</div><div id="invBtRes"></div></div>`
         : scan
-        ? `</div><div class="invscancol">${
+        ? `${trade}</div><div class="invscancol">${
             invScanPick
               ? `<div class="invsplit"><div class="panel" id="invScan"></div><div class="invchartcol">${chart || `<div class="panel"><p class="hint">${status || `Loading ${esc(invSel.t)}…`}</p></div>`}</div></div>`
               : `<div class="panel" id="invScan"></div>`
@@ -1787,6 +1965,7 @@ function invRender() {
   if ($("#invBtTrailBuf")) $("#invBtTrailBuf").onchange = e => ((invSel.bt.trailBuf = e.target.value || null), invSave(), invRender());
   if ($("#invBtTrail")) $("#invBtTrail").onchange = e => ((invSel.bt.trail = e.target.value || null), invSave(), invRender());
   if ($("#invBtBe")) $("#invBtBe").onchange = e => ((invSel.bt.be = e.target.value), invSave(), invRender());
+  v.querySelectorAll('input[name="invBtStock"]').forEach(i => (i.onchange = () => ((invSel.bt[i.dataset.k] = i.value), invSave(), invRender())));
   if ($("#invBtMinUp")) $("#invBtMinUp").onchange = e => ((invSel.bt.minUp = e.target.value), invSave(), invRender());
   if ($("#invBtMinUpAt")) $("#invBtMinUpAt").onchange = e => ((invSel.bt.minUpAt = e.target.value), invSave(), invRender());
   if ($("#invBtMinRatioAt")) $("#invBtMinRatioAt").onchange = e => ((invSel.bt.minRatioAt = e.target.value), invSave(), invRender());
@@ -1801,8 +1980,9 @@ function invRender() {
   v.querySelectorAll('input[name="invMs"]').forEach(i => (i.onchange = () => ((invSel.ms[i.dataset.tf] = i.checked ? +i.value : 0), invSave(), invRender())));
   const wf = v.querySelector('input[name="invWFirst"]');
   if (wf) wf.onchange = () => ((invSel.wFirst = wf.checked), invSave(), invRender());
-  if ($("#invWMax")) $("#invWMax").onchange = e => ((invSel.wMax = Math.max(0, Math.round(+e.target.value) || 0) || ""), invSave(), invRender());
+  v.querySelectorAll('input[name="invWMax"]').forEach(i => (i.onchange = () => ((n => (i.dataset.k === "BM" ? (invSel.ihs.max ?? (invSel.ihs = { ...invSel.ihs, max: invIhsMax() || "" }), (invSel.wMax = n)) : (invSel.ihs = { ...invSel.ihs, max: n })))(Math.max(0, Math.round(+i.value) || 0) || ""), invSave(), invRender())));
   v.querySelectorAll('input[name="invIhs"]').forEach(i => (i.onchange = () => ((invSel.ihs = { ...invSel.ihs, [i.value]: i.checked }), invSave(), invRender())));
+  if ($("#invIhsLive")) $("#invIhsLive").onchange = e => ((invSel.ihs = { ...invSel.ihs, live: Math.max(0, Math.round(+e.target.value) || 0) || "" }), invSave(), invRender());
   if ($("#invIhsPace")) $("#invIhsPace").onchange = e => ((invSel.ihs = { ...invSel.ihs, kinkPace: Math.max(0, +e.target.value || 0) || "" }), invSave(), invRender());
   v.querySelectorAll('input[name="invWPat"]').forEach(i => (i.onchange = () => ((invSel.wPat = [...v.querySelectorAll('input[name="invWPat"]:checked')].map(x => x.value)), invSave(), invRender())));
   v.querySelectorAll('input[name="invRoom"]').forEach(i => (i.onchange = () => ((invSel.room[i.dataset.tf] = i.checked), invSave(), invRender())));
