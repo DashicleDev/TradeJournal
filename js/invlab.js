@@ -148,8 +148,9 @@ const invSave = () => {
 window.addEventListener("storage", e => {
   if (e.key !== "tj-invlab" || !e.newValue) return;
   try {
-    const { t, tf, view, ...o } = JSON.parse(e.newValue);
-    Object.assign(invSel, o);
+    // (bt, ihs: merged, so a tab still on older code, which doesn't know the newer settings, can't wipe them)
+    const { t, tf, view, bt, ihs, ...o } = JSON.parse(e.newValue);
+    Object.assign(invSel, o, { bt: { ...invSel.bt, ...bt }, ihs: { ...invSel.ihs, ...ihs } });
   } catch {
     return;
   }
