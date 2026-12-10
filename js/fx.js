@@ -9,9 +9,10 @@
  *   BOS: the first close below the last HL's wick turns the MS bearish (after a BOS, before the first HL: the low the
  *   break came from). Bearish is the mirror. Trend: the last time there were 2 HHs or 2 LLs in a row.
  *   BOC: the first down candle after a new HH, at its body top (bearish: first up candle after a new LL, body bottom).
- *   Inner: the same rules, but the lookback starts at a leg of the outer structure. Two inner machines: A reads from the
- *   last confirmed outer HH / LL (the leg against the MS), B from the lowest low since that HH (highest high since that
- *   LL; the leg with the MS). Which legs get an inner read is my reading of the Glossary.
+ *   Inner: the same rules, read from every candle: each candle starts its own read, which runs on with no cut-off at
+ *   an outer HH / LL, and a pattern more than one read finds counts once (user, 2026-12-11: "work backwards from every
+ *   candle"; two fixed starting points before that found about half as many). Reads that come to stand the same are
+ *   merged, so only a few dozen run at a time.
  *
  * CONTINUATION (BM; BW is the mirror). a = H1, b = L1, c = H2.
  *   Valid: leg 3 closes above H1's wick (H2 need not be confirmed). FS = H1's body top, 100 = L1's body low.
@@ -45,7 +46,9 @@
  *   S1 zone of an IHS), outer or inner, for as long as that pattern has not been broken (BW: a close above H1's wick;
  *   HS: a close above the head): a broken one is a reversal on that timeframe, no longer against the trade.
  *   Tapped: a wick reaches it; room is gone (filled). A new action (a wick beyond the extreme
- *   before the tap) brings it back; a tapped CS does not hand over to the next one. No CS: room.
+ *   before the tap) brings it back; a tapped CS does not hand over to the next one. The BOC of the outer
+ *   structure's own pullback is a room level too (same tap and new action): the nearer of it and the CS counts.
+ *   Neither: room.
  *
  * run(bars, opts) -> { bars, points, bos, conts, revs }
  *   bars[i]: { t, ms, trend, hh, base (the structural level), boc, fib, room: { up, dn }, live }
@@ -55,6 +58,13 @@
  *   points: the outer highs and lows { i, t, k: "HH"|"HL"|"LL"|"LH", w (wick), b (body edge) }
  *   bos: { i, t, dir (the new MS), lvl }
  *   conts / revs: every pattern, live or ended, in real prices and bar indexes (see contOut / revOut).
+ * WHAT BREAKS A LEVEL (user, 2026-12-11). Every high and low has a wick and a body. The outer structure and its
+ *   patterns always go by "cw": a body close past the wick, the rules above. The inner reads go by opts.innerBreaks:
+ *   "cw" too, or "cb": a body close past the body close (the highest or lowest body), "ww": a wick past the wick,
+ *   "cb+ww": once both have happened, on one candle or different ones. Patterns by those are always inner. The rule decides when a read starts, a continuation becomes
+ *   valid (H1), a BOS (the structural level, L1), a replacement (H2), a reversal's BOS (the neck) and its end (the top).
+ *   With "cb" alone a close past the neck is always the BOS, so no reversal is confirmed by SoM alone. Not touched by it:
+ *   when a high is set (first down candle), the head (bodies; a close under its body is invalid), SoM, and touches.
  * create(opts) -> { step(bar), result() } feeds candles one at a time.
  * Lookback: opts.from is the candle reading starts at; run's opts.lookback N sets it to the last N candles. Indexes stay
  * those of the full list. For a past candle k, run(bars.slice(0, k + 1), { lookback: N }) is what a chart at k showed.
@@ -64,6 +74,10 @@ const FxEngine = (() => {
   const DEFAULTS = {
     fib: 0.618,
     inner: true, // read inner structure too
+    // what breaks a level in the inner reads (a high or low has a wick and a body): "cw" a body close past the wick, as
+    // the outer structure always does, "cb" a body close past the body close, "ww" a wick past the wick; joined with
+    // "+" once both have happened ("cb+ww")
+    innerBreaks: "cw",
     zone: "fs", // continuation zone of interest: "fs" (FS to 100) or "618"
     revZone: "s1", // reversal zone of interest: "s1" (the S1 zone) or "618"
     som: 0, // SoM: candles of the leg up (head to the close above the neck) against the leg down (neck to head): -1 (at least one fewer), 0 (the same), 1 (one more)
@@ -73,11 +87,33 @@ const FxEngine = (() => {
   };
   const bt = b => Math.max(b.o, b.c),
     bb = b => Math.min(b.o, b.c);
+  // a break rule: is a level above (up) or below (dn) broken by this candle; wick and body are the level's two prices
+  const rule = s => {
+    const k = new Set(String(s).split("+")),
+      [cb, ww] = ["cb", "ww"].map(x => k.has(x));
+    return {
+      own: cb || ww, // not the outer rule: its patterns are counted apart from the outer ones
+      // "cb+ww": once both have happened, on one candle or on different ones, in either order. lv is the level's own
+      // object, which remembers the half that already happened (uc / uw upward, dc / dw downward)
+      up: (b, wick, body, lv) => {
+        if (!cb || !ww) return cb ? b.c > body : ww ? b.h > wick : b.c > wick;
+        if (b.c > body) lv.uc = true;
+        if (b.h > wick) lv.uw = true;
+        return !!(lv.uc && lv.uw);
+      },
+      dn: (b, wick, body, lv) => {
+        if (!cb || !ww) return cb ? b.c < body : ww ? b.l < wick : b.c < wick;
+        if (b.c < body) lv.dc = true;
+        if (b.l < wick) lv.dw = true;
+        return !!(lv.dc && lv.dw);
+      },
+    };
+  };
 
   // ── structure: one machine. State is kept in its own view: U (prices as they are) while bullish, D (prices negated,
   // high and low swapped) while bearish, so every rule below reads as the bullish one.
-  function machine(tag, anchor) {
-    return { tag, anchor, d: 0, M: null, sHi: NA, sLo: NA, base: null, hh: null, pend: false, pb: null, upN: 0, dnN: 0, trend: 0, fib: null };
+  function machine(tag, anchor, br) {
+    return { tag, anchor, br, d: 0, M: null, sHi: NA, sLo: NA, sHb: NA, sLb: NA, base: null, hh: null, pend: false, pb: null, upN: 0, dnN: 0, trend: 0, fib: null };
   }
   function mkFib(o, p0, p100, boc, i) {
     const r = p0 - p100;
@@ -86,15 +122,18 @@ const FxEngine = (() => {
   function fibStep(f, b, i) {
     if (f.state === "waiting" && b.l <= f.l618) (f.state = "active"), (f.actAt = i);
     else if (f.state === "active" && i > f.actAt && b.h >= f.boc) f.state = "done";
+    if (f.state === "active" && b.c < f.l618) f.x = true; // closed through the level (the touching candle's close counts)
   }
   // one bar; returns the events of this bar: { k: "start" | "hh" | "bos" | "cont", ... } (levels in the machine's view)
   function mstep(E, m, i) {
     const ev = [],
       u = E.U[i];
     if (m.d === 0) {
-      if (i === m.anchor) return (m.sHi = u.h), (m.sLo = u.l), ev;
-      if (u.c > m.sHi || u.c < m.sLo) {
-        m.d = u.c > m.sHi ? 1 : -1;
+      if (i === m.anchor) return (m.sHi = u.h), (m.sLo = u.l), (m.sHb = bt(u)), (m.sLb = bb(u)), ev;
+      const up = m.br.up(u, m.sHi, m.sHb, {}), // the range grows with every candle: nothing to remember
+        dn = m.br.dn(u, m.sLo, m.sLb, {});
+      if (up || dn) {
+        m.d = up && dn ? (u.c >= u.o ? 1 : -1) : up ? 1 : -1; // a wick past both ends: the side it closed to
         m.M = m.d > 0 ? E.U : E.D;
         // the low the first leg starts from: the lowest low since the anchor
         let w = Infinity,
@@ -104,10 +143,10 @@ const FxEngine = (() => {
           if (m.M[j].l < w) (w = m.M[j].l), (wi = j);
           lb = Math.min(lb, bb(m.M[j]));
         }
-        m.base = { w, b: lb, i: wi };
+        m.base = { w, b: lb, i: wi, o: true }; // o: where the read started, not a pullback
         m.pend = true;
         ev.push({ k: "start" });
-      } else (m.sHi = Math.max(m.sHi, u.h)), (m.sLo = Math.min(m.sLo, u.l));
+      } else (m.sHi = Math.max(m.sHi, u.h)), (m.sLo = Math.min(m.sLo, u.l)), (m.sHb = Math.max(m.sHb, bt(u))), (m.sLb = Math.min(m.sLb, bb(u)));
       return ev;
     }
     let M = m.M,
@@ -117,12 +156,19 @@ const FxEngine = (() => {
     if (m.pend && b.c < p.c) {
       const from = m.hh ? m.pb.i : m.base.i;
       let w = -Infinity,
-        wi = from;
-      for (let j = from; j <= i; j++) if (M[j].h > w) (w = M[j].h), (wi = j);
+        wi = from,
+        top = -Infinity;
+      for (let j = from; j <= i; j++) {
+        if (M[j].h > w) (w = M[j].h), (wi = j);
+        top = Math.max(top, bt(M[j]));
+      }
       const first = !m.hh,
         hl = first ? null : { ...m.pb };
       if (hl) m.base = hl;
-      m.hh = { w, i: wi, bt: p.c };
+      // its wick, its highest body, and the BOC: the first down candle's body top. cs: the BOC as room for the
+      // structure's own side while the pullback runs (tapped by a wick up to it, free again on a low under the lowest
+      // one before the tap), from the candle after this one
+      m.hh = { w, i: wi, bt: top, boc: p.c, at: i, cs: { tapped: false, lo: b.l } };
       m.pend = false;
       m.pb = { w: b.l, b: bb(b), i };
       if (m.d > 0) (m.upN++), (m.dnN = 0);
@@ -133,7 +179,7 @@ const FxEngine = (() => {
       ev.push({ k: "hh", d: m.d, hh: { ...m.hh }, first, hl });
     }
     // BOS: a close below the structural level turns the MS
-    if (b.c < m.base.w) {
+    if (m.br.dn(b, m.base.w, m.base.b, m.base)) {
       let tw = -Infinity,
         ti = m.base.i,
         tb = -Infinity;
@@ -144,16 +190,22 @@ const FxEngine = (() => {
       ev.push({ k: "bos", lvl: m.d * m.base.w });
       m.d = -m.d;
       m.M = m.d > 0 ? E.U : E.D;
-      m.base = { w: -tw, b: -tb, i: ti };
+      m.base = { w: -tw, b: -tb, i: ti, o: true };
       m.hh = m.pb = m.fib = null;
       m.pend = true;
       return ev;
     }
     if (!m.pend) {
+      if (i > m.hh.at) {
+        const k = m.hh.cs;
+        if (k.tapped && b.l < k.lo) k.tapped = false;
+        if (b.l < k.lo) k.lo = b.l;
+        if (!k.tapped && b.h >= m.hh.boc) k.tapped = true;
+      }
       if (b.l < m.pb.w) (m.pb.w = b.l), (m.pb.i = i);
       m.pb.b = Math.min(m.pb.b, bb(b));
       // leg 3: the close above the last HH's wick; the continuation is there from this close
-      if (b.c > m.hh.w) (m.pend = true), ev.push({ k: "cont", h1: { ...m.hh }, l1: { ...m.pb }, sw: { ...m.base } });
+      if (m.br.up(b, m.hh.w, m.hh.bt, m.hh)) (m.pend = true), ev.push({ k: "cont", h1: { ...m.hh }, l1: { ...m.pb }, sw: { ...m.base } });
     }
     if (m.fib) fibStep(m.fib, b, i);
     return ev;
@@ -161,19 +213,32 @@ const FxEngine = (() => {
 
   // ── continuation, in its own view (a BM as is; a BW on the negated candles)
   function contNew(E, m, i, e) {
-    const key = m.d + ":" + e.h1.i + ":" + e.l1.i;
-    if (E.keys.has(key)) return null;
-    E.keys.add(key);
+    // found once. Reads by a rule of their own are counted apart, as that rule can find a pattern before the outer
+    // structure does; one the outer structure already has is not found again
+    const k0 = m.d + ":" + e.h1.i + ":" + e.l1.i,
+      key = (m.br.own ? "i" : "") + k0;
+    const was = E.keys.get(key) || E.keys.get(k0);
+    if (was) {
+      // inner reads that find it on the same candle: its first leg starts at the pullback before it, when a read has
+      // one, and not at the point where an older read happened to start or turn
+      if (was.inner && m.tag !== "O" && was.at === i && was.br === m.br && !e.sw.o && (was.sw.o || e.sw.i > was.sw.i)) was.sw = e.sw;
+      return null;
+    }
     const M = m.M;
     let top = -Infinity,
-      topI = i;
-    for (let j = e.l1.i; j <= i; j++) if (M[j].h > top) (top = M[j].h), (topI = j);
+      topI = i,
+      topB = -Infinity;
+    for (let j = e.l1.i; j <= i; j++) {
+      if (M[j].h > top) (top = M[j].h), (topI = j);
+      topB = Math.max(topB, bt(M[j]));
+    }
     const c = {
-      id: E.conts.length, dir: m.d, inner: m.tag !== "O", M, sw: e.sw, h1: e.h1, l1: e.l1, fs: e.h1.bt, p100: e.l1.b, brk: e.l1.w, at: i,
-      top, topI, h2: null, boc: NA, fib: null, zoneAt: null, t618: null, t100: null, low4: Infinity,
+      id: E.conts.length, dir: m.d, inner: m.tag !== "O", M, br: m.br, sw: e.sw, h1: e.h1, l1: e.l1, fs: e.h1.bt, p100: e.l1.b, brk: e.l1.w, at: i,
+      top, topI, topB, h2: null, boc: NA, fib: null, zoneAt: null, t618: null, t100: null, low4: Infinity,
       actions: [], bocAt: [], fake: [], dormant: false, end: null, why: null,
       cs: { tapped: false, ext: top },
     };
+    E.keys.set(key, c);
     E.conts.push(c);
     E.liveC.push(c);
     E.lv.push(c);
@@ -184,22 +249,29 @@ const FxEngine = (() => {
       p = c.M[i - 1];
     if (!c.h2) {
       if (b.h > c.top) (c.top = b.h), (c.topI = i);
-      if (!(b.c < p.c)) return;
-      c.h2 = { w: c.top, i: c.topI };
+      if (!(b.c < p.c)) return void (c.topB = Math.max(c.topB, bt(b)));
+      c.h2 = { w: c.top, i: c.topI, b: Math.max(c.topB, bt(b)) };
       c.boc = p.c;
       c.fib = mkFib(E.o, c.top, c.p100, c.boc, i);
     }
-    if (b.c < c.brk) return (c.end = i), void (c.why = "bos");
-    if (b.c > c.h2.w) return (c.end = i), void (c.why = "done");
+    if (c.br.dn(b, c.brk, c.p100, c.l1)) return (c.end = i), void (c.why = "bos");
+    if (c.br.up(b, c.h2.w, c.h2.b, c.h2)) return (c.end = i), void (c.why = "done");
     if (p.c < c.p100 && p.c >= c.brk && b.c > c.p100) c.fake.push(i);
     if (c.zoneAt == null && b.l <= c.fs) c.zoneAt = i;
     if (c.t618 == null && b.l <= c.fib.l618) c.t618 = i;
     if (c.t100 == null && b.l <= c.p100) c.t100 = i;
+    // a level holds from its touch until a candle closes past it (the touching candle's own close counts)
+    if (c.zoneAt != null && b.c < c.fs) c.fsX = true;
+    if (c.t100 != null && b.c < c.p100) c.x100 = true;
     const armed = (E.o.zone === "618" ? c.t618 : c.zoneAt) != null;
-    if (b.l < c.low4) {
+    // a candle that makes a new low and also reaches the BOC: the new action counts last (awake), unless the candle is
+    // known to have made its low first (lf): then the BOC touch came after it (user, 2026-12-11: ADP 6M, 2nd half 2015)
+    const act = b.l < c.low4;
+    if (act) {
       c.low4 = b.l;
       if (armed) c.actions.push(i), (c.dormant = false);
-    } else if (armed && !c.dormant && b.h >= c.boc) (c.dormant = true), c.bocAt.push(i);
+    }
+    if (armed && !c.dormant && b.h >= c.boc && (!act || b.lf)) (c.dormant = true), c.bocAt.push(i);
   }
 
   // ── reversal, in its own view (an IHS as is; an HS on the negated candles). A left shoulder comes from every
@@ -208,15 +280,15 @@ const FxEngine = (() => {
     const M = c.dir > 0 ? E.D : E.U,
       s = c.h1.i,
       st = {
-        dir: -c.dir, M, inner: c.inner, s, zb0: -c.h1.bt, zb: -c.h1.bt, zw: -c.h1.w, ic: false,
+        dir: -c.dir, M, br: c.br, inner: c.inner, s, zb0: -c.h1.bt, zb: -c.h1.bt, zw: -c.h1.w, ic: false,
         hb: Infinity, hbI: -1, hw: Infinity, dbl: false, neck: NA, neckI: -1, neckW: NA, rbt: -Infinity, rbtI: -1, rhi: -Infinity,
       };
-    // an IC shoulder: the candle after the low is an up candle between two bigger down candles; the zone is its body
-    const q = M[s + 1],
-      a = M[s],
-      n = M[s + 2],
-      bd = x => Math.abs(x.c - x.o);
-    if (q && n && q.c > q.o && a.c < a.o && n.c < n.o && bd(a) > bd(q) && bd(n) > bd(q)) (st.ic = true), (st.zb = q.c), (st.zw = q.o);
+    // an IC shoulder: an up candle between two bigger down candles; the zone is its body. It is the candle after the
+    // low, or the candle of the low itself when its own wick made it (user, 2026-12-11)
+    const bd = x => Math.abs(x.c - x.o),
+      ic = j => (q => !!q && !!M[j - 1] && !!M[j + 1] && q.c > q.o && M[j - 1].c < M[j - 1].o && M[j + 1].c < M[j + 1].o && bd(M[j - 1]) > bd(q) && bd(M[j + 1]) > bd(q))(M[j]),
+      q = ic(s) ? M[s] : ic(s + 1) ? M[s + 1] : null;
+    if (q) (st.ic = true), (st.zb = q.c), (st.zw = q.o);
     for (let j = s + 1; j <= i; j++) shoulderBar(st, j);
     E.sts.push(st);
   }
@@ -227,7 +299,7 @@ const FxEngine = (() => {
     let moved = false;
     if (lo < st.hb && lo < st.zb0 && st.rbtI >= 0) {
       [st.hb, st.hbI, st.hw, st.dbl, st.nb] = [lo, j, b.l, false, false];
-      [st.neck, st.neckI, st.neckW] = [st.rbt, st.rbtI, st.rhi];
+      [st.neck, st.neckI, st.neckW, st.nk] = [st.rbt, st.rbtI, st.rhi, {}]; // nk: what the new neck remembers of its break
       moved = true;
     } else if (st.hbI >= 0) {
       if (b.l < st.hw) st.hw = b.l;
@@ -242,28 +314,36 @@ const FxEngine = (() => {
   }
   function shoulderStep(E, st, i) {
     if (E.o.maxRev > 0 && i - st.s > E.o.maxRev) return false;
-    if (st.hbI >= 0 && E.lock[st.dir] === st.hb) return false;
+    if (st.hbI >= 0 && E.lock[lockKey(st)] === st.hb) return false;
     const b = st.M[i];
-    if (shoulderBar(st, i) || st.hbI < 0 || !(b.c > st.neck)) return true;
-    // SoM: the leg up (head to this close above the neck) against the leg down (neck to head), in candles
-    const bos = b.c > st.neckW,
+    if (shoulderBar(st, i) || st.hbI < 0) return true;
+    // BOS: the neck breaks. SoM: a close above the neck's body, the leg up (head to this close) against the leg down
+    // (neck to head), in candles
+    const bos = st.br.up(b, st.neckW, st.neck, st.nk),
       up = i - st.hbI,
       down = st.hbI - st.neckI,
-      som = up <= down + E.o.som;
+      som = b.c > st.neck && up <= down + E.o.som;
     if (!bos && !som) return true;
-    const zone = { zb: st.zb, zw: st.zw, s: st.s, ic: st.ic, at: i },
-      live = E.liveR.find(r => r.dir === st.dir && r.head.b === st.hb); // the same head: by its body, two candles can share it
+    const zone = { zb: st.zb, zw: st.zw, s: st.s, ss: [st.s], ic: st.ic, at: i },
+      live = E.liveR.find(r => r.dir === st.dir && r.br === st.br && r.head.b === st.hb); // the same head: by its body, two candles can share it
     if (live) {
-      if (!live.zones.some(z => z.s === zone.s)) live.zones.push(zone), (live.zb = Math.max(live.zb, zone.zb));
+      // a shoulder is its body: another high with the same body is the same S1, from the earlier one, with the wider wick
+      const z = live.zones.find(z => z.ss.includes(zone.s) || z.zb === zone.zb);
+      if (!z) live.zones.push(zone), (live.zb = Math.max(live.zb, zone.zb));
+      else if (!z.ss.includes(zone.s)) z.ss.push(zone.s), (z.zw = Math.min(z.zw, zone.zw)), (z.s = Math.min(z.s, zone.s));
       return false;
     }
     let top = -Infinity,
-      topI = st.hbI;
-    for (let j = st.hbI; j <= i; j++) if (st.M[j].h > top) (top = st.M[j].h), (topI = j);
+      topI = st.hbI,
+      topB = -Infinity;
+    for (let j = st.hbI; j <= i; j++) {
+      if (st.M[j].h > top) (top = st.M[j].h), (topI = j);
+      topB = Math.max(topB, bt(st.M[j]));
+    }
     const r = {
-      id: E.revs.length, dir: st.dir, M: st.M, inner: st.inner, conf: bos ? "BOS" : "SoM", zones: [zone], zb: zone.zb,
+      id: E.revs.length, dir: st.dir, M: st.M, br: st.br, inner: st.inner, conf: bos ? "BOS" : "SoM", zones: [zone], zb: zone.zb,
       head: { i: st.hbI, b: st.hb, w: st.hw }, dbl: st.dbl, neck: st.neck, neckI: st.neckI, at: i, up, down,
-      top: { w: top, i: topI }, rs: null, s2low: NA, t618: null, actions: [], bocAt: [], dormant: false, end: null, why: null,
+      top: { w: top, i: topI, b: topB }, rs: null, s2low: NA, t618: null, actions: [], bocAt: [], dormant: false, end: null, why: null,
       cs: { tapped: false, ext: top },
     };
     E.revs.push(r);
@@ -277,24 +357,29 @@ const FxEngine = (() => {
     if (b.c < r.head.b) return (r.end = i), void (r.why = "invalid");
     for (const z of r.zones) if (z.hit == null && z.at < i && b.l <= z.zb) z.hit = i;
     if (r.rs == null) {
-      if (b.h > r.top.w) r.top = { w: b.h, i };
+      if (b.h > r.top.w) r.top = { w: b.h, i, b: r.top.b };
+      r.top.b = Math.max(r.top.b, bt(b));
       const l618 = r.top.w - E.o.fib * (r.top.w - r.head.b);
       if (r.t618 == null && b.l <= l618) r.t618 = i;
-      if (E.o.revZone === "618" ? b.l <= l618 : b.l <= r.zb) (r.rs = i), (r.s2low = b.l), r.actions.push(i);
-    } else if (b.c > r.top.w) (r.end = i), (r.why = "done");
-    else if (b.l < r.s2low) (r.s2low = b.l), r.actions.push(i), (r.dormant = false);
+      if (E.o.revZone === "618" ? b.l <= l618 : b.l <= r.zb) (r.rs = i), (r.s2low = b.l), r.actions.push(i), (r.zl = E.o.revZone === "618" ? l618 : r.zb);
+      if (r.rs != null && b.c < r.zl) r.zx = true; // the zone holds from its touch until a candle closes past it
+    } else if (b.c < r.zl && ((r.zx = true), false)) {
+    } else if (r.br.up(b, r.top.w, r.top.b, r.top)) (r.end = i), (r.why = "done");
+    else if (b.l < r.s2low) (r.s2low = b.l), r.actions.push(i), (r.dormant = !!b.lf && b.h >= r.top.w), r.dormant && r.bocAt.push(i); // low first, then the BOC: asleep
     else if (!r.dormant && b.h >= r.top.w) (r.dormant = true), r.bocAt.push(i);
   }
   // a reversal that ran its course (done / expired) locks its head: no new reversal on the same head
   function revClose(E, r) {
-    if (r.why === "done" || r.why === "expired") E.lock[r.dir] = r.head.b;
+    if (r.why === "done" || r.why === "expired") E.lock[lockKey(r)] = r.head.b;
   }
+  // reversals by a rule of their own are kept apart from the outer structure's: their own heads, locks and expiry
+  const lockKey = x => (x.br.own ? "i" : "") + x.dir;
 
   // ── room: every pattern is a counter structure for the other side until it is broken. In the pattern's own view the
   // level (FS, or the nearest S1 zone edge) is under price: tapped when a wick comes down to it, armed again when a wick
   // goes above the high before the tap.
   const csP = x => (x.zones ? x.zb : x.fs),
-    csDead = (x, b) => (x.zones ? b.c < x.head.b : b.c < x.brk);
+    csDead = (x, b) => (x.zones ? b.c < x.head.b : x.br.dn(b, x.brk, x.p100, x.l1));
   function csStep(x, b) {
     const k = x.cs;
     if (k.tapped && b.h > k.ext) k.tapped = false;
@@ -312,11 +397,12 @@ const FxEngine = (() => {
   // ── the engine: candles in, structure / patterns / room out
   function create(opts) {
     const o = { ...DEFAULTS, ...(opts || {}) },
-      E = { o, U: [], D: [], keys: new Set(), conts: [], liveC: [], revs: [], liveR: [], sts: [], lv: [], lock: {}, out: [], points: [], bos: [] },
+      E = { o, U: [], D: [], keys: new Map(), conts: [], liveC: [], revs: [], liveR: [], sts: [], lv: [], lock: {}, out: [], points: [], bos: [] },
+      CW = rule("cw"),
+      IB = rule(o.innerBreaks).own ? rule(o.innerBreaks) : CW,
       from = Math.max(0, Math.round(o.from) || 0),
-      O = machine("O", from);
-    let A = null,
-      B = null,
+      O = machine("O", from, CW);
+    let I = [], // the inner reads: one from every candle
       prevC = NA;
     const onEvents = (m, i, evs) => {
       for (const e of evs) {
@@ -325,25 +411,18 @@ const FxEngine = (() => {
         if (!c) continue;
         shoulderNew(E, c, i);
         // a BM with its 100 above the neck expires a live IHS (an inner BM only an inner one)
-        for (const r of E.liveR) if (r.dir === c.dir && r.end == null && (!c.inner || r.inner) && c.p100 > r.neck) (r.end = i), (r.why = "expired"), revClose(E, r);
+        for (const r of E.liveR) if (r.dir === c.dir && r.end == null && (!c.inner || r.inner) && (!c.br.own || r.br === c.br) && c.p100 > r.neck) (r.end = i), (r.why = "expired"), revClose(E, r);
         E.liveR = E.liveR.filter(r => r.end == null);
       }
-    };
-    const restart = (tag, anchor, i) => {
-      const m = machine(tag, anchor);
-      for (let j = anchor; j <= i; j++) {
-        const evs = mstep(E, m, j);
-        if (j === i) onEvents(m, i, evs);
-      }
-      return m;
     };
     function step(bar) {
       const i = E.U.length,
         op = i ? prevC : bar.o,
-        u = { t: bar.t, o: op, h: Math.max(bar.h, op), l: Math.min(bar.l, op), c: bar.c };
+        // lf (optional): inside this candle the low came before the high, known from a lower timeframe
+        u = { t: bar.t, o: op, h: Math.max(bar.h, op), l: Math.min(bar.l, op), c: bar.c, lf: bar.lf };
       prevC = bar.c;
       E.U.push(u);
-      E.D.push({ t: u.t, o: -u.o, h: -u.l, l: -u.h, c: -u.c });
+      E.D.push({ t: u.t, o: -u.o, h: -u.l, l: -u.h, c: -u.c, lf: bar.lf == null ? undefined : !bar.lf });
       if (i < from) return (E.out[i] = { t: u.t, ms: 0, trend: 0, hh: NA, base: NA, boc: NA, fib: null, room: { up: null, dn: null }, live: [] });
       // patterns already there follow this candle first
       for (const c of E.liveC) contStep(E, c, i);
@@ -366,29 +445,42 @@ const FxEngine = (() => {
         if (e.k === "bos") E.bos.push({ i, t: u.t, dir: O.d, lvl: e.lvl });
         if (e.k === "hh") {
           const d = e.d,
-            pt = (k, x, body) => E.points.push({ i: x.i, t: E.U[x.i].t, k, w: d * x.w, b: d * body, at: i });
+            pt = (k, x, bd) => E.points.push({ i: x.i, t: E.U[x.i].t, k, w: d * x.w, b: d * bd, at: i });
           if (e.hl) pt(d > 0 ? "HL" : "LH", e.hl, e.hl.b);
           pt(d > 0 ? "HH" : "LL", e.hh, e.hh.bt);
         }
       }
       onEvents(O, i, evs);
-      if (o.inner && O.d !== 0) {
-        const hhNow = evs.find(e => e.k === "hh");
-        if (hhNow) A = restart("A", hhNow.hh.i, i);
-        else if (A) onEvents(A, i, mstep(E, A, i));
-        if (!O.pend && O.pb.i === i) B = restart("B", i, i);
-        else if (B) onEvents(B, i, mstep(E, B, i));
+      if (o.inner) {
+        for (const m of I) onEvents(m, i, mstep(E, m, i)); // the oldest first: a pattern more than one read finds counts once
+        // reads that have come to stand the same (same last high, low and base) go on the same from here: one is kept
+        const kept = [],
+          half = x => (x ? [x.uc, x.uw, x.dc, x.dw].map(Boolean).join() : ""),
+          same = (a, b) => (a ? a.i : -1) === (b ? b.i : -1) && (!a || a.b === b.b) && half(a) === half(b);
+        I = I.filter(m => {
+          if (m.d === 0) return true;
+          for (const q of kept) if (q.d === m.d && q.pend === m.pend && same(q.base, m.base) && same(q.pb, m.pb) && (q.hh ? q.hh.i : -1) === (m.hh ? m.hh.i : -1) && (!q.hh || q.hh.bt === m.hh.bt) && half(q.hh) === half(m.hh)) return false;
+          return kept.push(m), true;
+        });
+        const m = machine("I", i, IB);
+        mstep(E, m, i);
+        I.push(m);
       }
       const d = O.d,
-        f = O.fib;
+        f = O.fib,
+        bocRoom = side => (d === side && O.hh && !O.pend ? { p: d * O.hh.boc, tapped: O.hh.cs.tapped, kind: "BOC", inner: false, at: O.hh.at } : null);
+      const near = side => ((a, b) => (a && b ? (side * b.p < side * a.p ? b : a) : a || b))(csOf(E, side), bocRoom(side));
       E.out.push({
-        t: u.t, ms: d, trend: O.trend, hh: O.hh ? d * O.hh.w : NA, base: O.base ? d * O.base.w : NA, boc: O.hh ? d * O.hh.bt : NA,
-        fib: f ? { dir: d, p0: d * f.p0, p100: d * f.p100, l618: d * f.l618, fc27: d * f.fc27, fc68: d * f.fc68, boc: d * f.boc, state: f.state } : null,
-        room: { up: csOf(E, 1), dn: csOf(E, -1) },
-        // the patterns live at this close. awake: not put to sleep by a BOC touch
+        t: u.t, ms: d, trend: O.trend, hh: O.hh ? d * O.hh.w : NA, base: O.base ? d * O.base.w : NA, boc: O.hh ? d * O.hh.boc : NA,
+        fib: f ? { dir: d, p0: d * f.p0, p100: d * f.p100, l618: d * f.l618, fc27: d * f.fc27, fc68: d * f.fc68, boc: d * f.boc, state: f.state, x: !!f.x } : null,
+        // the BOC of the outer structure's own pullback is a room level too (user, 2026-12-11): the nearer of it and
+        // the CS counts; no BOC once the pullback is over (a close past the HH)
+        room: { up: near(1), dn: near(-1) },
+        // the patterns live at this close. fsH / 100H / s2H (and the fib's x: closed through): the level was touched and no candle has closed past it. awake: not put to sleep by a BOC touch. ta / tb (H1 and L1 of a BM) and th (the
+        // head): the times of its candles, which name the same pattern in a read that started somewhere else
         live: [
-          ...E.liveC.map(c => ({ k: "c", id: c.id, dir: c.dir, inner: c.inner, fs: c.zoneAt != null, 618: c.t618 != null, 100: c.t100 != null, awake: !c.dormant })),
-          ...E.liveR.map(r => ({ k: "r", id: r.id, dir: r.dir, inner: r.inner, conf: r.conf, s2: r.rs != null, awake: !r.dormant })),
+          ...E.liveC.map(c => ({ k: "c", id: c.id, dir: c.dir, inner: c.inner, ta: E.U[c.h1.i].t, tb: E.U[c.l1.i].t, fs: c.zoneAt != null, 618: c.t618 != null, 100: c.t100 != null, fsH: c.zoneAt != null && !c.fsX, "100H": c.t100 != null && !c.x100, awake: !c.dormant })),
+          ...E.liveR.map(r => ({ k: "r", id: r.id, dir: r.dir, inner: r.inner, th: E.U[r.head.i].t, conf: r.conf, s2: r.rs != null, s2H: r.rs != null && !r.zx, awake: !r.dormant })),
         ],
       });
       return E.out[i];

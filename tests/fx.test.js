@@ -78,6 +78,22 @@ test("continuation: zone, BOC touch, new action, fakeout", () => {
   assert.deepEqual([w.kind, w.inner, w.at, w.a.i, w.b.i], ["BW", true, 9, 7, 8]);
 });
 
+test("inner: read from every candle, so a small pattern inside a pullback is found", () => {
+  // up to 104, a pullback to 100, and inside it: up to 102, a higher low, a close above the 102's wick
+  const r = F.run(mk([100, 102, 104, 103, 100, 101, 100.5, 102, 101.5, 103]));
+  assert.deepEqual(r.conts.map(c => [c.kind, c.inner, c.at, c.a.i, c.b.i, c.fs, c.p100]), [["BM", true, 9, 7, 8, 102, 101.5]]);
+  // found by the reads from candle 5 and from candle 6: once
+  assert.equal(r.bars[9].live.filter(q => q.k === "c").length, 1);
+});
+
+test("inner: a read is not cut off at a new outer high or low", () => {
+  const r = F.run(walk(800, 7));
+  // the last outer high or low that was set when the pattern became valid
+  const last = c => r.points.filter(p => (p.k === "HH" || p.k === "LL") && p.at <= c.at).at(-1);
+  const across = r.conts.filter(c => c.inner && last(c) && c.sw.i < last(c).i);
+  assert.ok(across.length > 0, "an inner pattern whose first leg starts before that high or low");
+});
+
 test("reversal: IHS on a BW with a BOS, S2, done; HS expires", () => {
   const r = F.run(mk(A)),
     [hs, ihs] = r.revs;
@@ -149,7 +165,7 @@ test("fib: follows the outer MS, active on the 61.8, done on the BOC", () => {
 test("room: the closest structure against, tapped, back on a new action", () => {
   const r = F.run(mk(A)),
     up = i => r.bars[i].room.up;
-  assert.equal(up(17), null); // nothing above: room
+  assert.deepEqual([up(17).kind, up(17).p, up(17).tapped], ["BOC", 112, false]); // no CS above: the pullback's own BOC
   assert.deepEqual([up(18).kind, up(18).p, up(18).tapped], ["HS", 104, false]); // the HS's nearest S1 zone
   assert.deepEqual([up(21).kind, up(21).p, up(21).tapped], ["BW", 96, false]); // the BW's FS is closer
   assert.equal(up(24).tapped, true); // a wick reached it
@@ -178,16 +194,75 @@ test("lookback: reads the last N candles only, indexes stay those of the full li
   assert.deepEqual(F.run(bars, { from: off }), a);
 });
 
+test("inner break: close past body, wick past wick, or both; the outer structure stays as it is", () => {
+  // up to 104 with a wick to 105, a pullback to 102, then 104.5: above H1's body, under its wick
+  const bars = mk([100, 102, 104, 103, 102, 104.5, 104.2, 106]);
+  bars[2].h = 105;
+  const by = innerBreaks => F.run(bars, { innerBreaks }),
+    bm = r => r.conts.filter(c => c.kind === "BM" && c.a.i === 2 && c.b.i === 4).map(c => [c.inner, c.at, c.fs, c.p100]);
+  assert.deepEqual(bm(by("cw")), [[false, 7, 104, 102]]); // the close above the 105 wick: the outer BM, found once
+  assert.deepEqual(bm(by("cb")), [[true, 5, 104, 102], [false, 7, 104, 102]]); // an inner one from the close above the 104 body
+  assert.deepEqual(bm(by("ww")), [[false, 7, 104, 102]]); // no wick above 105 before the outer one
+  assert.deepEqual(bm(by("cb+ww")), [[false, 7, 104, 102]]); // both: the close above the body is not enough
+  bars[5].h = 105.2; // now a wick past the wick, the close still under it
+  assert.deepEqual(bm(by("ww")), [[true, 5, 104, 102], [false, 7, 104, 102]]);
+  assert.deepEqual(bm(by("cb+ww")), [[true, 5, 104, 102], [false, 7, 104, 102]]);
+  bars[5].c = bars[6].o = 103.9; // the wick still past the wick, the close back under the body
+  assert.deepEqual(bm(by("cb")), [[true, 6, 104, 102], [false, 7, 104, 102]]);
+  // both, on different candles: the wick past the wick on one, the close past the body on the next
+  assert.deepEqual(bm(by("cb+ww")), [[true, 6, 104, 102], [false, 7, 104, 102]]);
+  assert.equal(F.DEFAULTS.innerBreaks, "cw");
+  // the outer structure and its patterns do not move with the setting
+  const w = walk(600, 3),
+    base = F.run(w),
+    outer = r => [r.bos, r.points, r.conts.filter(c => !c.inner), r.bars.map(x => [x.ms, x.trend, x.fib])],
+    revs = r => r.revs.filter(v => !v.inner).map(v => [v.at, v.kind, v.conf, v.head.i, v.zone, v.rs, v.end, v.why]),
+    alone = F.run(w, { inner: false });
+  for (const k of ["cb", "ww", "cb+ww"]) {
+    const r = F.run(w, { innerBreaks: k });
+    assert.deepEqual(outer(r), outer(base));
+    assert.deepEqual(revs(r), revs(alone)); // the outer reversals: those the outer structure gives by itself
+    assert.ok(r.conts.some(c => c.inner) && r.revs.some(v => v.inner));
+  }
+  // a close past the neck's body is the BOS there, so no inner reversal is confirmed by SoM alone
+  assert.ok(F.run(w, { innerBreaks: "cb" }).revs.filter(v => v.inner).every(v => v.conf === "BOS"));
+});
+
+test("inner: the first leg starts at the pullback before it, not where an older read turned", () => {
+  // a deep low, a rally to 96, then down in steps: 90, a pullback to 92, 87, a pullback to 89, 85. The second BW is found
+  // by a read that turned bearish at 87 (its first leg would start at the 96 top) and by one that follows the steps
+  const bars = mk([100, 90, 80, 82, 88, 92, 96, 93, 90, 92, 91, 87, 89, 88.5, 85]),
+    bw = F.run(bars).conts.map(c => [c.kind, c.inner, c.sw.i, c.a.i, c.b.i, c.at]);
+  assert.deepEqual(bw, [
+    ["BW", true, 6, 8, 9, 11], // no pullback before it: from the top
+    ["BW", true, 9, 11, 12, 14], // from the pullback high at 92
+  ]);
+});
+
+test("a left shoulder is its body: highs with the same body are one S1", () => {
+  let two = 0;
+  for (const innerBreaks of ["cw", "ww", "cb+ww"])
+    for (const seed of [3, 7, 11]) {
+      const r = F.run(walk(900, seed), { innerBreaks });
+      for (const v of r.revs) {
+        assert.equal(new Set(v.zones.map(z => z.edge)).size, v.zones.length);
+        if (v.zones.length > 1) two++;
+      }
+    }
+  assert.ok(two > 0); // shoulders with different bodies still give more than one S1
+});
+
 test("no look-ahead, streaming, and bearish is the exact mirror", () => {
-  for (const seed of [1, 7, 42]) {
+  for (const [seed, innerBreaks] of [[1, "cw"], [7, "cw"], [42, "cw"], [1, "cb"], [7, "ww"], [42, "cb+ww"]]) {
     const bars = walk(400, seed),
-      full = F.run(bars);
+      run = (b, o) => F.run(b, { innerBreaks, ...o }),
+      full = run(bars);
     assert.ok(full.conts.length > 20 && full.revs.length > 5);
-    for (const k of [50, 137, 260, 399]) assert.deepEqual(F.run(bars.slice(0, k + 1)).bars[k], full.bars[k]);
-    const e = F.create();
+    for (const k of [50, 137, 260, 399]) assert.deepEqual(run(bars.slice(0, k + 1)).bars[k], full.bars[k]);
+    const e = F.create({ innerBreaks });
     bars.forEach((b, i) => assert.deepEqual(e.step(b), full.bars[i]));
     // every price negated (high and low swapped): BM <-> BW, IHS <-> HS, the same bars
-    const neg = F.run(bars.map(b => ({ t: b.t, o: -b.o, h: -b.l, l: -b.h, c: -b.c })));
+    const neg = run(bars.map(b => ({ t: b.t, o: -b.o, h: -b.l, l: -b.h, c: -b.c })));
     assert.deepEqual(neg.bos.map(b => [b.i, b.dir]), full.bos.map(b => [b.i, -b.dir]));
     assert.deepEqual(neg.points.map(p => [p.i, p.k]), full.points.map(p => [p.i, { HH: "LL", LL: "HH", HL: "LH", LH: "HL" }[p.k]]));
     assert.deepEqual(neg.conts.map(c => [c.at, -c.dir, c.inner, -c.fs, c.end, c.why, c.actions.length]), full.conts.map(c => [c.at, c.dir, c.inner, c.fs, c.end, c.why, c.actions.length]));
@@ -198,4 +273,85 @@ test("no look-ahead, streaming, and bearish is the exact mirror", () => {
     }
     for (const v of full.revs) assert.ok(v.dir * (v.neck - v.head.p) > 0 && v.zones.every(z => v.dir * (z.edge - v.head.p) > 0));
   }
+});
+
+test("an IC shoulder is an up candle between two bigger down candles: the one after the low, or the low's own candle", () => {
+  const bars = walk(3000, 11),
+    r = F.run(bars),
+    bd = b => Math.abs(b.c - b.o);
+  let own = 0,
+    after = 0;
+  for (const v of r.revs)
+    for (const z of v.zones.filter(z => z.ic)) {
+      // the IC's body is the zone; mirrored for an HS
+      const j = [z.s, z.s + 1].find(j => bars[j].c === z.edge && bars[j].o === z.wick),
+        d = v.dir;
+      assert.ok(j != null, "the zone is the body of the shoulder's candle or the one after it");
+      assert.ok(d * (bars[j].c - bars[j].o) > 0 && d * (bars[j - 1].c - bars[j - 1].o) < 0 && d * (bars[j + 1].c - bars[j + 1].o) < 0);
+      assert.ok(bd(bars[j - 1]) > bd(bars[j]) && bd(bars[j + 1]) > bd(bars[j]));
+      j === z.s ? own++ : after++;
+    }
+  assert.ok(own > 0 && after > 0, `both kinds: ${own} own, ${after} after`);
+});
+
+test("a level holds from its touch until a candle closes past it", () => {
+  const bars = walk(3000, 5),
+    r = F.run(bars);
+  let held = 0,
+    through = 0;
+  r.bars.forEach((s, i) => {
+    for (const q of s.live.filter(q => q.k === "c")) {
+      const c = r.conts[q.id];
+      if (!q.fs) assert.equal(q.fsH, false); // not touched: not holding
+      else {
+        // holding: no close past the FS from the touching candle on
+        let x = false;
+        for (let j = c.zoneAt; j <= i; j++) if (c.dir * (bars[j].c - c.fs) < 0) x = true;
+        assert.equal(q.fsH, !x);
+        x ? through++ : held++;
+      }
+    }
+  });
+  assert.ok(held > 0 && through > 0, `both: ${held} held, ${through} closed through`);
+});
+
+test("an S1 zone and a fib level hold from their touch until a candle closes past them", () => {
+  const bars = walk(3000, 5),
+    r = F.run(bars);
+  let held = 0,
+    through = 0,
+    fh = 0,
+    fx = 0;
+  r.bars.forEach((s, i) => {
+    for (const q of s.live.filter(q => q.k === "r")) {
+      const v = r.revs[q.id];
+      if (!q.s2) assert.equal(q.s2H, false);
+      else if (v.zones.every(z => z.at <= v.rs)) {
+        // (a shoulder added after the touch can move the zone: the level that was touched is the one that counts)
+        let x = false;
+        for (let j = v.rs; j <= i; j++) if (v.dir * (bars[j].c - v.zone) < 0) x = true;
+        assert.equal(q.s2H, !x);
+        x ? through++ : held++;
+      }
+    }
+    if (s.fib && s.fib.state === "waiting") assert.equal(s.fib.x, false);
+    if (s.fib && s.fib.state === "active") s.fib.x ? fx++ : fh++;
+  });
+  assert.ok(held > 0 && through > 0 && fh > 0 && fx > 0, `${held} held, ${through} through, fib ${fh} / ${fx}`);
+});
+
+test("a candle known to make its low first: a new action and then a BOC touch leaves the continuation asleep", () => {
+  const plain = walk(3000, 5),
+    first = plain.map(b => ({ ...b, lf: true })),
+    a = F.run(plain),
+    b = F.run(first);
+  let both = 0;
+  // without the order the new action counts last: such a candle is never a BOC touch
+  for (const c of a.conts) for (const i of c.actions) assert.ok(!c.bocAt.includes(i));
+  for (const c of b.conts.filter(c => c.dir > 0 && c.boc != null))
+    for (const i of c.actions) {
+      const hi = Math.max(first[i].h, first[i - 1].c);
+      if (hi >= c.boc && (c.end == null || i < c.end)) assert.ok(c.bocAt.includes(i), `candle ${i}`), both++;
+    }
+  assert.ok(both > 0, "some candle does both");
 });
