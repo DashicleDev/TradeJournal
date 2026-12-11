@@ -25,7 +25,7 @@ function invFxBars(wk, mo) {
   return { "12M": group(12), "6M": group(6), "3M": group(3), M: group(1), W: closed(wk.map((b, i) => ({ ...b, end: wk[i + 1]?.t ?? b.t + 7 * 864e5 }))) };
 }
 FX_MARKETS.inv = {
-  key: "inv", tfs: [["12M", "12 Month", "12M"], ["6M", "6 Month", "6M"], ["3M", "3 Month", "3M"], ["M", "Monthly", "M"], ["W", "Weekly", "W"]], fine: "W", cols: { "12M": "#0a1f6b", "6M": "#1b5e20", "3M": "#4d4d4d", M: "#000", W: "#1f4fd8" }, data: {}, tab: "invlab", view: "#view-invlab", tabs: false, days: true, log: true, short: true,
+  key: "inv", tfs: [["12M", "12 Month", "12M"], ["6M", "6 Month", "6M"], ["3M", "3 Month", "3M"], ["M", "Monthly", "M"], ["W", "Weekly", "W"]], fine: "W", units: [["price", "price"], ["pct", "%"]], cols: { "12M": "#0a1f6b", "6M": "#1b5e20", "3M": "#4d4d4d", M: "#000", W: "#1f4fd8" }, data: {}, tab: "invlab", view: "#view-invlab", tabs: false, days: true, log: true, short: true,
   state: () => (labSel.inv ||= {}),
   draw: () => invRender(),
   first: () => invSel.t || "ADP",

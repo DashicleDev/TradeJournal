@@ -80,8 +80,14 @@ test("continuation: zone, BOC touch, new action, fakeout", () => {
 
 test("inner: read from every candle, so a small pattern inside a pullback is found", () => {
   // up to 104, a pullback to 100, and inside it: up to 102, a higher low, a close above the 102's wick
-  const r = F.run(mk([100, 102, 104, 103, 100, 101, 100.5, 102, 101.5, 103]));
-  assert.deepEqual(r.conts.map(c => [c.kind, c.inner, c.at, c.a.i, c.b.i, c.fs, c.p100]), [["BM", true, 9, 7, 8, 102, 101.5]]);
+  const cl = [100, 102, 104, 103, 100, 101, 100.5, 102, 101.5, 103],
+    r = F.run(mk(cl)),
+    list = r => r.conts.map(c => [c.kind, c.inner, c.at, c.a.i, c.b.i, c.fs, c.p100]);
+  // a first leg may start at a swing low: the low of candle 4, up to 101, a higher low, a close above the 101's wick is
+  // a BM too, before the range since candle 4 is closed out of. It is done when the next one takes over
+  assert.equal(F.DEFAULTS.innerStart, "swing");
+  assert.deepEqual(list(r), [["BM", true, 7, 5, 6, 101, 100.5], ["BM", true, 9, 7, 8, 102, 101.5]]);
+  assert.deepEqual(list(F.run(mk(cl), { innerStart: "range" })), [["BM", true, 9, 7, 8, 102, 101.5]]);
   // found by the reads from candle 5 and from candle 6: once
   assert.equal(r.bars[9].live.filter(q => q.k === "c").length, 1);
 });
@@ -127,9 +133,13 @@ test("reversal: SoM without a BOS, and the BW's fakeout", () => {
   assert.equal(F.DEFAULTS.som, 0);
   const same = [120, 116, 117, 118, 114, 113, 112, 111, 113, 115, 117, 118.1, 117, 118.5], // up in 4
     more = [120, 116, 117, 118, 114, 113, 112, 111, 112, 113, 114, 115, 118.1, 117, 118.5], // up in 5
-    first = (cl, som) => (v => [v.label, v.at])(F.run(mk(cl), { som }).revs[0]);
-  assert.deepEqual([first(same, -1), first(same, 0), first(same, 1)], [["outer reversal BOS", 13], ["outer reversal SoM", 11], ["outer reversal SoM", 11]]);
-  assert.deepEqual([first(more, -1), first(more, 0), first(more, 1)], [["outer reversal BOS", 14], ["outer reversal BOS", 14], ["outer reversal SoM", 12]]);
+    // [confirmed at, by what then, the outer BOS that made an SoM one a BOS one]: BOS is the outer structure turning
+    first = (cl, som) => (v => [v.at, v.bosAt == null ? v.conf : "SoM", v.bosAt])(F.run(mk(cl), { som }).revs[0]);
+  assert.deepEqual([first(same, -1), first(same, 0), first(same, 1)], [[13, "BOS", null], [11, "SoM", 13], [11, "SoM", 13]]);
+  assert.deepEqual([first(more, -1), first(more, 0), first(more, 1)], [[14, "BOS", null], [14, "BOS", null], [12, "SoM", 14]]);
+  // one confirmed by SoM is a BOS one from the outer break on
+  const up = F.run(mk(same));
+  assert.deepEqual([up.revs[0].label, up.bars[12].live.find(q => q.k === "r").conf, up.bars[13].live.find(q => q.k === "r").conf, up.bos.map(b => b.i)], ["outer reversal BOS", "SoM", "BOS", [13]]);
 });
 
 test("reversal: double head", () => {
@@ -224,8 +234,13 @@ test("inner break: close past body, wick past wick, or both; the outer structure
     assert.deepEqual(revs(r), revs(alone)); // the outer reversals: those the outer structure gives by itself
     assert.ok(r.conts.some(c => c.inner) && r.revs.some(v => v.inner));
   }
-  // a close past the neck's body is the BOS there, so no inner reversal is confirmed by SoM alone
-  assert.ok(F.run(w, { innerBreaks: "cb" }).revs.filter(v => v.inner).every(v => v.conf === "BOS"));
+  // a reversal's confirmation is not the inner rule's: a close above the neck's body, a BOS only when the outer
+  // structure has turned to its side at or after the head
+  for (const k of ["cw", "cb"]) {
+    const r = F.run(w, { innerBreaks: k });
+    for (const v of r.revs.filter(v => v.conf === "BOS")) assert.ok(r.bos.some(b => b.dir === v.dir && b.i >= v.head.i && b.i <= (v.bosAt ?? v.at)), `${k}: a BOS reversal at ${v.at} without an outer BOS`);
+    assert.ok(r.revs.some(v => v.inner && v.conf === "SoM"));
+  }
 });
 
 test("inner: the first leg starts at the pullback before it, not where an older read turned", () => {
@@ -326,8 +341,8 @@ test("an S1 zone and a fib level hold from their touch until a candle closes pas
     for (const q of s.live.filter(q => q.k === "r")) {
       const v = r.revs[q.id];
       if (!q.s2) assert.equal(q.s2H, false);
-      else if (v.zones.every(z => z.at <= v.rs)) {
-        // (a shoulder added after the touch can move the zone: the level that was touched is the one that counts)
+      else if (v.zones.every(z => z.at < v.rs)) {
+        // (a shoulder added after the touch, also on its candle, can move the zone: the level that was touched is the one that counts)
         let x = false;
         for (let j = v.rs; j <= i; j++) if (v.dir * (bars[j].c - v.zone) < 0) x = true;
         assert.equal(q.s2H, !x);
@@ -354,4 +369,40 @@ test("a candle known to make its low first: a new action and then a BOC touch le
       if (hi >= c.boc && (c.end == null || i < c.end)) assert.ok(c.bocAt.includes(i), `candle ${i}`), both++;
     }
   assert.ok(both > 0, "some candle does both");
+});
+
+test("room: a candle that taps the BOC and makes the new low goes by the order inside it", () => {
+  // up to 111, the first down candle sets the HH and its BOC (110); a lower low, then a wick up to the BOC: tapped
+  const bars = [
+      [100, 101, 99, 100],
+      [100, 106, 100, 105],
+      [105, 111, 105, 110],
+      [110, 110.5, 106, 107],
+      [107, 108, 104, 105],
+      [105, 110.2, 104.5, 106],
+    ].map(([o, h, l, c], i) => ({ t: i * 864e5, o, h, l, c })),
+    // the last candle reaches the BOC and makes a new low (102, under 104). Outer only: the inner BW that drop makes is a nearer level
+    up = lf => F.run([...bars, { t: 6 * 864e5, o: 106, h: 110.5, l: 102, c: 103, lf }], { inner: false }).bars.map(s => s.room.up && [s.room.up.kind, s.room.up.p, s.room.up.tapped]);
+  assert.deepEqual(up(false).slice(3), [["BOC", 110, false], ["BOC", 110, false], ["BOC", 110, true], ["BOC", 110, false]]); // the high first, then the new low: free again
+  assert.deepEqual(up(true)[6], ["BOC", 110, true]); // the low first, then the tap
+  assert.deepEqual(up(undefined)[6], ["BOC", 110, true]); // the order is not known: tapped
+});
+
+test("inner: a first leg from a swing low under a big candle's high (ADP weekly, 2026-04)", () => {
+  // a down move, the head candle (high 206.54, low 188.16), a leg up that stays under that high, a leg down, then a
+  // close through the leg up's wick: a BM at that close, FS = the leg up's body top, 100 = the leg down's body low
+  const bars = [
+      [215, 216, 208, 209],
+      [209, 210, 197.08, 204.01],
+      [203.49, 206.54, 188.16, 188.79],
+      [188.26, 202.14, 188.26, 200.47],
+      [200.47, 206.1, 194.9, 196.53],
+      [195.85, 216.55, 195.7, 214.21],
+    ].map(([o, h, l, c], i) => ({ t: i * 6048e5, o, h, l, c })),
+    bm = o => F.run(bars, o).conts.filter(c => c.dir > 0).map(c => [c.inner, c.at, c.fs, c.p100, c.a.w]);
+  assert.deepEqual(bm({}), [[true, 5, 200.47, 196.53, 206.1]]);
+  assert.deepEqual(bm({ innerStart: "range" }), []); // the leg up never closes above the head candle's high
+  // the outer structure does not move with it
+  const outer = o => (r => [r.bos, r.points, r.conts.filter(c => !c.inner)])(F.run(bars, o));
+  assert.deepEqual(outer({}), outer({ innerStart: "range" }));
 });

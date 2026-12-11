@@ -240,19 +240,27 @@ input[name="fxMs"]:checked + span b {
   font-weight: 400;
   color: var(--muted);
 }
-/* Invest Lab Backtest: stacked (settings folds, then results); on wide screens a bench: the settings as one rail on
-   the left that stays in view, the results beside it, so a changed setting shows its result without scrolling */
+/* Invest Lab, a strategy's page: the strategy (Filters, Trade) and what it gives (the Screener's list, the Backtest's
+   run and results, History's chart). Stacked on a narrow screen, the two parts folded above the results; from 1280px a
+   bench: the strategy as one rail on the left that stays in view, so a changed setting shows its result without scrolling */
 .invbench,
 .invrail,
+.invmain,
 #invBtRes {
   display: grid;
   gap: 20px;
   min-width: 0;
   align-content: start;
 }
-@media (min-width: 1440px) {
+@media (min-width: 760px) and (max-width: 1279.98px) {
+  .invrail:has(#invFoldE) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+@media (min-width: 1280px) {
   .invbench {
-    grid-template-columns: 320px minmax(0, 1fr);
+    grid-template-columns: 388px minmax(0, 1fr);
     align-items: start;
     width: min(1560px, calc(100vw - 48px));
     margin-left: calc(50% - min(780px, 50vw - 24px));
@@ -260,11 +268,14 @@ input[name="fxMs"]:checked + span b {
        would otherwise push the sticky rail up over the header */
     margin-bottom: -124px;
   }
+  /* two scroll areas only: the rail (its wheel never moves the page) and the page (the Entries list grows with it,
+     its header sticking under the app's) */
   .invrail {
     position: sticky;
     top: 127px; /* under the sticky header */
     max-height: calc(100vh - 147px);
     overflow: auto;
+    overscroll-behavior: contain;
     gap: 0;
     background: var(--surface);
     border: 1px solid var(--line);
@@ -275,18 +286,10 @@ input[name="fxMs"]:checked + span b {
     border: 0;
     border-radius: 0;
     background: none;
-    padding: 14px 16px;
+    padding: 16px;
   }
   .invrail > details.panel + details.panel {
     border-top: 1px solid var(--line);
-  }
-  .invrail > details[open] > summary .sumval {
-    display: none;
-  }
-  /* two scroll areas only: the rail (its wheel never moves the page) and the page (the Entries list grows with it,
-     its header sticking under the app's) */
-  .invrail {
-    overscroll-behavior: contain;
   }
   .invbench .invscanlist {
     max-height: none;
@@ -295,13 +298,305 @@ input[name="fxMs"]:checked + span b {
   .invbench .invscanlist thead th {
     top: 114px;
   }
-  .invrail .f.railwide {
-    grid-column: 1/-1; /* a number and its unit: too tight in half the rail */
-  }
-  .invrail .fields {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
-    gap: 12px;
-  }
+}
+/* a part of the strategy: its name, and while closed what it has set */
+.invfold > summary {
+  list-style: none;
+  cursor: pointer;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  align-items: baseline;
+  font-family: var(--display);
+  font-stretch: 85%;
+  font-weight: 600;
+  font-size: 16px;
+  border-radius: 4px;
+}
+.invfold > summary::-webkit-details-marker {
+  display: none;
+}
+.invfold > summary::after {
+  content: "▸";
+  grid-area: 1 / 2;
+  font-size: 12px;
+  color: var(--muted);
+  transition: transform 0.15s;
+}
+.invfold[open] > summary::after {
+  transform: rotate(90deg);
+}
+.invfold > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+.invfold > summary .sumval {
+  grid-column: 1/-1;
+  font-weight: 400;
+  color: var(--muted);
+}
+.invfold[open] > summary {
+  margin-bottom: 14px;
+}
+.invfold[open] > summary .sumval {
+  display: none;
+}
+/* Filters: the timeframes as a ladder, the highest on top; a line runs down through their dots, a dot is filled when
+   its timeframe filters on something */
+.invrow {
+  display: grid;
+  grid-template-columns: 11px 30px 60px minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: start;
+  padding: 6px 0;
+}
+.invrow.head {
+  padding: 0 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.invrow .n {
+  position: relative;
+  grid-row: 1 / span 2;
+  align-self: stretch;
+}
+.invrow .n::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: -6px;
+  bottom: -6px;
+  width: 1px;
+  background: var(--line);
+}
+.invrow.head + .invrow .n::before {
+  top: 14px;
+}
+.invrow:last-child .n::before {
+  bottom: auto;
+  height: 20px;
+}
+.invrow .n::after {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 10px;
+  width: 9px;
+  height: 9px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--muted);
+  border-radius: 50%;
+  background: var(--surface);
+}
+.invrow.on .n::after {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.invrow .tf {
+  font: 600 12px/29px var(--mono);
+  color: var(--muted);
+}
+.invrow.on .tf {
+  color: var(--ink);
+}
+.invrow .rest {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-height: 29px;
+}
+/* the Lab's own controls are a size down from the forms': many sit on one line */
+.invlad label.seg span,
+.invprops label.seg span {
+  padding: 4px 9px;
+  font-size: 13px;
+}
+.invlad input[type="number"],
+.invprops input[type="number"],
+.invprops select {
+  width: 4.4em;
+  padding: 4px 7px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+.invprops select {
+  flex: 0 1 auto;
+  width: auto;
+  max-width: 100%;
+}
+.invlad input[type="number"] {
+  width: 3.7em;
+}
+.invlad input[name="invLegs"] {
+  width: 3.2em;
+}
+/* market structure: an arrow each way, in the candles' colours */
+.invms {
+  display: flex;
+  gap: 4px;
+}
+.invlad .invms label.seg span {
+  width: 28px;
+  padding: 4px 0;
+  text-align: center;
+  font-size: 11px;
+  line-height: 19.5px;
+}
+.invlad .invms .up span {
+  color: #4b77ef;
+}
+.invlad .invms .dn span {
+  color: #e75f61;
+}
+.invlad .invms .up input:checked + span {
+  background: #4b77ef;
+  border-color: #4b77ef;
+  color: #fff;
+}
+.invlad .invms .dn input:checked + span {
+  background: #e75f61;
+  border-color: #e75f61;
+  color: #fff;
+}
+/* a filter and what belongs to it on one line: a BM and its variants, room and its legs */
+.invjoin,
+.invvar,
+.invu {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.invvar::before {
+  content: "at";
+  margin: 0 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.invu {
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+/* a list of settings, one a line: its name left, its value right (the weekly patterns' options under their row, the
+   trade plan) */
+.invsub,
+.invprops {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 12px;
+  align-items: start;
+}
+.invsub {
+  grid-column: 2 / -1;
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+.invsub .k,
+.invprops .k {
+  font-size: 13px;
+  line-height: 29px;
+  color: var(--muted);
+}
+.invsub .v,
+.invprops .v {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 29px;
+  font-size: 13px;
+}
+.invsub .v > span,
+.invprops .v > span {
+  color: var(--muted);
+}
+.invprops h4 {
+  grid-column: 1/-1;
+  margin: 10px 0 0;
+  padding-top: 16px;
+  border-top: 1px dashed var(--line);
+  font-family: var(--display);
+  font-stretch: 85%;
+  font-weight: 600;
+  font-size: 14px;
+}
+.invprops h4:first-child {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.invprops > .hint,
+.invexits {
+  grid-column: 1/-1;
+  margin: 0;
+}
+.invexits {
+  display: grid;
+  gap: 6px;
+}
+.invexit,
+.invexitfoot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.invexit select {
+  flex: 1 1 0;
+}
+.invexitfoot {
+  gap: 12px;
+  align-items: baseline;
+}
+.invexitfoot .btn {
+  flex: none;
+}
+.invexitfoot .hint {
+  margin: 0;
+}
+/* the Backtest's run (no part of the strategy): one bar above its results */
+.invrunbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px 18px;
+}
+.invrunbar .brk {
+  flex-basis: 100%;
+  height: 0;
+}
+.invrunbar .f {
+  flex: none;
+  max-width: 100%;
+}
+.invrunbar input[type="date"] {
+  width: 10em;
+}
+.invpair {
+  display: flex;
+  gap: 6px;
+}
+.invpair select {
+  width: auto;
+}
+.invrun .subsec {
+  margin-top: 14px;
+  padding-top: 12px;
+}
+.invrun > .hint {
+  margin: 12px 0 0;
+}
+.invrun #invBtList .invscanlist {
+  max-height: 320px;
+  overflow: auto;
+}
+.invrun #invBtList .invscanlist thead th {
+  top: 0;
 }
 /* Invest Lab: the strategies overview (user, 2026-12-08), a grid of cards: name, the tickers valid now, what it
    filters on, its trade plan and its last backtest; a card opens the strategy's page */
@@ -431,7 +726,7 @@ input[name="fxMs"]:checked + span b {
 .invscancol {
   min-width: 0;
 }
-@media (min-width: 1440px) {
+@media (min-width: 1280px) {
   /* the filters beside the list: at the rail's end the wheel moves the page on (the Backtest's rail keeps it) */
   .invbench.scan .invrail {
     overscroll-behavior: auto;

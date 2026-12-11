@@ -24,9 +24,12 @@
  *
  * REVERSAL (IHS; HS is the mirror)
  *   Left shoulder (S1): L1 of an outer or inner BW. Head: the lowest body after it, under the shoulder's body.
- *   Neck: the highest body top between shoulder and head. Valid: a close above the neck, with a BOS (the close is also
- *   above the highest wick between shoulder and head) or an SoM: the leg up, from the head to the close above the neck,
- *   took no more candles than the leg before it, down from the neck to the head. Bigger is given by the neck close.
+ *   Neck: the highest body top between shoulder and head. Valid (user, 2026-12-10): always a close above the neck, with
+ *   a BOS or an SoM. BOS is only ever the outer structure's: the outer MS has turned to the reversal's side at or
+ *   after the head (on this candle counts). SoM: the leg up, from the head to the close above the neck, took no more
+ *   candles than the leg before it, down from the neck to the head. With the outer MS already on its side before the
+ *   head (a pullback) there is no BOS to come: it needs the SoM. One confirmed by SoM becomes BOS (bosAt) when the
+ *   outer structure turns while it is live. The inner break rule has no say in this.
  *   opts.som -1 / 0 / 1 sets how many candles the leg up may take against the leg down: at least one fewer, the same
  *   (the default), one more.
  *   Double head: before the neck breaks for the first time, a later wick (not the candle right after the head) under
@@ -48,10 +51,11 @@
  *   Tapped: a wick reaches it; room is gone (filled). A new action (a wick beyond the extreme
  *   before the tap) brings it back; a tapped CS does not hand over to the next one. The BOC of the outer
  *   structure's own pullback is a room level too (same tap and new action): the nearer of it and the CS counts.
- *   Neither: room.
+ *   Neither: room. A candle that both taps a level and makes the new action: the order inside it decides (lf, from a
+ *   lower timeframe): tap first, then the new action: free; the other way round, or not known: tapped.
  *
  * run(bars, opts) -> { bars, points, bos, conts, revs }
- *   bars[i]: { t, ms, trend, hh, base (the structural level), boc, fib, room: { up, dn }, live }
+ *   bars[i]: { t, ms, trend, hh, base (the structural level: its wick; baseB: its body), boc, fib, room: { up, dn }, live }
  *     live: the patterns live at that close: { k: "c" (continuation) | "r" (reversal), id (its place in conts / revs),
  *     dir, inner, awake } with, for a
  *     continuation, fs / 618 / 100 (that level was touched) and, for a reversal, conf and s2
@@ -62,9 +66,13 @@
  *   patterns always go by "cw": a body close past the wick, the rules above. The inner reads go by opts.innerBreaks:
  *   "cw" too, or "cb": a body close past the body close (the highest or lowest body), "ww": a wick past the wick,
  *   "cb+ww": once both have happened, on one candle or different ones. Patterns by those are always inner. The rule decides when a read starts, a continuation becomes
- *   valid (H1), a BOS (the structural level, L1), a replacement (H2), a reversal's BOS (the neck) and its end (the top).
- *   With "cb" alone a close past the neck is always the BOS, so no reversal is confirmed by SoM alone. Not touched by it:
+ *   valid (H1), a BOS (the structural level, L1), a replacement (H2) and a reversal's end (the top). Not touched by it:
+ *   a reversal's confirmation (the close above the neck's body, the outer BOS),
  *   when a high is set (first down candle), the head (bodies; a close under its body is invalid), SoM, and touches.
+ * WHERE AN INNER FIRST LEG STARTS (user, 2026-12-10, opts.innerStart). The outer structure, and an inner read by
+ *   "range", start once a candle closes out of the range since the read's candle. By "swing" (the default) an inner
+ *   read also starts at a swing low (a low no higher than the candle before and after it) when the next candle closes
+ *   up, and mirrored at a swing high: the candle of the low is left out of the leg's high, which came before its low.
  * create(opts) -> { step(bar), result() } feeds candles one at a time.
  * Lookback: opts.from is the candle reading starts at; run's opts.lookback N sets it to the last N candles. Indexes stay
  * those of the full list. For a past candle k, run(bars.slice(0, k + 1), { lookback: N }) is what a chart at k showed.
@@ -78,6 +86,9 @@ const FxEngine = (() => {
     // the outer structure always does, "cb" a body close past the body close, "ww" a wick past the wick; joined with
     // "+" once both have happened ("cb+ww")
     innerBreaks: "cw",
+    // where an inner read's first leg may start (user, 2026-12-10): "swing": at any swing low (high), from the next
+    // candle's close in its direction; "range": only once a candle closes out of the range since the read's candle
+    innerStart: "swing",
     zone: "fs", // continuation zone of interest: "fs" (FS to 100) or "618"
     revZone: "s1", // reversal zone of interest: "s1" (the S1 zone) or "618"
     som: 0, // SoM: candles of the leg up (head to the close above the neck) against the leg down (neck to head): -1 (at least one fewer), 0 (the same), 1 (one more)
@@ -130,6 +141,22 @@ const FxEngine = (() => {
       u = E.U[i];
     if (m.d === 0) {
       if (i === m.anchor) return (m.sHi = u.h), (m.sLo = u.l), (m.sHb = bt(u)), (m.sLb = bb(u)), ev;
+      // an inner read from a swing low (a low no higher than the candle before and after it): its first leg starts
+      // there when the next candle closes up, without a close above that candle's own high, which came before its low
+      // (a swing high the same, mirrored). ADP weekly 2026-04: head candle, leg up, leg down, close through = a BM
+      if (m.tag !== "O" && E.o.innerStart === "swing" && i === m.anchor + 1 && m.anchor > 0) {
+        const a = E.U[m.anchor],
+          q = E.U[m.anchor - 1],
+          d = a.l <= q.l && a.l <= u.l && u.c > a.c ? 1 : a.h >= q.h && a.h >= u.h && u.c < a.c ? -1 : 0;
+        if (d) {
+          m.d = d;
+          m.M = d > 0 ? E.U : E.D;
+          m.base = { w: m.M[m.anchor].l, b: bb(m.M[m.anchor]), i: m.anchor, o: true, sw: true }; // sw: its own high is not part of the leg
+          m.pend = true;
+          ev.push({ k: "start" });
+          return ev;
+        }
+      }
       const up = m.br.up(u, m.sHi, m.sHb, {}), // the range grows with every candle: nothing to remember
         dn = m.br.dn(u, m.sLo, m.sLb, {});
       if (up || dn) {
@@ -154,7 +181,7 @@ const FxEngine = (() => {
       p = M[i - 1];
     // a new HH is set on the first down candle after the run that closed above the last one
     if (m.pend && b.c < p.c) {
-      const from = m.hh ? m.pb.i : m.base.i;
+      const from = m.hh ? m.pb.i : m.base.i + (m.base.sw ? 1 : 0);
       let w = -Infinity,
         wi = from,
         top = -Infinity;
@@ -198,9 +225,14 @@ const FxEngine = (() => {
     if (!m.pend) {
       if (i > m.hh.at) {
         const k = m.hh.cs;
-        if (k.tapped && b.l < k.lo) k.tapped = false;
-        if (b.l < k.lo) k.lo = b.l;
-        if (!k.tapped && b.h >= m.hh.boc) k.tapped = true;
+        // a candle that both reaches the BOC and makes the new low: the order inside it decides (lf, from a lower
+        // timeframe). High first, then the low: the new action came after the tap, so free. Not known: tapped
+        const low = b.l < k.lo,
+          hit = b.h >= m.hh.boc;
+        if (low && hit) k.tapped = b.lf !== false;
+        else if (low) k.tapped = false;
+        else if (hit) k.tapped = true;
+        if (low) k.lo = b.l;
       }
       if (b.l < m.pb.w) (m.pb.w = b.l), (m.pb.i = i);
       m.pb.b = Math.min(m.pb.b, bb(b));
@@ -317,13 +349,25 @@ const FxEngine = (() => {
     if (st.hbI >= 0 && E.lock[lockKey(st)] === st.hb) return false;
     const b = st.M[i];
     if (shoulderBar(st, i) || st.hbI < 0) return true;
-    // BOS: the neck breaks. SoM: a close above the neck's body, the leg up (head to this close) against the leg down
-    // (neck to head), in candles
-    const bos = st.br.up(b, st.neckW, st.neck, st.nk),
-      up = i - st.hbI,
-      down = st.hbI - st.neckI,
-      som = b.c > st.neck && up <= down + E.o.som;
-    if (!bos && !som) return true;
+    st.sI = i; // followed this candle: shoulderConfirm reads it once the outer structure has had this candle
+    return true;
+  }
+  // is the reversal confirmed by this candle; false: the state is done. Run after the outer structure's step, so an
+  // outer BOS of this very candle counts
+  function shoulderConfirm(E, st, i) {
+    const b = st.M[i];
+    if (st.sI !== i || st.hbI < 0 || !(b.c > st.neck)) return true; // always: a close above the neck's body
+    // BOS: the outer structure turned to this side at or after the head. SoM: the leg up (head to this close) against
+    // the leg down (neck to head), in candles
+    const last = E.bos[E.bos.length - 1],
+      bos = !!last && last.dir === st.dir && last.i >= st.hbI;
+    if (!bos && !(i - st.hbI <= st.hbI - st.neckI + E.o.som)) return true;
+    return revMake(E, st, i, bos);
+  }
+  // the reversal of a shoulder state, confirmed at candle i; false: the state is done
+  function revMake(E, st, i, bos) {
+    const up = i - st.hbI,
+      down = st.hbI - st.neckI;
     const zone = { zb: st.zb, zw: st.zw, s: st.s, ss: [st.s], ic: st.ic, at: i },
       live = E.liveR.find(r => r.dir === st.dir && r.br === st.br && r.head.b === st.hb); // the same head: by its body, two candles can share it
     if (live) {
@@ -382,9 +426,13 @@ const FxEngine = (() => {
     csDead = (x, b) => (x.zones ? b.c < x.head.b : x.br.dn(b, x.brk, x.p100, x.l1));
   function csStep(x, b) {
     const k = x.cs;
-    if (k.tapped && b.h > k.ext) k.tapped = false;
-    if (b.h > k.ext) k.ext = b.h;
-    if (!k.tapped && b.l <= csP(x)) k.tapped = true;
+    // both in one candle: the order inside it decides (lf). Low first, then the new high: free. Not known: tapped
+    const high = b.h > k.ext,
+      hit = b.l <= csP(x);
+    if (high && hit) k.tapped = b.lf !== true;
+    else if (high) k.tapped = false;
+    else if (hit) k.tapped = true;
+    if (high) k.ext = b.h;
   }
   // the CS for `side` (1: longs look up, -1: shorts look down): the closest live level of the patterns against it
   function csOf(E, side) {
@@ -432,7 +480,7 @@ const FxEngine = (() => {
         if (r.end != null) revClose(E, r);
       }
       E.liveR = E.liveR.filter(r => r.end == null);
-      for (let k = E.sts.length - 1; k >= 0; k--) if (!shoulderStep(E, E.sts[k], i)) E.sts.splice(k, 1); // newest first: the nearest shoulder makes the reversal
+      for (let k = E.sts.length - 1; k >= 0; k--) if (!shoulderStep(E, E.sts[k], i)) E.sts.splice(k, 1);
       E.lv = E.lv.filter(x => {
         const b = x.M[i];
         if (x.at === i) return true;
@@ -442,7 +490,11 @@ const FxEngine = (() => {
       // then the structure, which can bring new ones
       const evs = mstep(E, O, i);
       for (const e of evs) {
-        if (e.k === "bos") E.bos.push({ i, t: u.t, dir: O.d, lvl: e.lvl });
+        if (e.k === "bos") {
+          E.bos.push({ i, t: u.t, dir: O.d, lvl: e.lvl });
+          // the outer structure turned: a live reversal on that side confirmed by SoM is a BOS one from here
+          for (const r of E.liveR) if (r.dir === O.d && r.conf === "SoM") (r.conf = "BOS"), (r.bosAt = i);
+        }
         if (e.k === "hh") {
           const d = e.d,
             pt = (k, x, bd) => E.points.push({ i: x.i, t: E.U[x.i].t, k, w: d * x.w, b: d * bd, at: i });
@@ -450,6 +502,7 @@ const FxEngine = (() => {
           pt(d > 0 ? "HH" : "LL", e.hh, e.hh.bt);
         }
       }
+      for (let k = E.sts.length - 1; k >= 0; k--) if (!shoulderConfirm(E, E.sts[k], i)) E.sts.splice(k, 1); // newest first: the nearest shoulder makes the reversal
       onEvents(O, i, evs);
       if (o.inner) {
         for (const m of I) onEvents(m, i, mstep(E, m, i)); // the oldest first: a pattern more than one read finds counts once
@@ -471,7 +524,7 @@ const FxEngine = (() => {
         bocRoom = side => (d === side && O.hh && !O.pend ? { p: d * O.hh.boc, tapped: O.hh.cs.tapped, kind: "BOC", inner: false, at: O.hh.at } : null);
       const near = side => ((a, b) => (a && b ? (side * b.p < side * a.p ? b : a) : a || b))(csOf(E, side), bocRoom(side));
       E.out.push({
-        t: u.t, ms: d, trend: O.trend, hh: O.hh ? d * O.hh.w : NA, base: O.base ? d * O.base.w : NA, boc: O.hh ? d * O.hh.boc : NA,
+        t: u.t, ms: d, trend: O.trend, hh: O.hh ? d * O.hh.w : NA, base: O.base ? d * O.base.w : NA, baseB: O.base ? d * O.base.b : NA, boc: O.hh ? d * O.hh.boc : NA,
         fib: f ? { dir: d, p0: d * f.p0, p100: d * f.p100, l618: d * f.l618, fc27: d * f.fc27, fc68: d * f.fc68, boc: d * f.boc, state: f.state, x: !!f.x } : null,
         // the BOC of the outer structure's own pullback is a room level too (user, 2026-12-11): the nearer of it and
         // the CS counts; no BOC once the pullback is over (a close past the HH)
@@ -507,7 +560,7 @@ const FxEngine = (() => {
       return {
         kind: d > 0 ? "IHS" : "HS", dir: d, inner: r.inner, conf: r.conf, label: (r.inner ? "inner" : "outer") + " reversal " + r.conf, at: r.at, atT: T(r.at),
         zones: r.zones.map(z => ({ edge: d * z.zb, wick: d * z.zw, s: z.s, ic: z.ic, at: z.at, hit: z.hit ?? null })), zone: d * r.zb,
-        head: { i: r.head.i, p: d * r.head.b, w: d * r.head.w }, dbl: r.dbl, neck: d * r.neck, neckI: r.neckI, up: r.up, down: r.down, // candles: head to the close above the neck, neck to head
+        head: { i: r.head.i, p: d * r.head.b, w: d * r.head.w }, dbl: r.dbl, neck: d * r.neck, neckI: r.neckI, bosAt: r.bosAt ?? null, up: r.up, down: r.down, // candles: head to the close above the neck, neck to head
         top: { i: r.top.i, w: d * r.top.w }, boc: r.rs != null ? d * r.top.w : NA,
         fib: { p0: d * f.p0, p100: d * f.p100, l618: d * f.l618, fc27: d * f.fc27, fc68: d * f.fc68 },
         rs: r.rs, t618: r.t618, actions: r.actions, bocAt: r.bocAt,

@@ -449,14 +449,16 @@ function invScanPaint() {
     trOn = invScanTrOn() && all.length > 0 && !S.loading,
     inAll = new Set(all.map(h => h.t)),
     zoneOnly = zone.filter(h => !inAll.has(h.t)),
-    need = (trOn || zoneOnly.length > 0) && !S.loading;
-  if (need) invScanTrade(trOn ? all : [], zoneOnly);
+    need = (trOn || zoneOnly.length > 0 || (invSel.wPat.length > 0 && all.length > 0)) && !S.loading;
+  if (need) invScanTrade(trOn || invSel.wPat.length ? all : [], zoneOnly, trOn);
   // R: the check from the candles (the entries, and which of the zone ones still wait for their first pattern)
   const R = need ? invScanTr : null,
     T = trOn ? R : null,
     // 0 an entry open now | 1 valid by every filter | 2 at the zone, no weekly pattern (yet)
-    st = h => (T?.res[h.t] ? 0 : inAll.has(h.t) ? 1 : 2),
-    hits = [...all, ...zoneOnly.filter(h => !R || R.err || R.fresh[h.t])].map((h, i) => [h, i]).sort((a, b) => st(a[0]) - st(b[0]) || a[1] - b[1]).map(x => x[0]),
+    // (off: the scan had its weekly pattern, the candles with the settings here don't)
+    off = h => !!R && !R.err && R.live[h.t] === false,
+    st = h => (T?.res[h.t] ? 0 : inAll.has(h.t) && !off(h) ? 1 : 2),
+    hits = [...all.filter(h => !off(h) || (zone !== all && R.fresh[h.t])), ...zoneOnly.filter(h => !R || R.err || R.fresh[h.t])].map((h, i) => [h, i]).sort((a, b) => st(a[0]) - st(b[0]) || a[1] - b[1]).map(x => x[0]),
     nOpen = hits.filter(h => st(h) === 0).length,
     mk = invSel.mkts.length > 1,
     // the list by stage (user, 2026-12-09: "which are at the zone and which are forming an entry"), the furthest first
@@ -493,7 +495,7 @@ function invScanPaint() {
           : !done.length
             ? `<p class="hint">No scan yet: the server scans all ${rows.length} tickers every Saturday.</p>`
             : !invFilterOn()
-              ? `<p class="hint">Turn on a filter above to find stocks.</p>`
+              ? `<p class="hint">Turn on a filter to find stocks.</p>`
               : !hits.length && !R?.loading
                 ? `<p class="hint">No ticker in a valid period now (${done.length} scanned).</p>`
                 : `${R?.loading ? `<p class="hint">Checking the candles… ${R.done} / ${R.total}</p>` : R?.err ? `<p class="hint">No candles here to check the entries with.</p>` : ""}
@@ -1158,8 +1160,8 @@ invSel.bt = { span: INV_BT_SPAN.some(x => x[0] === invSel.bt.span) ? invSel.bt.s
   be: ["MCS", "3MCS", "BOC6", "BOC3", "FC27", "UBOC", "UFC27"].includes(invSel.bt.be) ? invSel.bt.be : "" };
 // the take-profit levels: [key, name, what it is]
 const INV_BT_TP = [
-  ["MCS", "M CS", "The monthly counter structure, as it stands in the entry week (Legs back as set in Analysis)"],
-  ["3MCS", "3M CS", "The 3M counter structure, as it stands in the entry week (Legs back as set in Analysis)"],
+  ["MCS", "M CS", "The monthly counter structure, as it stands in the entry week (Legs back as set in Filters)"],
+  ["3MCS", "3M CS", "The 3M counter structure, as it stands in the entry week (Legs back as set in Filters)"],
   ["BOC6", "{Z} BM BOC", "The body top of the {Z} BM's top candle"],
   ["BOC3", "3M BOC", "While the 3M MS is bullish: the body top of the 3M candle that made the high of the leg up"],
   ["FC27", "{Z} −27 FC", "The −27 of the fib from the {Z} BM's high (its top, H2's wick) to its 100"],
@@ -1225,14 +1227,18 @@ function invBtPaint() {
     sum = $("#invFoldT > summary .sumval"),
     ddOpen = $("#invBtMkts")?.open;
   if (sum) sum.textContent = invBtSumT(list.length);
-  el.innerHTML = `<div class="fields" style="margin-bottom:10px"><div class="f wide"><span>Markets</span><details class="invdd" id="invBtMkts"${ddOpen ? " open" : ""}><summary>${invSel.mkts.map(k => INV_MKT[k]).join(", ")}</summary><div class="invddp fpopts">${Object.entries(INV_MKT).map(([k, l]) => `<button type="button" class="fpi ${invSel.mkts.includes(k) ? "on" : ""}" data-invbtmkt="${k}" aria-pressed="${invSel.mkts.includes(k)}"><span class="fpck">${invSel.mkts.includes(k) ? "✓" : ""}</span><b>${l}</b></button>`).join("")}</div></details></div>
-      <div class="f wide"><span>Period</span><div class="segs" role="radiogroup" aria-label="Period">${INV_BT_SPAN.map(([k, l]) => `<label class="seg"><input type="radio" name="invBtSpan" value="${k}" ${invSel.bt.span === k ? "checked" : ""}/><span>${l}</span></label>`).join("")}</div></div>
-      ${invSel.bt.span === "custom" ? `<div class="f"><span>From</span><input type="date" name="invBtFrom" value="${esc(invSel.bt.from)}" aria-label="Period from"/></div><div class="f"><span>Until</span><input type="date" name="invBtTo" value="${esc(invSel.bt.to)}" aria-label="Period until"/></div>` : ""}
-      <div class="f"><span>Capital</span><input type="number" name="invBtCap" data-k="cap" min="0" step="any" inputmode="decimal" placeholder="5000" value="${esc(String(invSel.bt.cap))}" aria-label="Capital" title="The account the entries are taken with, in the stocks' own currency. Empty: no account (an amount per position still works)"/></div>
-          <div class="f railwide"><span>Max per position</span><div style="display:flex;gap:6px"><input type="number" name="invBtCap" data-k="maxPer" min="0" step="any" inputmode="decimal" placeholder="${invSel.bt.unit === "pct" ? "20" : "1000"}" value="${esc(String(invSel.bt.maxPer))}" style="flex:1;min-width:0" aria-label="Max per position" title="Each entry buys as many whole shares as this allows. Empty: the whole capital. Without a capital: every entry gets this amount"/><select name="invBtUnit" aria-label="Max per position in" style="width:auto">${[["amt", "amount"], ["pct", "%"]].map(([k, l]) => `<option value="${k}" ${invSel.bt.unit === k ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
-          <div class="f"><span>Go over by (%)</span><input type="number" name="invBtCap" data-k="over" min="0" step="any" inputmode="decimal" placeholder="0" value="${esc(String(invSel.bt.over))}" aria-label="Go over the max per position by, in %" title="To buy one share more than the max per position allows (also the first one), the position may go this much over it. Example: 500 per position, 10%: a 505 stock buys 1 share; a 110 stock buys 5 (550), a 120 stock still 4 (5 would be 600). The cash still has to cover it"/></div>
-          ${+invSel.bt.cap > 0 && invSel.bt.limit ? `<div class="f railwide"><span>Add to the account</span><div style="display:flex;gap:6px"><input type="number" name="invBtCap" data-k="add" min="0" step="any" inputmode="decimal" placeholder="0" value="${esc(String(invSel.bt.add))}" style="flex:1;min-width:0" aria-label="Amount added to the account" title="Money put into the account at each interval, from the first entry on. A max per position in % then counts over the capital and what was added so far"/><select name="invBtEvery" aria-label="Added every" style="width:auto">${INV_BT_EVERY.map(([k, l]) => `<option value="${k}" ${invSel.bt.every === k ? "selected" : ""}>every ${l}</option>`).join("")}</select></div></div>` : ""}
-          ${+invSel.bt.cap > 0 ? `<div class="f"><span>When the cash is out</span><div class="segs"><label class="seg" title="On: an entry is skipped when the account has no cash left for it. Off: every entry is taken at the size per position, as if the cash never runs out"><input type="checkbox" id="invBtLimit" ${invSel.bt.limit ? "checked" : ""}/><span>Skip entries</span></label></div></div>` : ""}</div>
+  // the run (no part of the strategy): what the test runs over and the account it trades with, as one bar above the results
+  const b = invSel.bt,
+    capIn = (k, ph, w, al, ti) => `<input type="number" name="invBtCap" data-k="${k}" min="0" step="any" inputmode="decimal" placeholder="${ph}" value="${esc(String(b[k]))}" style="width:${w}" aria-label="${al}" title="${ti}"/>`;
+  el.innerHTML = `<div class="invrunbar"><div class="f"><span>Markets</span><details class="invdd" id="invBtMkts"${ddOpen ? " open" : ""}><summary>${invSel.mkts.map(k => INV_MKT[k]).join(", ")}</summary><div class="invddp fpopts">${Object.entries(INV_MKT).map(([k, l]) => `<button type="button" class="fpi ${invSel.mkts.includes(k) ? "on" : ""}" data-invbtmkt="${k}" aria-pressed="${invSel.mkts.includes(k)}"><span class="fpck">${invSel.mkts.includes(k) ? "✓" : ""}</span><b>${l}</b></button>`).join("")}</div></details></div>
+      <div class="f"><span>Period</span><div class="segs" role="radiogroup" aria-label="Period">${INV_BT_SPAN.map(([k, l]) => `<label class="seg"><input type="radio" name="invBtSpan" value="${k}" ${b.span === k ? "checked" : ""}/><span>${l}</span></label>`).join("")}</div></div>
+      ${b.span === "custom" ? `<div class="f"><span>From</span><input type="date" name="invBtFrom" value="${esc(b.from)}" aria-label="Period from"/></div><div class="f"><span>Until</span><input type="date" name="invBtTo" value="${esc(b.to)}" aria-label="Period until"/></div>` : ""}
+      <span class="brk"></span>
+      <div class="f"><span>Capital</span>${capIn("cap", "5000", "8em", "Capital", "The account the entries are taken with, in the stocks' own currency. Empty: no account (an amount per position still works)")}</div>
+      <div class="f"><span>Max per position</span><div class="invpair">${capIn("maxPer", b.unit === "pct" ? "20" : "1000", "7em", "Max per position", "Each entry buys as many whole shares as this allows. Empty: the whole capital. Without a capital: every entry gets this amount")}<select name="invBtUnit" aria-label="Max per position in">${[["amt", "amount"], ["pct", "%"]].map(([k, l]) => `<option value="${k}" ${b.unit === k ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
+      <div class="f"><span>May go over by (%)</span>${capIn("over", "0", "8em", "Go over the max per position by, in %", "To buy one share more than the max per position allows (also the first one), the position may go this much over it. Example: 500 per position, 10%: a 505 stock buys 1 share; a 110 stock buys 5 (550), a 120 stock still 4 (5 would be 600). The cash still has to cover it")}</div>
+      ${+b.cap > 0 && b.limit ? `<div class="f"><span>Add to the account</span><div class="invpair">${capIn("add", "0", "7em", "Amount added to the account", "Money put into the account at each interval, from the first entry on. A max per position in % then counts over the capital and what was added so far")}<select name="invBtEvery" aria-label="Added every">${INV_BT_EVERY.map(([k, l]) => `<option value="${k}" ${b.every === k ? "selected" : ""}>every ${l}</option>`).join("")}</select></div></div>` : ""}
+      ${+b.cap > 0 ? `<div class="f"><span>When the cash is out</span><div class="segs"><label class="seg" title="On: an entry is skipped when the account has no cash left for it. Off: every entry is taken at the size per position, as if the cash never runs out"><input type="checkbox" id="invBtLimit" ${b.limit ? "checked" : ""}/><span>Skip entries</span></label></div></div>` : ""}</div>
     ${
       !invLocal && (!invBtIdx || !list.length)
         ? `<p class="hint">${invBtIdx ? "" : invBtBusy ? "Loading the candles…" : "The candles for the Backtest could not be loaded."}${invBtIdx && !list.length ? "No candles for these markets yet." : ""}</p>`
@@ -1303,11 +1309,11 @@ function invBtOpts(d, ps) {
 // backtest's). invScanTr: { key, res: { ticker: the entry (PhaseA.entries' next) | null }, done, total, loading, err }
 let invScanTr = null;
 const invScanTrOn = () => invSel.bt.ord === "mkt" || invBtOn().length > 0;
-async function invScanTrade(ents, zs) {
+async function invScanTrade(ents, zs, trOn) {
   const hits = [...ents, ...zs],
-    key = JSON.stringify([invBtMemo(), invScan.mkt, ents.map(h => h.t), zs.map(h => h.t)]);
+    key = JSON.stringify([trOn && invBtMemo(), invSetOf(invSel), invPatKey(), invScan.mkt, ents.map(h => h.t), zs.map(h => h.t)]);
   if (invScanTr?.key === key) return;
-  const run = (invScanTr = { key, res: {}, fresh: {}, done: 0, total: hits.length, loading: true }),
+  const run = (invScanTr = { key, res: {}, live: {}, fresh: {}, done: 0, total: hits.length, loading: true }),
     rows = k => k.map(([t, o, h, l, c]) => ({ t, o, h, l, c })),
     idx = invBtIdx || (await invBtIndex().catch(() => null));
   if (invScanTr !== run) return;
@@ -1327,8 +1333,10 @@ async function invScanTrade(ents, zs) {
     for (const h of hits.slice(i, i + 12)) {
       const d = invData[h.t];
       if (i + hits.slice(i, i + 12).indexOf(h) < ents.length) {
+        // the scan knows the weekly patterns without their settings here (max weeks, shoulders): the candles decide
         const ps = d?.wk?.length ? invValid(d, invSel.sixLvl) : [];
-        run.res[h.t] = (ps.length && PhaseA.entries(d.wk, ps, { ...invBtOpts(d, ps), next: true }).find(e => e.next)) || null;
+        if (d?.wk?.length && !(run.live[h.t] = ps.some(p => p.to === Infinity))) run.fresh[h.t] = invSel.wPat.length > 0 && invScanFresh(d, h.ps[0].from);
+        run.res[h.t] = (trOn && ps.length && PhaseA.entries(d.wk, ps, { ...invBtOpts(d, ps), next: true }).find(e => e.next)) || null;
       } else run.fresh[h.t] = !d?.wk?.length || invScanFresh(d, h.ps[0].from);
       run.done++;
     }
@@ -1714,7 +1722,7 @@ let invBtResH = 0; // the results' height before a repaint of the whole view emp
 function invBtResPaint() {
   const el = $("#invBtRes");
   if (!el) return;
-  const hint = !invBtIdx ? "" : invSel.bt.ord !== "mkt" && !invBtOn().length ? "Tick an entry above." : !invFilterOn() ? "Turn on a filter in Analysis: the entry is taken inside the times it is valid." : "";
+  const hint = !invBtIdx ? "" : invSel.bt.ord !== "mkt" && !invBtOn().length ? "Tick a level to buy at in Trade." : !invFilterOn() ? "Turn on a filter: the entry is taken inside the times it is valid." : "";
   if (hint || !invBtIdx) return void (el.innerHTML = `<div class="panel"><h2>Entries</h2><p class="hint">${hint || "No local candles yet."}</p></div>`);
   if (invBtRes.memo !== invBtMemo()) return void invBtRun();
   const R = invBtRes,
@@ -1865,89 +1873,91 @@ function invRender() {
   // Screener (the S&P 500 scan for periods valid now); Analysis (the filters) is on both
   const scan = invSel.view === "scan",
     bt = invSel.view === "bt";
-  // Backtest: its setup sections fold (closed until opened, kept over repaints), so the results are in view
-  const fold = (id, title, sum, def = matchMedia("(min-width: 1440px)").matches) => `<details class="panel" id="${id}"${(v.querySelector(`#${id}`)?.open ?? def) ? " open" : ""}><summary style="cursor:pointer;font-family:var(--display);font-stretch:85%;font-weight:600;font-size:16px"><span style="margin-left:4px">${title}</span><span class="sumval" style="margin-left:12px">${esc(sum)}</span></summary><div style="height:14px"></div>`;
+  // the strategy's two parts (Filters, Trade) fold: open beside the results on a wide screen, closed above them on a
+  // narrow one (kept over repaints); a closed one shows what it has set
+  const fold = (id, title, sum, def = matchMedia("(min-width: 1280px)").matches) => `<details class="panel invfold" id="${id}"${(v.querySelector(`#${id}`)?.open ?? def) ? " open" : ""}><summary><span>${title}</span><span class="sumval">${esc(sum)}</span></summary>`;
   invScanRefocus ||= !!document.activeElement?.closest?.("#invScan tr[data-scan]");
-  // a timeframe's MS filter (click a checked one again to clear); its section stays as the user left it open or
-  // closed, and starts open when a filter is set
-  // arrows in the candle colours: bullish blue, bearish red
-  const msField = tf =>
-    `<div class="f wide"><span>Market structure</span><div class="segs" role="group" aria-label="${tf} market structure">${[
-      [1, "▲", "#4b77ef", "Bullish"],
-      [-1, "▼", "#e75f61", "Bearish"],
-    ]
-      .map(([dv, a, c, l]) => `<label class="seg"><input type="checkbox" name="invMs" data-tf="${tf}" value="${dv}" ${invSel.ms[tf] === dv ? "checked" : ""}/><span><b style="color:${c};font-size:.8em;margin-right:5px" aria-hidden="true">${a}</b>${l}</span></label>`)
-      .join("")}</div></div>`;
-  // room (3M, M): the closest structure against us within the legs back not tapped
-  // the 3M BM, as the 6M one: the pattern, then its variants (either one)
-  const q3Field = () =>
-    `<div class="f"><span>Pattern</span><div class="segs"><label class="seg"><input type="checkbox" id="invQ3BM" ${invSel.q3BM ? "checked" : ""}/><span>BM</span></label></div></div>${invSel.q3BM ? `<div class="f wide"><span>Variants</span><div class="segs" role="group" aria-label="3M BM variants (either one)">${["FS", "100"].map(k => `<label class="seg"><input type="checkbox" name="invQ3Lvl" value="${k}" ${invSel.q3Lvl.includes(k) ? "checked" : ""}/><span>${k}</span></label>`).join("")}</div></div>` : ""}`;
-  const roomField = tf =>
-    `<div class="f"><span>Room</span><div class="segs"><label class="seg" title="The closest structure above price in the last legs is not tapped"><input type="checkbox" name="invRoom" data-tf="${tf}" ${invSel.room[tf] ? "checked" : ""}/><span>Room</span></label></div></div>
-    ${invSel.room[tf] ? `<div class="f"><span>Legs back</span><input type="number" name="invLegs" data-tf="${tf}" min="1" max="12" step="1" value="${invLegs(tf)}" style="width:5em" aria-label="${tf} legs back"/></div>` : ""}`;
-  // weekly patterns (either one, while live; inner or outer swings)
-  const wPatField = () =>
-    `${invSel.wPat.length ? `<div class="f wide"><span>Which</span><div class="segs"><label class="seg" title="Only the first of the ticked patterns after the period's lowest point so far"><input type="checkbox" name="invWFirst" ${invSel.wFirst ? "checked" : ""}/><span>First after low</span></label></div></div>` : ""}
-    ${(sec => ["BM", "IHS"].map(k => sec(k, !invSel.wPat.includes(k) ? "" : `<div class="f"><span>Max weeks</span><input type="number" name="invWMax" data-k="${k}" min="0" step="1" inputmode="numeric" placeholder="any" value="${esc(String((k === "BM" ? invWMax() : invIhsMax()) || ""))}" style="width:6em" aria-label="Most weeks a weekly ${k} may span" title="${k === "BM" ? "The most weeks from L1 to the week the BM appears" : "The most weeks from the head to the week of the first break"}. Empty: any"/></div>${k === "IHS" ? `<div class="f"><span>Valid for (weeks)</span><input type="number" id="invIhsLive" min="0" step="1" inputmode="numeric" placeholder="any" value="${esc(String(invIhsLive() || ""))}" style="width:6em" aria-label="Weeks an IHS counts for after its first break" title="The most weeks an IHS counts for after its first break: no entry on it later than that. Empty: until it completes or fails"/></div><div class="f wide"><span>Shoulders</span><div class="segs"><label class="seg" title="A flat stretch of 1 to 3 weeks in a leg down can be the left shoulder"><input type="checkbox" name="invIhs" value="kinks" ${invSel.ihs.kinks ? "checked" : ""}/><span>Kinks</span></label><label class="seg" title="Riskier: the head's body goes under the shoulder's body, its wick does not go under the shoulder's wick"><input type="checkbox" name="invIhs" value="pullbacks" ${invSel.ihs.pullbacks ? "checked" : ""}/><span>Pullback IHS</span></label></div></div>
-    ${invSel.ihs.kinks ? `<div class="f"><span>Kink pace (×)</span><input type="number" id="invIhsPace" min="0" step="0.1" inputmode="decimal" placeholder="none" value="${esc(String(invSel.ihs.kinkPace))}" style="width:6em" aria-label="Kink pace limit" title="A kink IHS must break the neck within this many times the weeks from the kink to the head, counted from the last week with its low under the kink's low. Empty: no limit"/></div>` : ""}` : ""}`)).join(""))((k, h) => `</div><div class="subsec"><div class="fields"><div class="f wide"><div class="segs"><label class="seg" title="${k === "BM" ? "A weekly BM, while it is live" : "A weekly IHS, from its first break until it completes or fails"}"><input type="checkbox" name="invWPat" value="${k}" ${invSel.wPat.includes(k) ? "checked" : ""}/><span>${k}</span></label></div></div>${h}</div></div><div class="fields">`)}`;
-  const msSec = tf => {
-    const was = v.querySelector(`#invMs${tf}`),
-      on = invSel.ms[tf] || 0,
-      rm = INV_ROOM_TF.includes(tf),
-      sum = [on ? (on === 1 ? "MS bullish" : "MS bearish") : "", tf === "3M" && invSel.q3BM ? `BM${invSel.q3Lvl.length ? ` ${invSel.q3Lvl.join(" / ")}` : ""}` : "", rm && invSel.room[tf] ? `room, ${invLegs(tf)} legs` : "", tf === "W" ? invSel.wPat.map(k => `${k}${(m => (m ? ` ≤ ${m}w` : ""))(k === "BM" ? invWMax() : invIhsMax())}`).join(" / ") + (invSel.wPat.length && invSel.wFirst ? ", first after low" : "") + (invSel.wPat.includes("IHS") ? (invSel.ihs.kinks ? "" : ", no kinks") + (invSel.ihs.pullbacks ? ", pullback IHS" : "") : "") : ""].filter(Boolean).join(" · ");
-    return `<details class="subsec" id="invMs${tf}"${(was ? was.open : sum) ? " open" : ""}><summary><span>${INV_MS_TF.find(x => x[0] === tf)[1]}</span><span class="sumval">${sum}</span></summary><div class="wgrp"><div class="fields">${msField(tf)}${tf === "3M" ? q3Field() : ""}${rm ? roomField(tf) : ""}${tf === "W" ? wPatField() : ""}</div></div></details>`;
-  };
+  // Filters (user, 2026-12-09: "a mess of input fields"): a ladder, one row per timeframe from the highest down. Each
+  // row: its market structure (click a ticked arrow again to clear; blue bullish, red bearish, as the candles), then
+  // what that timeframe can ask for (a BM with its variants, room with its legs back, the weekly patterns). A row
+  // with something set has its dot filled
+  const numIn = (attrs, val, ph = "any") => `<input type="number" ${attrs} placeholder="${ph}" value="${esc(String(val ?? ""))}"/>`,
+    tfOn = { "12M": !!invSel.ms["12M"], "6M": !!invSel.ms["6M"] || invSel.sixBM, "3M": !!invSel.ms["3M"] || invSel.q3BM || !!invSel.room["3M"], M: !!invSel.ms.M || !!invSel.room.M, W: !!invSel.ms.W || invSel.wPat.length > 0 },
+    msPick = (tf, name) =>
+      `<div class="invms" role="group" aria-label="${name} market structure">${[
+        [1, "▲", "Bullish", "up"],
+        [-1, "▼", "Bearish", "dn"],
+      ]
+        .map(([dv, a, l, c]) => `<label class="seg ${c}" title="${name} market structure: ${l.toLowerCase()}"><input type="checkbox" name="invMs" data-tf="${tf}" value="${dv}" aria-label="${l}" ${invSel.ms[tf] === dv ? "checked" : ""}/><span aria-hidden="true">${a}</span></label>`)
+        .join("")}</div>`,
+    // a BM, then its variants (either one; none ticked: the BM itself)
+    bmPick = (tf, id, name, on, lv) =>
+      `<div class="invjoin"><label class="seg" title="A ${tf} BM"><input type="checkbox" id="${id}" ${on ? "checked" : ""}/><span>BM</span></label>${on ? `<span class="invvar" role="group" aria-label="${tf} BM variants (either one)">${["FS", "100"].map(k => `<label class="seg" title="The ${tf} BM's ${k}. Both ticked: either one"><input type="checkbox" name="${name}" value="${k}" ${lv.includes(k) ? "checked" : ""}/><span>${k}</span></label>`).join("")}</span>` : ""}</div>`,
+    // room (3M, M): the closest structure against us within the legs back not tapped
+    roomPick = tf =>
+      `<div class="invjoin"><label class="seg" title="The closest structure above price in the last legs is not tapped"><input type="checkbox" name="invRoom" data-tf="${tf}" ${invSel.room[tf] ? "checked" : ""}/><span>Room</span></label>${invSel.room[tf] ? `<label class="invu" title="How many legs back the room looks, 1 to 12"><input type="number" name="invLegs" data-tf="${tf}" min="1" max="12" step="1" value="${invLegs(tf)}" aria-label="${tf} legs back"/><span>legs</span></label>` : ""}</div>`,
+    // weekly patterns (either one, while live), and under the row what each ticked one asks for
+    wPick = ["BM", "IHS"].map(k => `<label class="seg" title="${k === "BM" ? "A weekly BM, while it is live" : "A weekly IHS, from its first break until it completes or fails"}"><input type="checkbox" name="invWPat" value="${k}" ${invSel.wPat.includes(k) ? "checked" : ""}/><span>${k}</span></label>`).join(""),
+    wHas = k => invSel.wPat.includes(k),
+    wSub = !invSel.wPat.length
+      ? ""
+      : `<div class="invsub">${wHas("BM") ? `<span class="k">BM</span><div class="v"><span>forms within</span>${numIn(`name="invWMax" data-k="BM" min="0" step="1" inputmode="numeric" aria-label="Most weeks a weekly BM may span" title="The most weeks from L1 to the week the BM appears. Empty: any"`, invWMax() || "")}<span>weeks</span></div>` : ""}${
+          wHas("IHS")
+            ? `<span class="k">IHS</span><div class="v"><span>forms within</span>${numIn(`name="invWMax" data-k="IHS" min="0" step="1" inputmode="numeric" aria-label="Most weeks a weekly IHS may span" title="The most weeks from the head to the week of the first break. Empty: any"`, invIhsMax() || "")}<span>weeks</span></div>
+          <span class="k"></span><div class="v"><span>counts for</span>${numIn(`id="invIhsLive" min="0" step="1" inputmode="numeric" aria-label="Weeks an IHS counts for after its first break" title="The most weeks an IHS counts for after its first break: no entry on it later than that. Empty: until it completes or fails"`, invIhsLive() || "")}<span>weeks after break</span></div>
+          <span class="k">Shoulders</span><div class="v"><label class="seg" title="A flat stretch of 1 to 3 weeks in a leg down can be the left shoulder"><input type="checkbox" name="invIhs" value="kinks" ${invSel.ihs.kinks ? "checked" : ""}/><span>Kinks</span></label>${invSel.ihs.kinks ? `<label class="invu" title="A kink IHS must break the neck within this many times the weeks from the kink to the head, counted from the last week with its low under the kink's low. Empty: no limit"><span>pace ×</span>${numIn(`id="invIhsPace" min="0" step="0.1" inputmode="decimal" aria-label="Kink pace limit"`, invSel.ihs.kinkPace, "none")}</label>` : ""}<label class="seg" title="Riskier: the head's body goes under the shoulder's body, its wick does not go under the shoulder's wick"><input type="checkbox" name="invIhs" value="pullbacks" ${invSel.ihs.pullbacks ? "checked" : ""}/><span>Pullback IHS</span></label></div>`
+            : ""
+        }<span class="k">Which</span><div class="v"><label class="seg" title="Only the first of the ticked patterns after the period's lowest point so far"><input type="checkbox" name="invWFirst" ${invSel.wFirst ? "checked" : ""}/><span>First after low</span></label></div></div>`,
+    ladRow = (tf, rest, sub = "") => (name => `<div class="invrow${tfOn[tf] ? " on" : ""}"><i class="n" aria-hidden="true"></i><b class="tf" title="${name}">${tf}</b>${msPick(tf, name)}<div class="rest">${rest}</div>${sub}</div>`)(INV_MS_TF.find(x => x[0] === tf)[1]),
+    filters = `${fold("invFoldA", "Filters", invBtSumA())}<div class="invlad"><div class="invrow head" aria-hidden="true"><i></i><span></span><span>Structure</span><span>Pattern and room</span></div>${ladRow("12M", "")}${ladRow("6M", bmPick("6M", "invSixBM", "invSixLvl", invSel.sixBM, invSel.sixLvl))}${ladRow("3M", bmPick("3M", "invQ3BM", "invQ3Lvl", invSel.q3BM, invSel.q3Lvl) + roomPick("3M"))}${ladRow("M", roomPick("M"))}${ladRow("W", wPick, wSub)}</div></details>`;
   invBtResH = v.querySelector("#invBtRes")?.offsetHeight || 0;
   const pageY = scrollY,
     railY = v.querySelector(".invrail")?.scrollTop || 0; // the settings rail keeps its place over the repaint
-  // the trade plan: the Backtest trades it, the Screener lists the entries open now by it
-  const trade = !bt && !scan ? "" : `${fold("invFoldE", "Trade", invBtSumE())}<div class="subsec" style="margin-top:0;padding-top:0;border-top:0"><h4>Entry</h4><div class="fields"><div class="f"><span>Order</span><select id="invBtOrd" aria-label="Order type"><option value="">Limit at the level</option><option value="mkt" ${invSel.bt.ord === "mkt" ? "selected" : ""}>Market order at open</option></select></div>${invSel.bt.ord === "mkt" ? `<small class="hint" style="grid-column:1/-1">Buys once per setup, at the open of the week after it appears.</small>` : `<div class="f wide"><span>Limit at</span><div class="segs" role="group" aria-label="Entry (the first one filled)">${invBtOnL().map(([k, n, ti]) => `<label class="seg" title="${ti}"><input type="checkbox" name="invBtOn" value="${k}" ${invBtOn().includes(k) ? "checked" : ""}/><span>${n}</span></label>`).join("")}</div></div>`}</div></div>
-          <div class="subsec"><h4>Stop loss</h4><div class="fields"><div class="f"><span>Stop price</span><select id="invBtStop" aria-label="Stop loss level">${invBtStopL().map(([k, n, ti]) => `<option value="${k}" title="${ti}" ${invBtStop() === k ? "selected" : ""}>${n}</option>`).join("")}</select></div>
-          ${invBtStop() && invBtStop() !== "pct" ? `<div class="f"><span>Buffer under it (%)</span><input type="number" id="invBtBuf" min="0" step="any" inputmode="decimal" placeholder="0" value="${esc(String(invSel.bt.buf))}" aria-label="Buffer under the stop price in %" title="The stop sits this much under the level, so a wick just through it doesn't count"/></div>` : ""}
-          ${invBtStop() === "pct" ? `<div class="f"><span>How many %</span><input type="number" id="invBtSlPct" min="0" step="any" inputmode="decimal" placeholder="10" value="${esc(String(invSel.bt.slPct))}" aria-label="Stop loss in % under the entry"/></div>` : ""}
-          ${invBtStop() || invBtTrail() ? `<div class="f"><span>Sell when</span><select id="invBtTrig" aria-label="Stop loss timing">${INV_BT_TRIG.map(([k, n, ti]) => `<option value="${k}" title="${ti}" ${invSel.bt.trig === k ? "selected" : ""}>${n}</option>`).join("")}</select></div>` : ""}
-          <div class="f"><span>Break even at</span><select id="invBtBe" aria-label="Break even at" title="Once price reaches this level, the stop moves to the entry price, and a touch of it sells (whatever Sell when says)"><option value="">Never</option>${invBtTpL().map(([k, n]) => `<option value="${k}" ${invBtBe() === k ? "selected" : ""}>${n}</option>`).join("")}</select></div></div></div><div class="subsec"><h4>Weekly trailing stop</h4><div class="fields"><div class="f"><span>Starts</span><select id="invBtTrail" aria-label="Weekly trailing stop from" title="From this level on, the stop moves up under each new weekly higher low, never down. It sells as Sell when says"><option value="">Off</option><option value="entry" ${invBtTrail() === "entry" ? "selected" : ""}>From the entry</option>${invBtTpL().map(([k, n]) => `<option value="${k}" ${invBtTrail() === k ? "selected" : ""}>From ${n}</option>`).join("")}</select></div>${invBtTrail() ? `<div class="f"><span>Under the higher low&#39;s</span><select id="invBtTrailAt" aria-label="Trail under the higher low's wick or body"><option value="">Wick</option><option value="body" ${invSel.bt.trailAt === "body" ? "selected" : ""}>Body</option></select></div><div class="f"><span>Buffer under it (%)</span><input type="number" id="invBtTrailBuf" min="0" step="any" inputmode="decimal" placeholder="0" value="${esc(invSel.bt.trailBuf ?? "")}" title="How far under the higher low the trailing stop sits"/></div>` : ""}</div></div>
-          <div class="subsec"><h4>Take profit</h4>${invSel.bt.tp.map((x, i) => `<div class="exrow" style="grid-template-columns:110px minmax(0,220px) 30px;grid-template-areas:'a b x'"><label><span>% of position</span><input type="number" min="0" max="100" step="any" inputmode="decimal" data-tpi="${i}" data-tpk="pct" value="${esc(String(x.pct))}"></label><label><span>Exit at</span><select data-tpi="${i}" data-tpk="k"><option value="">Choose level…</option>${invBtTpL().map(([k, n, ti]) => `<option value="${k}" title="${ti}" ${x.k === k ? "selected" : ""}>${n}</option>`).join("")}</select></label><button type="button" class="acx" data-tpdel="${i}" aria-label="Remove exit" title="Remove">✕</button></div>`).join("")}
-          <button type="button" class="btn small" id="invBtTpAdd">+ Add exit</button>
-          <small class="hint" style="display:block;margin:8px 0 0">${(t => (!t ? "Sells a share of the position at a key level." : t > 100 ? `${t}% in total: the highest levels sell what is left.` : `${t}% sold at these levels${t < 100 ? `, ${100 - t}% runs on` : ""}. A level already under the entry: its % goes to the next one up.`))(Math.round(invBtTp().reduce((m, g) => m + g.f, 0) * 100))}</small></div>
-          <div class="subsec"><h4>Min requirements</h4><div class="fields" style="display:flex;flex-wrap:wrap;gap:12px 16px;align-items:flex-end"><div class="f"><span>+pot%</span><input type="number" id="invBtMinUp" min="0" step="any" inputmode="decimal" placeholder="any" value="${esc(String(invSel.bt.minUp))}" style="width:7em" aria-label="Minimum upward potential in %" title="An entry is only taken when its potential gain is at least this many % above the entry. Needs an exit; an entry without one is not taken"/></div><div class="f"><span>+pot% to</span><select id="invBtMinUpAt" style="width:13em" aria-label="What the potential is measured to"><option value="" title="The exits, weighted by their share of the position">Average of the exits</option><option value="top" title="The highest take profit level" ${invSel.bt.minUpAt === "top" ? "selected" : ""}>Highest exit</option></select></div><div class="f"><span>Min ratio (1 : x)</span><input type="number" id="invBtMinRatio" min="0" step="any" inputmode="decimal" placeholder="any" value="${esc(String(invSel.bt.minRatio))}" style="width:7em" aria-label="Minimum ratio of potential gain to potential loss" title="An entry is only taken when its potential gain is at least this many times its potential loss (to the stop). Needs a stop and an exit; an entry without either is not taken"/></div><div class="f"><span>Ratio to</span><select id="invBtMinRatioAt" style="width:13em" aria-label="What the ratio's gain is measured to"><option value="" title="The exits, weighted by their share of the position">Average of the exits</option><option value="top" title="The highest take profit level" ${invSel.bt.minRatioAt === "top" ? "selected" : ""}>Highest exit</option></select></div></div></div>
-          <div class="subsec"><h4>Stock at the entry</h4><div class="fields" style="display:flex;flex-wrap:wrap;gap:12px 16px;align-items:flex-end">${[
-            ["minRun", "Run-up before (%)", "The stock's rise into its high: from the lowest low in the 5 years before the high, to the highest high of the 5 years before the entry. 100 = it at least doubled"],
-            ["minAge", "Listed for (years)", "Years of candles the stock has before the entry"],
-            ["minPx", "Price from", "The entry price is at least this"],
-          ].map(([k, l, ti]) => `<div class="f"><span>${l}</span><input type="number" name="invBtStock" data-k="${k}" min="0" step="any" inputmode="decimal" placeholder="any" value="${esc(String(invSel.bt[k]))}" style="width:7em" aria-label="${l}" title="${ti}. Measured at the entry, so nothing from after it counts"/></div>`).join("")}</div></div></details>`;
-  v.innerHTML =`<div id="invStrat"></div><nav class="invnav" role="tablist" aria-label="Invest lab">${[
+  // the trade plan (the Backtest trades it, the Screener lists the entries open now by it): a list of what it does,
+  // one setting a line, its name left and its value right
+  const pr = (k, html) => `<span class="k">${k}</span><div class="v">${html}</div>`,
+    toSel = (id, val, label) => `<select id="${id}" aria-label="${label}"><option value="" title="The exits, weighted by their share of the position">the average exit</option><option value="top" title="The highest take profit level" ${val === "top" ? "selected" : ""}>the highest exit</option></select>`,
+    tpTotal = Math.round(invBtTp().reduce((m, g) => m + g.f, 0) * 100);
+  const trade = !bt && !scan ? "" : `${fold("invFoldE", "Trade", invBtSumE())}<div class="invprops"><h4>Entry</h4>
+          ${pr("Order", `<select id="invBtOrd" aria-label="Order type"><option value="">Limit at a level</option><option value="mkt" ${invSel.bt.ord === "mkt" ? "selected" : ""}>Market order at open</option></select>`)}
+          ${invSel.bt.ord === "mkt" ? `<small class="hint">Buys once per setup, at the open of the week after it appears.</small>` : pr("Buy at", invBtOnL().length ? `<div class="segs" role="group" aria-label="Entry (the first one filled)">${invBtOnL().map(([k, n, ti]) => `<label class="seg" title="${ti}"><input type="checkbox" name="invBtOn" value="${k}" ${invBtOn().includes(k) ? "checked" : ""}/><span>${n}</span></label>`).join("")}</div>` : `<span>Tick a BM's FS or 100, or a weekly pattern, in Filters to get a level to buy at.</span>`)}
+          <h4>Stop</h4>
+          ${pr("Stop at", `<select id="invBtStop" aria-label="Stop loss level">${invBtStopL().map(([k, n, ti]) => `<option value="${k}" title="${ti}" ${invBtStop() === k ? "selected" : ""}>${n}</option>`).join("")}</select>${invBtStop() && invBtStop() !== "pct" ? `<label class="invu" title="The stop sits this much under the level, so a wick just through it doesn't count">${numIn(`id="invBtBuf" min="0" step="any" inputmode="decimal" aria-label="Buffer under the stop price in %"`, invSel.bt.buf, "0")}<span>% under it</span></label>` : ""}${invBtStop() === "pct" ? `<label class="invu">${numIn(`id="invBtSlPct" min="0" step="any" inputmode="decimal" aria-label="Stop loss in % under the entry"`, invSel.bt.slPct, "10")}<span>%</span></label>` : ""}`)}
+          ${invBtStop() || invBtTrail() ? pr("Sells on", `<select id="invBtTrig" aria-label="Stop loss timing">${INV_BT_TRIG.map(([k, n, ti]) => `<option value="${k}" title="${ti}" ${invSel.bt.trig === k ? "selected" : ""}>${n}</option>`).join("")}</select>`) : ""}
+          ${pr("Break even", `<select id="invBtBe" aria-label="Break even at" title="Once price reaches this level, the stop moves to the entry price, and a touch of it sells (whatever Sells on says)"><option value="">Never</option>${invBtTpL().map(([k, n]) => `<option value="${k}" ${invBtBe() === k ? "selected" : ""}>At ${n}</option>`).join("")}</select>`)}
+          ${pr("Trailing", `<select id="invBtTrail" aria-label="Weekly trailing stop from" title="From this level on, the stop moves up under each new weekly higher low, never down. It sells as Sells on says"><option value="">Off</option><option value="entry" ${invBtTrail() === "entry" ? "selected" : ""}>From the entry</option>${invBtTpL().map(([k, n]) => `<option value="${k}" ${invBtTrail() === k ? "selected" : ""}>From ${n}</option>`).join("")}</select>`)}
+          ${invBtTrail() ? pr("", `<span>under each weekly higher low&#39;s</span><select id="invBtTrailAt" aria-label="Trail under the higher low's wick or body"><option value="">wick</option><option value="body" ${invSel.bt.trailAt === "body" ? "selected" : ""}>body</option></select><label class="invu" title="How far under the higher low the trailing stop sits">${numIn(`id="invBtTrailBuf" min="0" step="any" inputmode="decimal" aria-label="Buffer under the higher low in %"`, invSel.bt.trailBuf, "0")}<span>% under it</span></label>`) : ""}
+          <h4>Take profit</h4>
+          <div class="invexits">${invSel.bt.tp.map((x, i) => `<div class="invexit"><span>Sell</span><input type="number" min="0" max="100" step="any" inputmode="decimal" data-tpi="${i}" data-tpk="pct" value="${esc(String(x.pct))}" aria-label="Exit ${i + 1}: % of the position"><span>% at</span><select data-tpi="${i}" data-tpk="k" aria-label="Exit ${i + 1}: level"><option value="">Choose a level…</option>${invBtTpL().map(([k, n, ti]) => `<option value="${k}" title="${ti}" ${x.k === k ? "selected" : ""}>${n}</option>`).join("")}</select><button type="button" class="acx" data-tpdel="${i}" aria-label="Remove exit ${i + 1}" title="Remove">✕</button></div>`).join("")}
+          <div class="invexitfoot"><button type="button" class="btn small" id="invBtTpAdd">+ Add exit</button><small class="hint">${!tpTotal ? "Sells a share of the position at a key level." : tpTotal > 100 ? `${tpTotal}% in total: the highest levels sell what is left.` : `${tpTotal}% sold${tpTotal < 100 ? `, ${100 - tpTotal}% runs on` : ""}. A level already under the entry: its % goes to the next one up.`}</small></div></div>
+          <h4>Only take a trade with at least</h4>
+          ${pr("Potential", `<label class="invu" title="An entry is only taken when its potential gain is at least this many % above the entry. Needs an exit; an entry without one is not taken">${numIn(`id="invBtMinUp" min="0" step="any" inputmode="decimal" aria-label="Minimum upward potential in %"`, invSel.bt.minUp)}<span>% to</span></label>${toSel("invBtMinUpAt", invSel.bt.minUpAt, "What the potential is measured to")}`)}
+          ${pr("Ratio", `<label class="invu" title="An entry is only taken when its potential gain is at least this many times its potential loss (to the stop). Needs a stop and an exit; an entry without either is not taken"><span>1 :</span>${numIn(`id="invBtMinRatio" min="0" step="any" inputmode="decimal" aria-label="Minimum ratio of potential gain to potential loss"`, invSel.bt.minRatio)}<span>to</span></label>${toSel("invBtMinRatioAt", invSel.bt.minRatioAt, "What the ratio's gain is measured to")}`)}
+          ${[
+            ["minRun", "Run-up", "%", "Run-up before the entry in %", "The stock's rise into its high: from the lowest low in the 5 years before the high, to the highest high of the 5 years before the entry. 100 = it at least doubled"],
+            ["minAge", "Listed", "years", "Years listed before the entry", "Years of candles the stock has before the entry"],
+            ["minPx", "Price", "", "Lowest entry price", "The entry price is at least this"],
+          ].map(([k, l, unit, al, ti]) => pr(l, `<label class="invu" title="${ti}. Measured at the entry, so nothing from after it counts">${numIn(`name="invBtStock" data-k="${k}" min="0" step="any" inputmode="decimal" aria-label="${al}"`, invSel.bt[k])}${unit ? `<span>${unit}</span>` : ""}</label>`)).join("")}</div></details>`;
+  // the page: the strategy (its filters and trade plan) as a rail beside what it gives: the Screener's list, the
+  // Backtest's run and results, or History's chart and periods of one stock
+  v.innerHTML = `<div id="invStrat"></div><nav class="invnav" role="tablist" aria-label="Invest lab">${[
     ["scan", "Screener"],
     ["bt", "Backtest"],
     ["ticker", "History"],
   ]
-    .map(([k, l]) =>
-      `<button role="tab" type="button" data-invview="${k}" aria-selected="${k === (bt ? "bt" : scan ? "scan" : "ticker")}">${l}</button>`
-    )
+    .map(([k, l]) => `<button role="tab" type="button" data-invview="${k}" aria-selected="${k === (bt ? "bt" : scan ? "scan" : "ticker")}">${l}</button>`)
     .join("")}</nav>
-    ${
+    <div class="invbench ${bt ? "bt" : scan ? "scan" : "hist"}"><div class="invrail">${filters}${trade}</div>${
       bt
-        ? `<div class="invbench"><div class="invrail">${fold("invFoldT", "Setup", invBtSumT(0))}<div id="invBt"></div></details>`
+        ? `<div class="invmain"><div class="panel invrun" id="invBt"></div><div id="invBtRes"></div></div>`
         : scan
-        ? `<div class="invbench scan"><div class="invrail">`
-        : `<div class="panel"><form class="invbar" id="invForm" style="margin:0"><input type="text" id="invT" value="${esc(invSel.t)}" aria-label="Ticker" autocomplete="off" spellcheck="false" /><button class="btn small" type="submit">Load</button>${d && (d.loading || d.err) ? `<span class="hint" style="margin:0">${status}</span>` : ""}</form></div>`
-    }
-    ${fold("invFoldA", "Analysis", invBtSumA())}
-      ${msSec("12M")}
-      <details class="subsec" open><summary><span>6 Monthly</span><span class="sumval">${invSel.ms["6M"] ? (invSel.ms["6M"] === 1 ? "MS bullish" : "MS bearish") : ""}</span></summary><div class="wgrp"><div class="fields">${msField("6M")}<div class="f"><span>Pattern</span><div class="segs">
-        <label class="seg"><input type="checkbox" id="invSixBM" ${invSel.sixBM ? "checked" : ""}/><span>BM</span></label></div></div>
-        ${invSel.sixBM ? `<div class="f wide"><span>Variants</span><div class="segs" role="group" aria-label="Variants (either one)">${["FS", "100"].map(k => `<label class="seg"><input type="checkbox" name="invSixLvl" value="${k}" ${invSel.sixLvl.includes(k) ? "checked" : ""}/><span>${k}</span></label>`).join("")}</div></div>` : ""}</div></div></details>
-      ${msSec("3M")}${msSec("M")}${msSec("W")}</details>
-    ${
-      bt
-        ? `${trade}</div><div id="invBtRes"></div></div>`
-        : scan
-        ? `${trade}</div><div class="invscancol">${
-            invScanPick
-              ? `<div class="invsplit"><div class="panel" id="invScan"></div><div class="invchartcol">${chart || `<div class="panel"><p class="hint">${status || `Loading ${esc(invSel.t)}…`}</p></div>`}</div></div>`
-              : `<div class="panel" id="invScan"></div>`
-          }</div></div>`
-        : `${chart}${invFilterOn() ? `<div class="panel"><h2>Valid periods</h2>${invValidHtml(d)}</div>` : ""}`}`;
+          ? `<div class="invscancol">${
+              invScanPick
+                ? `<div class="invsplit"><div class="panel" id="invScan"></div><div class="invchartcol">${chart || `<div class="panel"><p class="hint">${status || `Loading ${esc(invSel.t)}…`}</p></div>`}</div></div>`
+                : `<div class="panel" id="invScan"></div>`
+            }</div>`
+          : `<div class="invmain"><div class="panel"><form class="invbar" id="invForm" style="margin:0"><input type="text" id="invT" value="${esc(invSel.t)}" aria-label="Ticker" autocomplete="off" spellcheck="false" /><button class="btn small" type="submit">Load</button>${d && (d.loading || d.err) ? `<span class="hint" style="margin:0">${status}</span>` : ""}</form></div>${chart}${invFilterOn() ? `<div class="panel"><h2>Valid periods</h2>${invValidHtml(d)}</div>` : ""}</div>`
+    }</div>`;
   invScanPaint();
   if (!scan) invStratPaint();
   invBtPaint();
@@ -1993,7 +2003,11 @@ function invRender() {
   // (a Screener row whose period the MS filters cut has another key here: its piece valid now)
   const vl = cb && invFilterOn() ? invValid(d, invSel.sixLvl) : [],
     base = k => String(k).split("#")[0],
-    w = (invPerNow && vl.find(p => p.to === Infinity && base(p.key) === base(invSel.per))) || vl.find(p => p.key === invSel.per) || (scan && invScanPick ? vl.find(p => p.to === Infinity) : null) || null;
+    w = (invPerNow && vl.find(p => p.to === Infinity && base(p.key) === base(invSel.per))) || (!invPerNow && vl.find(p => p.key === invSel.per)) || (scan && invScanPick ? vl.find(p => p.to === Infinity) : null) ||
+      // a Screener row at the zone (no weekly pattern yet): its period valid now, the weekly pattern aside
+      (invPerNow && cb && invSel.wPat.length ? (keep => { invSel.wPat = []; try { return invValid(d, invSel.sixLvl).find(p => p.to === Infinity && base(p.key) === base(invSel.per)); } finally { invSel.wPat = keep; } })(invSel.wPat) : null) ||
+      vl.find(p => p.key === invSel.per) ||
+      null;
   if (cb) (cb.innerHTML = invPlot(d, w)), invPlotBind(d, w);
   // a row selects its period and frames its BM on the chart; clicking the selected row again clears it
   v.querySelectorAll("[data-per]").forEach(tr => {
