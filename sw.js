@@ -39,6 +39,8 @@ self.addEventListener("fetch", e => {
         caches.open(CACHE).then(c => c.put(e.request, copy));
         return r;
       })
-      .catch(() => caches.match(e.request).then(r => r || caches.match("index.html")))
+      // offline: the cached copy; the app itself only for a page load (a data file answered with index.html reads as
+      // "<!doctype is not valid JSON")
+      .catch(() => caches.match(e.request).then(r => r || (e.request.mode === "navigate" ? caches.match("index.html") : Response.error())))
   );
 });

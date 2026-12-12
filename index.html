@@ -1243,10 +1243,17 @@
     <script src="js/phasea.js"></script>
     <script src="js/invlab.js"></script>
     <script src="js/invfx.js"></script>
+    <script src="js/fxbt.js"></script>
     <script src="js/app.js"></script>
     <script>
       if ("serviceWorker" in navigator)
-        addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+        addEventListener("load", () =>
+          // not on localhost: there it only gets in the way (it answered the local test data with the cached app once
+          // its own requests failed, and kept old scripts). One left from before is removed
+          /^(localhost|127\.0\.0\.1)$/.test(location.hostname)
+            ? navigator.serviceWorker.getRegistrations().then(L => L.forEach(r => r.unregister())).catch(() => {})
+            : navigator.serviceWorker.register("sw.js").catch(() => {})
+        );
     </script>
   </body>
 </html>

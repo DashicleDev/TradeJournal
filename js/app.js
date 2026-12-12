@@ -498,8 +498,8 @@ function show(t) {
     rvOpen = "";
   }
   if (t === "grading" && (!feat("grade") || market !== "fx")) t = "analyze";
-  // the Lab tab: Forex shows the Lab, Invest the Invest lab (feat "lab")
-  if (t === "lab" || t === "invlab") t = !feat("lab") ? "analyze" : market === "fx" ? "lab" : "invlab";
+  // the Lab tab: the Invest lab (feat "lab"). The forex Lab is switched off and its tab hidden (user, 2026-12-12)
+  if (t === "lab" || t === "invlab") t = !feat("lab") || market === "fx" ? "analyze" : "invlab";
   tab = t;
   document.querySelectorAll("header nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === (t === "invlab" ? "lab" : t)));
   ["live", "backtest", "analyze", "grading", "lab", "invlab", "accounts", "review"].forEach(x => ($("#view-" + x).hidden = x !== t));
@@ -677,13 +677,14 @@ function render() {
     acSeed();
     btSeed();
     subFix();
+    fxStSync(); // the Lab's saved strategies, to and from the account
     if (market === "stocks") setTimeout(fxBackfill, 0);
   }
   $("#cLive").textContent = liveTrades().length || "";
   $("#cBt").textContent = btTrades().length || "";
   if (tab === "grading" && (!feat("grade") || market !== "fx")) return show("analyze");
   // the Lab follows the market (and goes when the feature is off)
-  if ((tab === "lab" || tab === "invlab") && tab !== (!feat("lab") ? "" : market === "fx" ? "lab" : "invlab")) return show("lab");
+  if ((tab === "lab" || tab === "invlab") && tab !== (!feat("lab") || market === "fx" ? "" : "invlab")) return show("lab");
   if (tab === "analyze") renderAnalyze();
   else if (tab === "lab") labRender();
   else if (tab === "invlab") invRender();

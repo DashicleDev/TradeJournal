@@ -180,6 +180,7 @@ header {
 /* the Invest lab's own sections (Backtest / History / Screener), as tabs styled like the journal's */
 nav.invnav {
   margin-top: 0;
+  scroll-margin-top: 130px; /* clear of the sticky header when scrolled to */
   border-bottom: 1px solid var(--line); /* the same line as under the journal's tabs */
 }
 /* Invest Lab MS filter arrows: blue / red, white on a ticked button */
@@ -1980,6 +1981,7 @@ a[id^="slp-"] {
 .nf-grade #f2Score,
 .nf-grade nav [data-tab="grading"],
 [data-market="stocks"] nav [data-tab="grading"],
+[data-market="fx"] nav [data-tab="lab"],
 .nf-lab nav [data-tab="lab"] {
   display: none !important;
 }
@@ -6680,6 +6682,99 @@ nav button .dot {
 .fxnest input[type="number"] {
   padding-block: 6px;
 }
+/* Setup: Entry, Stop loss and Target, a block each under a rule, its name in a column of its own */
+.fxsec {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 8px 16px;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+.fxsec:last-of-type {
+  padding-bottom: 0;
+}
+.fxsec > .fxtag {
+  align-self: start;
+  line-height: 34px;
+}
+.fxsec input[type="number"] {
+  padding-block: 6px;
+}
+/* a Setup section folds: open, its name stays in the column on the left; folded, name and what is set on one line */
+details.fxsec {
+  display: block;
+}
+details.fxsec > summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+details.fxsec > summary::-webkit-details-marker {
+  display: none;
+}
+details.fxsec > summary > .fxtag {
+  flex: none;
+  width: 92px;
+  min-width: 0;
+}
+details.fxsec > summary > .fxtag::before {
+  content: "▸";
+  display: inline-block;
+  margin-right: 6px;
+  font-size: 11px;
+  transition: transform 0.15s;
+}
+details.fxsec[open] > summary > .fxtag::before {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  details.fxsec > summary > .fxtag::before {
+    transition: none;
+  }
+}
+@media (min-width: 561px) {
+  details.fxsec[open] {
+    position: relative;
+    padding-left: 108px;
+  }
+  details.fxsec[open] > summary {
+    position: absolute;
+    left: 0;
+    top: 14px;
+    line-height: 34px;
+  }
+}
+@media (max-width: 560px) {
+  details.fxsec[open] > summary {
+    margin-bottom: 8px;
+  }
+}
+/* inside a block (Analysis: a timeframe's Structure, Patterns and Zones): the same name column, no rule */
+.fxsec.sub {
+  padding: 0;
+  border-top: 0;
+}
+.fxsec.sub .segs {
+  align-items: center;
+  min-height: 34px;
+}
+/* an open fold shows its controls: the summary of them only when folded */
+.fxfold[open] > summary > .sumval {
+  display: none;
+}
+.subsec.fxfold {
+  border-top-style: solid;
+}
+@media (max-width: 560px) {
+  .fxsec {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .fxsec > .fxtag {
+    line-height: inherit;
+  }
+}
 .fxsep {
   align-self: center;
   width: 10px;
@@ -6692,9 +6787,14 @@ nav button .dot {
   font: 600 12px var(--body);
   color: var(--muted);
 }
-/* the Forex Lab's History: the periods beside the chart, a little wider (two dates and the weekly – 4H pattern a row) */
-@media (min-width: 1100px) {
-  .invsplit.fx {
-    grid-template-columns: minmax(0, 1fr) clamp(390px, 28%, 460px);
-  }
+/* the Lab's History: the chart, the periods full width under it (user, 2026-12-12: beside it they were cut off) */
+.fxsplit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  min-width: 0;
+}
+.fxsplit .invchartcol {
+  order: -1;
+  min-width: 0;
 }

@@ -1175,14 +1175,12 @@ const invMoney = v => Math.round(v).toLocaleString("en-US");
 // the money added to the account as it goes: [key, name, days]; invBtAdd() -> { amt, every (ms), name } or null (none:
 // it needs an account that can run out)
 const INV_BT_EVERY = [["w", "week", 7], ["m", "month", 365.25 / 12], ["3m", "3 months", 365.25 / 4], ["y", "year", 365.25]],
-  invBtAdd = () => {
-    const b = invSel.bt,
-      [, name, days] = INV_BT_EVERY.find(x => x[0] === b.every) || INV_BT_EVERY[1];
+  invBtAdd = (b = invSel.bt) => {
+    const [, name, days] = INV_BT_EVERY.find(x => x[0] === b.every) || INV_BT_EVERY[1];
     return +b.cap > 0 && b.limit && +b.add > 0 ? { amt: +b.add, every: days * 864e5, name } : null;
   };
 // -> [from, to] in ms
-const invBtPeriod = () => {
-  const b = invSel.bt;
+const invBtPeriod = (b = invSel.bt) => {
   if (b.span === "custom") return [b.from ? Date.parse(b.from) : -Infinity, b.to ? Date.parse(b.to) + 864e5 : Infinity];
   const d = new Date();
   return [b.span === "all" ? -Infinity : d.setUTCFullYear(d.getUTCFullYear() - +b.span), Infinity];
@@ -1490,13 +1488,14 @@ function invCurveSvg(curve, sim, h, w) {
   return lineChart(curve, { label: `${sim.cap ? "Account value" : "Profit"} over time`, fmt: invMoneyShort, zero: !sim.cap, h, w });
 }
 function invFitCurve() {
-  const box = document.querySelector("#invBtRes .invcurve");
+  const box = document.querySelector("#invBtRes .invcurve, #invFxBtRes .invcurve");
   if (!box || !invCurveLast || !box.clientWidth) return;
   const w = box.clientWidth < 600 ? Math.max(320, box.clientWidth) : 640; // a phone: drawn at its own size, so the text isn't shrunk
   box.innerHTML = invCurveSvg(invCurveLast.curve, invCurveLast.sim, Math.max(200, Math.round((w * box.clientHeight) / box.clientWidth)), w);
 }
 addEventListener("resize", () => (clearTimeout(invFitCurve.h), (invFitCurve.h = setTimeout(invFitCurve, 120))));
-function invBtDash(es, pl, sim) {
+// o (the new engine's Backtest): { exits: true, kindL: a group's name }
+function invBtDash(es, pl, sim, o = {}) {
   const n = es.length,
     pls = es.map(pl).sort((a, b) => a - b),
     mid = v => (v.length ? (v[(v.length - 1) >> 1] + v[v.length >> 1]) / 2 : 0),
@@ -1506,7 +1505,7 @@ function invBtDash(es, pl, sim) {
     dn = pls.filter(x => x < 0).length,
     avg = pls.reduce((m, x) => m + x, 0) / n,
     med = mid(pls),
-    exits = !!invBtStop() || !!invBtBe() || !!invBtTrail() || invBtTp().length > 0,
+    exits = o.exits ?? (!!invBtStop() || !!invBtBe() || !!invBtTrail() || invBtTp().length > 0),
     cnt = (l, k) => `<div><dt>${l}</dt><dd class="num">${k} <span class="hint">(${Math.round((k / n) * 100)}%)</span></dd></div>`,
     YR = 365.25 * 864e5,
     now = Date.now(),
@@ -1593,7 +1592,7 @@ function invBtDash(es, pl, sim) {
     <div class="panel"><span class="eyebrow">${exits ? "Result" : "Running now"}</span>
       <div class="bstack" role="img" aria-label="${up} in profit, ${dn} in loss">${seg(up, "var(--good)", "In profit")}${seg(n - up - dn, "var(--be)", "Break even")}${seg(dn, "var(--bad)", "In loss")}</div>
       <div class="blegend"><span><i style="background:var(--good)"></i>In profit <b class="num">${up}</b> <em>${Math.round((up / n) * 100)}%</em></span>${n - up - dn ? `<span><i style="background:var(--be)"></i>Break even <b class="num">${n - up - dn}</b> <em>${Math.round(((n - up - dn) / n) * 100)}%</em></span>` : ""}<span><i style="background:var(--bad)"></i>In loss <b class="num">${dn}</b> <em>${Math.round((dn / n) * 100)}%</em></span></div>
-      <dl class="minis">${sim ? `<div title="Sold: at the take-profit levels, the stop or break even. Still open: the positions not sold yet, at today's price, so it can still change"><dt>Profit sold / still open</dt><dd class="num"><span class="${cls(real)}">${sgm(real)}</span> / <span class="${cls(tot - real)}">${sgm(tot - real)}</span></dd></div>` : `<div><dt>Best / worst</dt><dd class="num">${pc(pls[n - 1])} / ${pc(pls[0])}</dd></div>`}${exits && took ? cnt("Took profit", took) : ""}${exits && stopped ? cnt("Stopped out", stopped) : ""}${trailed ? cnt("Out on the trailing stop", trailed) : ""}${exits ? (closed.length ? `<div><dt>Avg holding time, closed</dt><dd class="num">${span(mean(closed.map(e => (end(e) - e.t) / YR)))}</dd></div>` : "") : `<div><dt>Avg time since entry</dt><dd class="num">${held.toFixed(1)} years</dd></div>`}${invBtStop() && es.some(e => e.sl == null) ? `<div title="The stop set has no price for these entries (the low of the period: an entry in the period's first week; the weekly pattern's low: an entry on a level), so they run without one">${cnt("Entered without a stop", es.filter(e => e.sl == null).length).slice(5)}` : ""}</dl>
+      <dl class="minis">${sim ? `<div title="Sold: at the take-profit levels, the stop or break even. Still open: the positions not sold yet, at today's price, so it can still change"><dt>Profit sold / still open</dt><dd class="num"><span class="${cls(real)}">${sgm(real)}</span> / <span class="${cls(tot - real)}">${sgm(tot - real)}</span></dd></div>` : `<div><dt>Best / worst</dt><dd class="num">${pc(pls[n - 1])} / ${pc(pls[0])}</dd></div>`}${exits && took ? cnt("Took profit", took) : ""}${exits && stopped ? cnt("Stopped out", stopped) : ""}${trailed ? cnt("Out on the trailing stop", trailed) : ""}${exits ? (closed.length ? `<div><dt>Avg holding time, closed</dt><dd class="num">${span(mean(closed.map(e => (end(e) - e.t) / YR)))}</dd></div>` : "") : `<div><dt>Avg time since entry</dt><dd class="num">${held.toFixed(1)} years</dd></div>`}${o.exits == null && invBtStop() && es.some(e => e.sl == null) ? `<div title="The stop set has no price for these entries (the low of the period: an entry in the period's first week; the weekly pattern's low: an entry on a level), so they run without one">${cnt("Entered without a stop", es.filter(e => e.sl == null).length).slice(5)}` : ""}</dl>
     </div>
   </div>
   ${
@@ -1611,7 +1610,7 @@ function invBtDash(es, pl, sim) {
   </div>`
   }</div>
   <div class="jcharts" style="max-width:820px">
-    ${(g => (g.length > 1 ? `<div class="panel"><h2>By entry pattern</h2><table class="trades strades"><thead><tr><th>Setup</th><th class="r">Entries</th><th class="r">${exits ? "Win rate" : "In profit"}</th><th class="r">Average</th>${sim ? `<th class="r">P&amp;L</th>` : ""}</tr></thead><tbody>${g.map(([k, v]) => `<tr><td>${invBtKindL(k)}</td><td class="num r">${v.length}</td><td class="num r">${Math.round((v.filter(e => pl(e) > 0).length / v.length) * 100)}%</td><td class="num r ${cls(mean(v.map(pl)))}">${pc(mean(v.map(pl)))}</td>${sim ? (x => `<td class="num r ${cls(x)}">${sgm(x)}</td>`)(v.reduce((m, e) => m + e.sh * (e.out - e.px), 0)) : ""}</tr>`).join("")}</tbody></table></div>` : ""))(Object.entries(es.reduce((m, e) => ((m[e.kind] ||= []).push(e), m), {})).sort((x, y) => mean(y[1].map(pl)) - mean(x[1].map(pl))))}
+    ${(g => (g.length > 1 ? `<div class="panel"><h2>By entry pattern</h2><table class="trades strades"><thead><tr><th>Setup</th><th class="r">Entries</th><th class="r">${exits ? "Win rate" : "In profit"}</th><th class="r">Average</th>${sim ? `<th class="r">P&amp;L</th>` : ""}</tr></thead><tbody>${g.map(([k, v]) => `<tr><td>${o.kindL ? esc(o.kindL(k)) : invBtKindL(k)}</td><td class="num r">${v.length}</td><td class="num r">${Math.round((v.filter(e => pl(e) > 0).length / v.length) * 100)}%</td><td class="num r ${cls(mean(v.map(pl)))}">${pc(mean(v.map(pl)))}</td>${sim ? (x => `<td class="num r ${cls(x)}">${sgm(x)}</td>`)(v.reduce((m, e) => m + e.sh * (e.out - e.px), 0)) : ""}</tr>`).join("")}</tbody></table></div>` : ""))(Object.entries(es.reduce((m, e) => ((m[e.kind] ||= []).push(e), m), {})).sort((x, y) => mean(y[1].map(pl)) - mean(x[1].map(pl))))}
     ${sim?.cap ? `<div class="panel"><span class="eyebrow">By calendar year</span><h2>Account result per year</h2><p class="hint" style="margin:0">What the account gained or lost in each year, on its value at the start of that year. Open positions count at their price at the year's end${sim.added ? "; money added is left out" : ""}.</p>${barChart(invBtYears(sim), { label: "Account result per calendar year", fmt: v => `${v > 0 ? "+" : ""}${v}%` })}</div>` : sim ? `<div class="panel"><span class="eyebrow">By the year a trade was opened</span><h2>Average result per trade</h2><p class="hint" style="margin:0">Each trade counts in the year it was bought, with its whole result, wherever it ended (the number of trades in brackets). Not what the account made in that year: that is the curve above.</p>${barChart(byYear, { label: "Average result by entry year", fmt: v => `${v > 0 ? "+" : ""}${v}%` })}</div>` : `<div class="panel"><span class="eyebrow">Activity</span><h2>Entries per year</h2>${barChart(perYear, { label: "Entries per year", fmt: v => v })}</div>`}
   </div>`;
 }
