@@ -750,13 +750,29 @@ $("#f2Exit").innerHTML += PLAN.exits
   .filter(x => x !== "Invalid, cancelled")
   .map(x => `<option value="${x}">${x === "Break-even" ? "Out on BE" : x}</option>`)
   .join("");
-$("#seg-f2out").addEventListener("change", () => {
+// Risk (user, 2026-12-13: 1.5× trades closed in full at the BE level): the result stays in % of the account (1R = 1%).
+// Ran on to: only for a trade closed early (before its target), how far price went after the close
+const EARLY_EXITS = ["Closed at BE level", "Closed manually", "Closed for news", "Break-even", "Trailing stop"], // out before the target
+  f2RanOnSync = () => ($("#f2RanOnF").hidden = !EARLY_EXITS.includes($("#f2Exit").value));
+// Result fills itself where the outcome says what it is: loss = −1, BE = 0, closed at BE level = +1.
+// A value typed by hand stays (only its sign follows the outcome).
+const f2Risk = () => (num("f2Risk") > 0 ? num("f2Risk") : 1),
+  f2RFill = () => {
   const o = radio("f2out"),
     r = $("#f2R");
-  if (o === "open") r.value = "";
-  if (o === "be" && r.value === "") r.value = "0";
-  if (o === "loss" && r.value !== "" && +r.value > 0) r.value = -r.value;
-  if (o === "win" && r.value !== "" && +r.value < 0) r.value = -r.value;
+  if (o === "open") return (r.value = "");
+  if (r.value === "" || r.dataset.auto) {
+    const v = o === "loss" ? -1 : o === "be" ? 0 : o === "win" && $("#f2Exit").value === "Closed at BE level" ? 1 : "";
+    r.value = v;
+    r.dataset.auto = v === "" ? "" : "1";
+  } else if ((o === "loss" && +r.value > 0) || (o === "win" && +r.value < 0)) r.value = -r.value;
+};
+$("#f2R").addEventListener("input", () => ($("#f2R").dataset.auto = ""));
+$("#seg-f2out").addEventListener("change", f2RFill);
+$("#f2Exit").addEventListener("change", () => {
+  if ($("#f2Exit").value === "Closed at BE level" && radio("f2out") !== "win") setRadio("f2out", "win");
+  f2RanOnSync();
+  f2RFill();
 });
 const WCRIT = [
   ["trend", "Market trend"],
@@ -1292,11 +1308,16 @@ function f2Fill(t) {
   $("#f2SlPips").value = t.slPips ?? "";
   $("#f2TpPips").value = t.tpPips ?? "";
   setRadio("f2out", t.outcome || (t.r > 0 ? "win" : t.r < 0 ? "loss" : t.r === 0 ? "be" : ""));
-  $("#f2R").value = t.r ?? "";
+  // stored r is in % of the account; the field shows the trade's own R
+  $("#f2R").value = t.r == null ? "" : +(t.r / (t.risk || 1)).toFixed(4);
+  $("#f2R").dataset.auto = "";
   $("#f2MaxR").value = t.maxR ?? "";
   setRadio("f2trend", trendAbs(t));
   $("#f2Notes").value = t.notes || "";
   $("#f2Exit").value = t.exitReason || "";
+  $("#f2Risk").value = t.risk || 1;
+  $("#f2RanOn").value = t.ranOn ?? "";
+  f2RanOnSync();
   acCtTrade(editingId ? t : {});
   setRadio("f2eval", t.evaluation === "plan" ? "plan" : t.evaluation ? "off" : "");
   {
@@ -1464,13 +1485,15 @@ function f2Submit(stay) {
     dPros: DCRIT.map(([k]) => k).filter(k => dSel[k]),
     dailyFib: dSel.fc ? "ja" : "nee",
     outcome: radio("f2out"),
-    r: radio("f2out") === "open" ? null : num("f2R"),
+    r: radio("f2out") === "open" || num("f2R") === null ? null : f2Risk() === 1 ? num("f2R") : +(num("f2R") * f2Risk()).toFixed(3),
     maxR: num("f2MaxR"),
     wRange: radio("f2trend") === "range",
     notes: $("#f2Notes").value.trim(),
     evaluation: radio("f2eval"),
     onPlan: radio("f2eval") ? radio("f2eval") === "plan" : null,
     exitReason: $("#f2Exit").value,
+    risk: f2Risk() === 1 ? null : f2Risk(),
+    ranOn: EARLY_EXITS.includes($("#f2Exit").value) ? num("f2RanOn") : null,
     entry4h: f2En(),
     planEntry: num("f2PlanEntry"),
     slPips: num("f2SlPips"),

@@ -1981,7 +1981,7 @@ a[id^="slp-"] {
 .nf-grade #f2Score,
 .nf-grade nav [data-tab="grading"],
 [data-market="stocks"] nav [data-tab="grading"],
-[data-market="fx"] nav [data-tab="lab"],
+[data-market="fx"]:not(.fx-lab) nav [data-tab="lab"],
 .nf-lab nav [data-tab="lab"] {
   display: none !important;
 }

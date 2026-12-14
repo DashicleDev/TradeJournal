@@ -3,7 +3,8 @@
    to the Invest Lab that is there (js/invlab.js, left as it is): a switch on top of the Lab picks one.
    Its choices are kept in labSel.inv (the fx* fields, as the forex ones in labSel), the version in labSel.invNew. */
 // closed candles per timeframe from a ticker's weekly and monthly ones, each with its end (the running one left out).
-// open (when given) gets each timeframe's running candle: for the chart only, never read (user, 2026-12-11)
+// open (when given) gets each timeframe's running candle: for the chart, a zone's first touch (fxValid1) and the
+// Screener's marks (fxMarks); the Backtest does not read it
 function invFxBars(wk, mo, open) {
   const now = Date.now(),
     closed = (B, tf) => (open && B.length && B[B.length - 1].end > now && (open[tf] = B[B.length - 1]), B.filter(b => b.end <= now)),
@@ -102,8 +103,13 @@ function invFxScanOne(d, ps) {
   const B = d.bars.W,
     out = { key: w.key, from: w.from, on: w.pats.map(p => p.name).join(", "), close: (d.open.W || B[B.length - 1]).c };
   try {
-    const e = fxEntry(d, w);
+    const e = fxEntryNow(d, w); // the candle still open counts: an order it reached is in
     if (e) Object.assign(out, { su: fxSetups().length > 1 ? fxSetupName(fxPick(d, w)) : "", lvl: e.lvl, et: e.t, px: e.px, mkt: e.type === "market" });
+  } catch {}
+  // what stands against it now (room reached by the candle still open, too little potential): marked, not left out
+  try {
+    const m = fxMarks(d, w);
+    if (m.length) out.marks = m;
   } catch {}
   // for the stock filter: measured at the fill, else now
   const t = out.et ?? Date.now();
@@ -408,7 +414,7 @@ function invFxOvVars() {
     if (fxZones(r).some(z => z.z === "fib") && +r.fib > 0) add(`${tf} · fib level`, +r.fib, false, (inv, to) => (inv.fxA.rows[i].fib = to), 99);
   });
   (S.fxSetups || []).forEach((q, j) => {
-    if (q.off || !q.entry) return;
+    if ((q.off && S.fxSetups.length > 1) || !q.entry) return;
     const nm = q.name || `Setup ${j + 1}`,
       at = x => x.k === "pct" || x.k === "r";
     if (+q.stopMin > 0) add(`${nm} · stop at least % from the entry`, +q.stopMin, false, (inv, to) => (inv.fxSetups[j].stopMin = to));
@@ -786,7 +792,7 @@ FX_MARKETS.inv.scan = {
     const MAX = 30,
       old = r.key !== fxCanon({ a: q.a, setups: q.setups }),
       rows = invFxScanRows(r);
-    return `<dt>Valid now</dt><dd><b>${rows.length}</b> of ${r.total} in ${esc(r.mk.map(k => INV_MKT[k]).join(", "))} <span class="when">${invFxDay(r.at)}${old ? " · before the last changes" : ""}</span>${rows.length ? `<div class="invtks" style="margin-top:6px">${rows.slice(0, MAX).map(x => `<button type="button" class="invtk" data-tk="${esc(x.t)}" title="${esc(x.n || "")} · valid since ${invFxDay(x.from)}">${esc(x.t)}</button>`).join("")}${rows.length > MAX ? `<span class="meta">+${rows.length - MAX} more</span>` : ""}</div>` : ""}</dd>`;
+    return `<dt>Valid now</dt><dd><b>${rows.length}</b> of ${r.total} in ${esc(r.mk.map(k => INV_MKT[k]).join(", "))} <span class="when">${invFxDay(r.at)}${old ? " · before the last changes" : ""}</span>${rows.length ? `<div class="invtks" style="margin-top:6px">${rows.slice(0, MAX).map(x => `<button type="button" class="invtk" data-tk="${esc(x.t)}"${x.marks ? ` style="opacity:.5;text-decoration:line-through"` : ""} title="${esc(x.n || "")} · valid since ${invFxDay(x.from)}${x.marks ? ` · ${esc(x.marks.map(m => m.text).join(" · "))}` : ""}">${esc(x.t)}</button>`).join("")}${rows.length > MAX ? `<span class="meta">+${rows.length - MAX} more</span>` : ""}</div>` : ""}</dd>`;
   },
   html(v) {
     const S = labSel.inv,
@@ -796,11 +802,15 @@ FX_MARKETS.inv.scan = {
       old = r && !run && r.key !== fxCanon(fxStWork()),
       rows = r ? invFxScanRows(r) : [],
       f = p => labFmt(p, p < 2 ? 4 : 2),
+      nMark = rows.filter(x => x.marks).length,
+      // lists (user, 2026-12-13: "put them in lists and show the reason cleanly"): the ones with nothing against them
+      // first, then a list per reason (a row with two: under its first, both in Reason)
+      LISTS = [["", "Valid now", ""], ["room", "Room tapped", "the candle still open reached the room level"], ["low", "Too little potential", "under the setup's minimum"], ["tight", "Stop too close", "under the setup's minimum"], ["stop", "Stopped out", "the stop was touched after the fill"]],
       ent = x => (x.et != null ? `Filled ${invFxDay(x.et)} at ${f(x.px)}` : x.lvl != null ? `Limit at ${f(x.lvl)} <span class="hint" style="margin:0">${((x.lvl / x.close - 1) * 100).toFixed(1)}%</span>` : `<span class="hint" style="margin:0">${x.mkt ? "–" : "No level"}</span>`);
     return `<div class="panel">${invFxHead("Screener")}
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">${invFxMkCtl(mk, !!run)}${run ? `<button type="button" class="btn small ghost" id="invFxScanStop">Stop</button><span class="hint" style="margin:0" id="invFxScanN">${invFxScanSaid(run)}</span>` : `<button type="button" class="btn small" id="invFxScanGo" title="Read every ticker of the ticked markets with the analysis and setups on screen. It takes a while">Scan</button>${r ? `<span class="hint" style="margin:0">${rows.length} of ${r.total} valid now${rows.length < r.rows.length ? ` (${r.rows.length - rows.length} left out by the stock filter)` : ""}, scanned ${invFxDay(r.at)}${old ? ". The strategy has changed since: scan again" : ""}</span>` : ""}`}${invFxScan && invFxScan.err ? `<span class="hint" style="margin:0;color:var(--bad)">${esc(invFxScan.err)}</span>` : ""}</div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">${invFxMkCtl(mk, !!run)}${run ? `<button type="button" class="btn small ghost" id="invFxScanStop">Stop</button><span class="hint" style="margin:0" id="invFxScanN">${invFxScanSaid(run)}</span>` : `<button type="button" class="btn small" id="invFxScanGo" title="Read every ticker of the ticked markets with the analysis and setups on screen. It takes a while">Scan</button>${r ? `<span class="hint" style="margin:0">${rows.length} of ${r.total} valid now${nMark ? `, <b style="color:var(--bad)">${nMark} marked</b>` : ""}${rows.length < r.rows.length ? ` (${r.rows.length - rows.length} left out by the stock filter)` : ""}, scanned ${invFxDay(r.at)}${old ? ". The strategy has changed since: scan again" : ""}</span>` : ""}`}${invFxScan && invFxScan.err ? `<span class="hint" style="margin:0;color:var(--bad)">${esc(invFxScan.err)}</span>` : ""}</div>
       <div class="invrunbar" style="margin-top:12px">${invFxStkCtl()}</div>
-      ${r && rows.length ? `<div style="margin-top:12px;max-height:45vh;overflow:auto"><table class="invtab"><thead><tr><th>Ticker</th><th>Name</th><th>Valid from</th><th>On</th><th>Entry</th><th>Close</th></tr></thead><tbody>${rows.map(x => `<tr class="clickrow${S.scanPick && x.t === S.fxPair ? " sel" : ""}" data-fxscan="${esc(x.t)}" tabindex="0"><td><b>${esc(x.t)}</b></td><td class="c-name" title="${esc(x.n || "")}">${esc(x.n || "")}</td><td class="num">${invFxDay(x.from)}</td><td>${esc(x.on)}</td><td class="num">${ent(x)}${x.su ? `<br><span class="hint" style="margin:0">${esc(x.su)}</span>` : ""}</td><td class="num">${f(x.close)}</td></tr>`).join("")}</tbody></table></div>` : r && !run ? `<p class="hint" style="margin:12px 0 0">No ticker valid now.</p>` : ""}</div>`;
+      ${r && rows.length ? `<div style="margin-top:12px;max-height:45vh;overflow:auto"><table class="invtab"><thead><tr><th>Ticker</th><th>Name</th><th>Valid from</th><th>On</th><th>Entry</th><th>Close</th>${nMark ? "<th>Reason</th>" : ""}</tr></thead>${LISTS.map(([k, l, why]) => [k, l, why, rows.filter(x => (x.marks ? x.marks[0].k : "") === k)]).filter(q => q[3].length).map(([k, l, why, L], n) => `<tbody>${nMark ? `<tr><td colspan="7" style="padding-top:${n ? 18 : 6}px;border-bottom:1px solid var(--line, currentColor)"><b${k ? ` style="color:var(--bad)"` : ""}>${l}</b> <span class="hint" style="margin:0">${L.length}${why ? ` · ${why}` : ""}</span></td></tr>` : ""}${L.map(x => `<tr class="clickrow${S.scanPick && x.t === S.fxPair ? " sel" : ""}" data-fxscan="${esc(x.t)}" tabindex="0"><td><b>${esc(x.t)}</b></td><td class="c-name" title="${esc(x.n || "")}">${esc(x.n || "")}</td><td class="num">${invFxDay(x.from)}</td><td>${esc(x.on)}</td><td class="num">${ent(x)}${x.su ? `<br><span class="hint" style="margin:0">${esc(x.su)}</span>` : ""}</td><td class="num">${f(x.close)}</td>${nMark ? `<td style="white-space:nowrap">${(x.marks || []).map(m => esc(m.text)).join("<br>")}</td>` : ""}</tr>`).join("")}</tbody>`).join("")}</table></div>` : r && !run ? `<p class="hint" style="margin:12px 0 0">No ticker valid now.</p>` : ""}</div>`;
   },
   // a stock picked from a scan: it opens on its period valid now
   open(t) {

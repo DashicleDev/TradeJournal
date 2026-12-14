@@ -860,7 +860,10 @@
                   <div class="segs" id="seg-f2out"></div>
                 </div>
                 <label class="f"
-                  ><span>Result (R)</span><input type="number" step="any" inputmode="decimal" id="f2R"
+                  ><span>Risk (×)</span><input type="number" step="any" min="0.1" inputmode="decimal" id="f2Risk" value="1" title="Times your normal 1% risk"
+                /></label>
+                <label class="f"
+                  ><span>Result (R)</span><input type="number" step="any" inputmode="decimal" id="f2R" title="The trade's own R: a full loss is -1 at any risk. Totals count it times the risk."
                 /></label>
                 <label class="f"
                   ><span>Max R reached <em class="opt">optional</em></span
@@ -872,6 +875,10 @@
                     <option value="">Choose…</option>
                   </select></label
                 >
+                <label class="f" id="f2RanOnF" hidden
+                  ><span>Ran on to (R) <em class="opt">optional</em></span
+                  ><input type="number" step="any" inputmode="decimal" id="f2RanOn" title="How far price went after you closed, in stop distances, until it came back to your entry or stop"
+                /></label>
                 <div class="f wide" id="f2Ct" hidden></div>
                 <div class="f wide">
                   <span>According to plan?</span>

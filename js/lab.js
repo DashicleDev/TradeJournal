@@ -2297,6 +2297,7 @@ function fxSetupDel() {
   const L = fxSetups();
   if (L.length < 2) return;
   L.splice(fxSetupI(), 1);
+  if (L.length === 1) delete L[0].off; // the last one left has no tick to switch it back on
   fxS.fxSetupI = Math.min(fxS.fxSetupI | 0, L.length - 1);
   labSave();
 }
@@ -2425,7 +2426,7 @@ const fxA = () => {
       const at = x => (x === "wick" ? "wick" : "body"),
         first = P || rows[rows.length - 1];
       if (!(m.pt && m.tf)) m = stop || !first ? {} : { tf: first.tf, pt: fxKeyLv(first)[0][0] };
-      return { tf: m.tf, pt: m.pt, at: at(m.at), buf: +e.buf || 0, bufU: fxUnit(e.bufU), rnd: Math.max(0, +e.rnd || 0), rndU: fxUnit(e.rndU), rndD: e.rndD === "up" || e.rndD === "dn" ? e.rndD : "", ...(stop ? { hit: e.hit === "close" ? "close" : "touch", hitTf: FX_TFN[e.hitTf] ? e.hitTf : fxM.fine, be: (Array.isArray(e.be) ? e.be : e.beK ? [{ k: e.beK, v: e.beV }] : []).map(x => ({ k: (k => (k === "pct" || k === "r" ? (fxInPct() ? "pct" : "r") : (([tf, pt]) => rows.some(r => r.tf === tf) && FX_TGTLV.some(q => q[0] === pt))(k.split("|")) ? k : ""))(String((x && x.k) || "")), v: Math.max(0.1, +(x && x.v) || (fxInPct() ? 5 : 1)) })).filter(x => x.k), trK: (k => (k === "entry" ? k : k === "pct" || k === "r" ? (fxInPct() ? "pct" : "r") : (([tf, pt]) => rows.some(r => r.tf === tf) && FX_TGTLV.some(q => q[0] === pt))(k.split("|")) ? k : ""))(String(e.trK || "")), trV: Math.max(0.1, +e.trV || (fxInPct() ? 5 : 1)), trTf: FX_TFN[e.trTf] ? e.trTf : fxM.fine, beHit: (e.beHit || e.hit) === "close" ? "close" : "touch", beHitTf: FX_TFN[e.beHitTf] ? e.beHitTf : FX_TFN[e.hitTf] ? e.hitTf : fxM.fine /* the same for the stop at break even */, trHit: (e.trHit || e.hit) === "close" ? "close" : "touch", trHitTf: FX_TFN[e.trHitTf] ? e.trHitTf : FX_TFN[e.hitTf] ? e.hitTf : fxM.fine /* what triggers the trailing stop (user, 2026-12-11): its own rule; one saved before had the stop's */, trAt: e.trAt === "body" ? "body" : "wick", trBuf: +e.trBuf || 0, trBufU: e.trBufU ? fxUnit(e.trBufU) : (fxM.units || []).some(q => q[0] === "pct") ? "pct" : fxUnit() } /* what hits it (user, 2026-12-11): a touch, or a close past it on a timeframe; read by fxStopHit. Break even (user, 2026-12-11, as the old Invest Lab's; several levels since "whichever triggers first"): price reaching one of be moves the stop to the entry; read by fxOutcome. Trailing (user, 2026-12-11: "add a trailing stop", as the old Invest Lab's): from trK on (the entry, a distance, a level) the stop follows the structure of trTf, see fxOutcome */ : {}) };
+      return { tf: m.tf, pt: m.pt, at: at(m.at), buf: +e.buf || 0, bufU: fxUnit(e.bufU), rnd: Math.max(0, +e.rnd || 0), rndU: fxUnit(e.rndU), rndD: ["to", "away", "up", "dn"].includes(e.rndD) ? e.rndD : "", ...(stop ? { hit: e.hit === "close" ? "close" : "touch", hitTf: FX_TFN[e.hitTf] ? e.hitTf : fxM.fine, be: (Array.isArray(e.be) ? e.be : e.beK ? [{ k: e.beK, v: e.beV }] : []).map(x => ({ k: (k => (k === "pct" || k === "r" ? (fxInPct() ? "pct" : "r") : (([tf, pt]) => rows.some(r => r.tf === tf) && FX_TGTLV.some(q => q[0] === pt))(k.split("|")) ? k : ""))(String((x && x.k) || "")), v: Math.max(0.1, +(x && x.v) || (fxInPct() ? 5 : 1)) })).filter(x => x.k), trK: (k => (k === "entry" ? k : k === "pct" || k === "r" ? (fxInPct() ? "pct" : "r") : (([tf, pt]) => rows.some(r => r.tf === tf) && FX_TGTLV.some(q => q[0] === pt))(k.split("|")) ? k : ""))(String(e.trK || "")), trV: Math.max(0.1, +e.trV || (fxInPct() ? 5 : 1)), trTf: FX_TFN[e.trTf] ? e.trTf : fxM.fine, beHit: (e.beHit || e.hit) === "close" ? "close" : "touch", beHitTf: FX_TFN[e.beHitTf] ? e.beHitTf : FX_TFN[e.hitTf] ? e.hitTf : fxM.fine /* the same for the stop at break even */, trHit: (e.trHit || e.hit) === "close" ? "close" : "touch", trHitTf: FX_TFN[e.trHitTf] ? e.trHitTf : FX_TFN[e.hitTf] ? e.hitTf : fxM.fine /* what triggers the trailing stop (user, 2026-12-11): its own rule; one saved before had the stop's */, trAt: e.trAt === "body" ? "body" : "wick", trBuf: +e.trBuf || 0, trBufU: e.trBufU ? fxUnit(e.trBufU) : (fxM.units || []).some(q => q[0] === "pct") ? "pct" : fxUnit() } /* what hits it (user, 2026-12-11): a touch, or a close past it on a timeframe; read by fxStopHit. Break even (user, 2026-12-11, as the old Invest Lab's; several levels since "whichever triggers first"): price reaching one of be moves the stop to the entry; read by fxOutcome. Trailing (user, 2026-12-11: "add a trailing stop", as the old Invest Lab's): from trK on (the entry, a distance, a level) the stop follows the structure of trTf, see fxOutcome */ : {}) };
     },
     st = a.stop && rows.length ? lv(a.stop, true) : null,
     // the target (user, 2026-12-11: "Yes, add it"): a multiple of the risk (entry to stop), or a level as the stop's
@@ -2465,11 +2466,19 @@ const fxA = () => {
 // nearest step, before the buffer. A pip: 0.0001, or 0.01 for a price quoted in fewer than 4 decimals
 const fxUnit = u => (L => (L.some(q => q[0] === u) ? u : L[0][0]))(fxM.units || [["price"]]),
   fxAmt = (v, u, p, B) => (u === "pct" ? (p * v) / 100 : u === "pips" || u === "ticks" ? (v * (fxM.digits(B) >= 4 ? 1e-4 : 1e-2)) / (u === "ticks" ? 10 : 1) : v),
-  fxLimitAt = (e, p, dir, B) => {
+  // rndD as the control shows it: an "up" / "dn" saved before 2026-12-14, by the strategy's direction
+  fxRndD = (e, tdir) => (e.rndD === "up" || e.rndD === "dn" ? ((e.rndD === "up") === (tdir || 1) > 0 ? "to" : "away") : e.rndD || ""),
+  fxLimitAt = (e, p, dir, B, stop) => {
     // the level is rounded first, the buffer then goes on top of the rounded price (user, 2026-12-10)
+    // rndD (user, 2026-12-14: "down / up is confusing when going long or short"): to / away = the next step towards /
+    // away from price, the side it comes from (a long: above its entry and its stop); else the nearest. up / dn (saved
+    // before): the next step above / below in price. dir: the buffer's side (a stop's: against the trade)
     const st = fxAmt(e.rnd || 0, e.rndU, p, B),
-      n = p / st, // rndD (user, 2026-12-10): up / dn = to the next step above / below in price; else the nearest
-      q = st > 0 ? (e.rndD === "up" ? Math.ceil(n - 1e-9) : e.rndD === "dn" ? Math.floor(n + 1e-9) : Math.round(n)) * st : p;
+      n = p / st,
+      side = stop ? -dir : dir,
+      up = e.rndD === "up" || (e.rndD === "to" && side > 0) || (e.rndD === "away" && side < 0),
+      dn = e.rndD === "dn" || (e.rndD === "to" && side < 0) || (e.rndD === "away" && side > 0),
+      q = st > 0 ? (up ? Math.ceil(n - 1e-9) : dn ? Math.floor(n + 1e-9) : Math.round(n)) * st : p;
     return +(q + dir * fxAmt(e.buf || 0, e.bufU, q, B)).toFixed(10);
   };
 // a level's controls in the Setup section: the level, its body / wick, rounding and buffer. E: what is set (the limit
@@ -2481,7 +2490,7 @@ function fxLvCtl(A, rows, pat, selCss, E, attr, id, o) {
     on = !!L.pt,
     nm = (tf, key, l) => `${(FX_TFN[tf] || [, , tf])[2]} ${l.replace("%c", pat[0]).replace("%r", pat[1])}`,
     any = on;
-  return `<select id="${id}" style="width:auto;flex:none;${selCss}" aria-label="${o.stop ? "Stop at" : "Limit at"}" title="The level the ${o.stop ? "stop" : "order"} sits at, on one of the added timeframes. Only levels the Analysis asks for are listed">${o.stop ? `<option value=""${on ? "" : " selected"}>No stop</option>` : ""}${on && !rows.some(r => r.tf === L.tf && fxKeyLv(r).some(q => q[0] === L.pt)) ? `<option value="${L.tf}|${L.pt}" selected>${nm(L.tf, L.pt, (FX_KEYLV.find(q => q[0] === L.pt) || [, L.pt])[1])} (not in this strategy)</option>` : ""}${rows.map(r => `<optgroup label="${FX_TFN[r.tf][1]}">${fxKeyLv(r).map(([key, l]) => `<option value="${r.tf}|${key}"${on && L.tf === r.tf && L.pt === key ? " selected" : ""}>${nm(r.tf, key, l)}</option>`).join("")}</optgroup>`).join("")}</select>${!on ? "" : `<select data-${attr}="at" style="width:auto;flex:none;${selCss}" aria-label="At the level's" title="${(FX_ATTIP[L.pt] || "This level has one price: Body and Wick give the same").replace(/, so it fills (earlier|later)|, reached first/g, o.stop ? "" : "$&")}. A short is the mirror">${[["body", "Body"], ["wick", "Wick"]].map(([u, n]) => `<option value="${u}"${L.at === u ? " selected" : ""}>${n}</option>`).join("")}</select>`}${!any ? "" : `<details id="${id}Adj" style="flex-basis:100%"${$(fxM.view).querySelector(`#${id}Adj`)?.open ? " open" : ""}><summary class="hint" style="margin:0;cursor:pointer;width:max-content">Rounding and buffer${(u => [E.rnd && `round to ${E.rnd} ${u(E.rndU)}`, E.buf && `buffer ${E.buf} ${u(E.bufU)}`].filter(Boolean).map((t, i) => `${i ? ", " : ": "}${t}`).join(""))(k => ((fxM.units || []).find(q => q[0] === k) || fxM.units?.[0] || [, ""])[1])}</summary>${[["rnd", "Round to", "The level is rounded to the nearest step of this size, before the buffer. Empty: not rounded"], ["buf", "Buffer", o.stop ? "The stop sits this far beyond the rounded level, away from price (a long: below it). Negative: before it" : "The order sits this far before the rounded level, on the side price comes from, so it fills a little early. Negative: beyond it"]].map(([k, l, t]) => `<label title="${t}" style="display:flex;align-items:center;gap:6px;margin:8px 0 0"><span class="hint" style="margin:0;width:64px;flex:none">${l}</span><input type="number" step="any" ${k === "rnd" ? 'min="0" ' : ""}data-${attr}="${k}" value="${E[k] || ""}" placeholder="${k === "rnd" ? "step" : "0"}" style="width:72px;flex:none"/><select data-${attr}="${k}U" style="width:auto;flex:none;${selCss}" aria-label="${l} in">${(fxM.units || []).map(([u, n]) => `<option value="${u}"${E[k + "U"] === u ? " selected" : ""}>${n}</option>`).join("")}</select>${k === "rnd" ? `<select data-${attr}="rndD" style="width:auto;flex:none;${selCss}" aria-label="Round" title="Nearest: to the closest step. Up / Down: to the next step above / below in price">${[["", "Nearest"], ["up", "Up"], ["dn", "Down"]].map(([u, n]) => `<option value="${u}"${(E.rndD || "") === u ? " selected" : ""}>${n}</option>`).join("")}</select>` : ""}</label>`).join("")}${(B => (!B || !B.length || !(E.rnd || E.buf) ? "" : (f => `<span class="hint num" style="display:block;margin:8px 0 0" title="What the rounding and the buffer do to a level, shown on the last close">e.g. a level at ${f(B.at(-1).c)} → ${o.stop ? "stop" : "order"} at ${f(fxLimitAt(E, B.at(-1).c, (o.stop ? -1 : 1) * (A.dir || 1), B))}</span>`)(v => labFmt(v, fxM.digits(B)))))((fxData[fxS.fxPair] || {}).bars?.[fxM.fine])}</details>${!o.stop ? "" : `${brk}<label style="display:flex;align-items:center;gap:6px;margin:0;flex-basis:100%"><span class="hint" style="margin:0;width:76px;flex:none">Triggers on</span><select data-${attr}="hit" style="width:auto;flex:none;${selCss}" aria-label="Stop hit on" title="Touch: any wick that reaches the stop. Close past: only a candle of the chosen timeframe that closes beyond it">${[["touch", "Touch"], ["close", "Close past"]].map(([u, n]) => `<option value="${u}"${E.hit === u ? " selected" : ""}>${n}</option>`).join("")}</select>${E.hit !== "close" ? "" : `<select data-${attr}="hitTf" style="width:auto;flex:none;${selCss}" aria-label="Close past on" title="The timeframe whose close counts">${FX_TF.map(q => `<option value="${q[0]}"${E.hitTf === q[0] ? " selected" : ""}>${q[1]}</option>`).join("")}</select>`}</label>`}`}`;
+  return `<select id="${id}" style="width:auto;flex:none;${selCss}" aria-label="${o.stop ? "Stop at" : "Limit at"}" title="The level the ${o.stop ? "stop" : "order"} sits at, on one of the added timeframes. Only levels the Analysis asks for are listed">${o.stop ? `<option value=""${on ? "" : " selected"}>No stop</option>` : ""}${on && !rows.some(r => r.tf === L.tf && fxKeyLv(r).some(q => q[0] === L.pt)) ? `<option value="${L.tf}|${L.pt}" selected>${nm(L.tf, L.pt, (FX_KEYLV.find(q => q[0] === L.pt) || [, L.pt])[1])} (not in this strategy)</option>` : ""}${rows.map(r => `<optgroup label="${FX_TFN[r.tf][1]}">${fxKeyLv(r).map(([key, l]) => `<option value="${r.tf}|${key}"${on && L.tf === r.tf && L.pt === key ? " selected" : ""}>${nm(r.tf, key, l)}</option>`).join("")}</optgroup>`).join("")}</select>${!on ? "" : `<select data-${attr}="at" style="width:auto;flex:none;${selCss}" aria-label="At the level's" title="${(FX_ATTIP[L.pt] || "This level has one price: Body and Wick give the same").replace(/, so it fills (earlier|later)|, reached first/g, o.stop ? "" : "$&")}. A short is the mirror">${[["body", "Body"], ["wick", "Wick"]].map(([u, n]) => `<option value="${u}"${L.at === u ? " selected" : ""}>${n}</option>`).join("")}</select>`}${!any ? "" : `<details id="${id}Adj" style="flex-basis:100%"${$(fxM.view).querySelector(`#${id}Adj`)?.open ? " open" : ""}><summary class="hint" style="margin:0;cursor:pointer;width:max-content">Rounding and buffer${(u => [E.rnd && `round to ${E.rnd} ${u(E.rndU)}`, E.buf && `buffer ${E.buf} ${u(E.bufU)}`].filter(Boolean).map((t, i) => `${i ? ", " : ": "}${t}`).join(""))(k => ((fxM.units || []).find(q => q[0] === k) || fxM.units?.[0] || [, ""])[1])}</summary>${[["rnd", "Round to", "The level is rounded to the nearest step of this size, before the buffer. Empty: not rounded"], ["buf", "Buffer", o.stop ? "The stop sits this far beyond the rounded level, away from price (a long: below it). Negative: before it" : "The order sits this far before the rounded level, on the side price comes from, so it fills a little early. Negative: beyond it"]].map(([k, l, t]) => `<label title="${t}" style="display:flex;align-items:center;gap:6px;margin:8px 0 0"><span class="hint" style="margin:0;width:64px;flex:none">${l}</span><input type="number" step="any" ${k === "rnd" ? 'min="0" ' : ""}data-${attr}="${k}" value="${E[k] || ""}" placeholder="${k === "rnd" ? "step" : "0"}" style="width:72px;flex:none"/><select data-${attr}="${k}U" style="width:auto;flex:none;${selCss}" aria-label="${l} in">${(fxM.units || []).map(([u, n]) => `<option value="${u}"${E[k + "U"] === u ? " selected" : ""}>${n}</option>`).join("")}</select>${k === "rnd" ? `<select data-${attr}="rndD" style="width:auto;flex:none;${selCss}" aria-label="Round" title="Nearest: to the closest step. Towards / Away from price: to the next step on the side price comes from, or on the other side (a long: towards is above the level, a short: below)">${[["", "Nearest"], ["to", "Towards price"], ["away", "Away from price"]].map(([u, n]) => `<option value="${u}"${fxRndD(E, A.dir) === u ? " selected" : ""}>${n}</option>`).join("")}</select>` : ""}</label>`).join("")}${(B => (!B || !B.length || !(E.rnd || E.buf) ? "" : (f => `<span class="hint num" style="display:block;margin:8px 0 0" title="What the rounding and the buffer do to a level, shown on the last close">e.g. a level at ${f(B.at(-1).c)} → ${o.stop ? "stop" : "order"} at ${f(fxLimitAt(E, B.at(-1).c, (o.stop ? -1 : 1) * (A.dir || 1), B, o.stop))}</span>`)(v => labFmt(v, fxM.digits(B)))))((fxData[fxS.fxPair] || {}).bars?.[fxM.fine])}</details>${!o.stop ? "" : `${brk}<label style="display:flex;align-items:center;gap:6px;margin:0;flex-basis:100%"><span class="hint" style="margin:0;width:76px;flex:none">Triggers on</span><select data-${attr}="hit" style="width:auto;flex:none;${selCss}" aria-label="Stop hit on" title="Touch: any wick that reaches the stop. Close past: only a candle of the chosen timeframe that closes beyond it">${[["touch", "Touch"], ["close", "Close past"]].map(([u, n]) => `<option value="${u}"${E.hit === u ? " selected" : ""}>${n}</option>`).join("")}</select>${E.hit !== "close" ? "" : `<select data-${attr}="hitTf" style="width:auto;flex:none;${selCss}" aria-label="Close past on" title="The timeframe whose close counts">${FX_TF.map(q => `<option value="${q[0]}"${E.hitTf === q[0] ? " selected" : ""}>${q[1]}</option>`).join("")}</select>`}</label>`}`}`;
 }
 // what moves the stop while a trade runs, the Setup's Management section (user, 2026-12-11): break even and the
 // trailing stop. Saved with the stop (E), as before
@@ -3088,7 +3097,9 @@ const fxEndText = (d, w, quick) => (e => (e ? e.s : w.why || ""))(fxEnd(d, w, qu
 // zone asked for as "not reached" fills as the period ends; one that started the period does not
 function fxEntry1(d, w, win) {
   if (!win && fxAddUse && fxAddUse.key === w.key) return fxAddUse.e; // a scale-in being read: its own entry
-  if ((fxSetups()[fxSetupUse ?? fxSetupI()] || {}).off) return null; // an unticked setup takes no trade
+  // an unticked setup takes no trade. The only setup has no tick: it is always on (one left unticked when the others
+  // were removed gave a backtest without a single trade, user 2026-12-14)
+  if (fxSetups().length > 1 && (fxSetups()[fxSetupUse ?? fxSetupI()] || {}).off) return null;
   const was = fxAUse;
   if (w.set != null && fxSets()[w.set]) fxAUse = fxSets()[w.set].a; // a period of another setup: by its own
   try {
@@ -3103,9 +3114,7 @@ function fxEntry1(d, w, win) {
       out = { type: e.type, lvl: null, t: null, px: null },
       // the potential asked for (A.min): from this fill to the level, in % of it. No such level here: not taken
       // the stop has to sit at least this far from the fill (user, 2026-12-12: a stop closer than 10% marked the small patterns that lose): A.minRisk, in %
-      wide = px => !A.minRisk || (sp => sp != null && (1 - sp / px) * dir * 100 >= A.minRisk)(fxStop1(d, w)),
-      take = (t, px) => (!wide(px) ? ((out.tight = true), false) : room(t, px) ? true : ((out.low = true), false)),
-      room = (t, px) => !A.min || A.min.every(m => (lv => lv != null && (lv / px - 1) * dir * 100 >= m.v)(fxExitPx(d, w, A, { k: m.k }, dir, px, null, { at: t })));
+      take = (t, px) => (k => (k && (out[k] = true), !k))(fxTakeAt(d, w, A, dir, t, px));
     if (!win) C.m.set(w.key, out);
     let j = fxCnt(L, w.from);
     if (win) while (L[j] && L[j].t <= win.after) j++; // win (a scale-in): only candles after .after and before .before
@@ -3129,6 +3138,100 @@ function fxEntry1(d, w, win) {
     fxAUse = was;
   }
 }
+// an order filled at px at t (null: not filled yet), by the setup's minimums: "" taken | "tight" (the stop closer than
+// A.minRisk) | "low" (less potential than A.min asks, or no such level here)
+function fxTakeAt(d, w, A, dir, t, px) {
+  if (A.minRisk && !(sp => sp != null && (1 - sp / px) * dir * 100 >= A.minRisk)(fxStop1(d, w))) return "tight";
+  return !A.min || A.min.every(m => (lv => lv != null && (lv / px - 1) * dir * 100 >= m.v)(fxExitPx(d, w, A, { k: m.k }, dir, px, null, { at: t }))) ? "" : "low";
+}
+/* What stands against a period valid now, for a Screener (user, 2026-12-13: "room is filled up with a new candle, or
+   not enough room / too little potential. really mark that"). The period itself is left as it is: the candle still
+   open is not read for room (fxValid1), so the Backtest does not move.
+   The candle still open counts here (user, 2026-12-13: "make sure the current candle counts"): for the room, on the
+   room's timeframe and on the lowest one; for the order (fxEntryNow1). For the stop of a trade that is in: only a stop on touch (user, same day).
+   room: the candle still open on a timeframe with Room ticked reached its room level (the CS, or the pullback's BOC).
+   low / tight: the order was reached and not taken; or, not reached yet, the limit itself has less potential than the
+   setup's minimum (its stop closer than its minimum); or, filled, less than the minimum is left from the price now (to a room level: the one that stands now).
+   stop: the trade is in, its stop is on touch and was reached since.
+   -> [{ k: "room" | "low" | "tight" | "stop", text }] */
+function fxMarks(d, w) {
+  const out = [],
+    was = fxAUse,
+    f = p => labFmt(p, fxM.digits(d.bars[fxM.fine]));
+  if (w.va) fxAUse = w.va;
+  else if (w.set != null && fxSets()[w.set]) fxAUse = fxSets()[w.set].a;
+  try {
+    const A = fxA(),
+      dir = w.dir || A.dir || 1;
+    for (const r of fxSide(A, dir).rows) {
+      // the timeframe's own running candle and the lowest one's (a monthly feed behind the weekly one, or no running
+      // candle yet right after a new period started)
+      const run = r.room && d.open ? [d.open[r.tf], d.open[fxM.fine]].filter(Boolean) : [],
+        F = run.length && fxRowFacts(d, A, r, dir),
+        s = F && F[F.length - 1],
+        c = s && (dir > 0 ? s.room.up : s.room.dn);
+      if (c && !c.tapped && run.some(b => (dir > 0 ? b.h >= c.p : b.l <= c.p))) out.push({ k: "room", text: `Room tapped: ${FX_TFN[r.tf][2]} ${c.kind === "BOC" ? "BOC" : "CS"} ${f(c.p)}` });
+    }
+  } finally {
+    fxAUse = was;
+  }
+  const m = fxMarkPot(d, w);
+  if (m) out.push(m);
+  return out;
+}
+// a period's entry as it stands now, for a Screener: fxEntry1's (closed candles, as the Backtest), and an order still
+// waiting that the candle still open reached counts as filled in it (now: true), by the same minimums. A period that
+// started in that same candle: counted too (the price is there)
+function fxEntryNow1(d, w) {
+  const e = fxEntry1(d, w),
+    run = d.open && d.open[fxM.fine];
+  if (!e || e.t != null || e.low || e.tight || !run || run.end <= w.from || w.to !== Infinity) return e;
+  const was = fxAUse;
+  if (w.set != null && fxSets()[w.set]) fxAUse = fxSets()[w.set].a;
+  try {
+    const A = fxA(),
+      dir = w.dir || A.dir || 1,
+      px = e.type === "market" ? run.o : e.lvl != null && (dir > 0 ? run.l <= e.lvl : run.h >= e.lvl) ? (dir > 0 ? Math.min(e.lvl, run.o) : Math.max(e.lvl, run.o)) : null;
+    if (px == null) return e;
+    const k = fxTakeAt(d, w, A, dir, run.t, px);
+    return k ? { ...e, [k]: true } : { ...e, t: run.t, px, now: true };
+  } finally {
+    fxAUse = was;
+  }
+}
+const fxEntryNow = fxBySetup(fxEntryNow1);
+const fxMarkPot = fxBySetup((d, w) => {
+  const e = fxEntryNow1(d, w);
+  if (!e) return null;
+  if (e.t == null && e.tight) return { k: "tight", text: "Not taken: stop too close" };
+  if (e.t == null && e.low) return { k: "low", text: "Not taken: too little potential" };
+  const was = fxAUse;
+  if (w.set != null && fxSets()[w.set]) fxAUse = fxSets()[w.set].a;
+  try {
+    const A = fxA(),
+      dir = w.dir || A.dir || 1,
+      L = d.bars[fxM.fine],
+      px = e.t != null ? ((d.open && d.open[fxM.fine]) || L[L.length - 1]).c : e.lvl; // filled: from the price now
+    if (px == null) return null;
+    // in, a stop on touch, and reached since (the fill's own candle and the one still open count). A stop on a close:
+    // not read, the candle still open has not closed
+    const sp = e.t != null && A.stop && A.stop.hit !== "close" ? fxStop1(d, w) : null;
+    if (sp != null && [...L.slice(fxCnt(L, e.t)), d.open && d.open[fxM.fine]].some(b => b && b.t >= e.t && (dir > 0 ? b.l <= sp : b.h >= sp))) return { k: "stop", text: `Stop reached: ${labFmt(sp, fxM.digits(L))}` };
+    if (e.t == null && fxTakeAt(d, w, A, dir, null, px) === "tight") return { k: "tight", text: "Stop too close" };
+    for (const m of A.min || []) {
+      // filled, to the room level: the one that stands now (the minimum's own is the period's first)
+      const [tf, pt] = m.k.split("|"),
+        F = e.t != null && pt === "cs" ? fxFacts(d, tf, fxRowLook(A.rows.find(r => r.tf === tf))) : null,
+        cs = F && F.length ? (dir > 0 ? F[F.length - 1].room.up : F[F.length - 1].room.dn) : null,
+        lv = cs ? cs.p : fxExitPx(d, w, A, { k: m.k }, dir, px, null, { at: e.t }),
+        pot = lv == null ? null : (lv / px - 1) * dir * 100;
+      if (pot == null || pot < m.v) return { k: "low", text: `${e.t != null ? "Potential left" : "Too little potential"}: ${pot == null ? "no level" : `${pot.toFixed(1)}%`} (min ${m.v}%)` };
+    }
+    return null;
+  } finally {
+    fxAUse = was;
+  }
+});
 // a period's stop (user, 2026-12-11: as the limit entry, mirrored): its level, rounded, the buffer beyond it (a long:
 // below). null without one, or when the period has no such level. Not read against the candles yet
 function fxStop1(d, w) {
@@ -3139,7 +3242,7 @@ function fxStop1(d, w) {
     if (!A.stop) return null;
     const memo = JSON.stringify(A),
       C = fxMemo(d, "stp", memo);
-    if (!C.m.has(w.key)) C.m.set(w.key, (p0 => (p0 == null || !Number.isFinite(p0) ? null : fxLimitAt(A.stop, p0, -(w.dir || A.dir || 1), d.bars[fxM.fine])))((ln => ln && fxLevel(d, w, A, ln, true))(fxLine(d, w, A, A.stop))));
+    if (!C.m.has(w.key)) C.m.set(w.key, (p0 => (p0 == null || !Number.isFinite(p0) ? null : fxLimitAt(A.stop, p0, -(w.dir || A.dir || 1), d.bars[fxM.fine], true)))((ln => ln && fxLevel(d, w, A, ln, true))(fxLine(d, w, A, A.stop))));
     return C.m.get(w.key);
   } finally {
     fxAUse = was;
@@ -3160,9 +3263,13 @@ function fxTgtPx(d, w, A, tf, pt, dir, info) {
   const row = fxWhy(d, w).find(q => q.tf === tf),
     r = A.rows.find(q => q.tf === tf);
   if (!row || !r) return null;
+  // the structure's BOC, in a period that rests on a continuation of this timeframe: that pattern's own BOC (user,
+  // 2026-12-14: "they should be the same"). The structure sets its BOC a candle later, at the first candle against
+  // the new low, so its snapshot at the period's start still held the BOC of the leg before
   const p = row.items.flatMap(it => it.conts || [])[0] || row.items.flatMap(it => it.revs || [])[0],
+    pc = row.items.flatMap(it => it.conts || [])[0],
     sn = pt === "boc" || pt === "cs" ? (fxFacts(d, tf, fxRowLook(r)) || [])[row.k] : null,
-    v = pt === "pboc" ? p && p.boc : pt === "fc27" ? p && p.fib && p.fib.fc27 : pt === "fc68" ? p && p.fib && p.fib.fc68 : pt === "boc" ? sn && sn.boc : sn && sn.room && ((dir > 0 ? sn.room.up : sn.room.dn) || {}).p;
+    v = pt === "pboc" ? p && p.boc : pt === "fc27" ? p && p.fib && p.fib.fc27 : pt === "fc68" ? p && p.fib && p.fib.fc68 : pt === "boc" ? (pc && Number.isFinite(pc.boc) ? pc.boc : sn && sn.boc) : sn && sn.room && ((dir > 0 ? sn.room.up : sn.room.dn) || {}).p;
   const run = d.open && d.open[tf],
     B = d.bars[tf],
     L = d.bars[fxM.fine],

@@ -195,7 +195,9 @@
       ${card(oc && oc !== "open" && !unf(t) ? "Result" : "Trade", [
         row(t.status === "expired" ? "Result if filled" : "Result", oc && oc !== "open" ? esc(fmtR(t.r)) : ""),
         row("Max reached", t.maxR != null ? esc(fmtR(t.maxR)) : ""),
+        row("Risk", t.risk ? `${t.risk}×` : ""),
         row("Exit", esc(t.exitReason || "")),
+        row("Ran on to", t.ranOn != null ? esc(fmtR(t.ranOn)) : ""),
         row("According to plan", t.evaluation ? (t.evaluation === "plan" ? "Yes" : "No") : ""),
       ])}`
     }

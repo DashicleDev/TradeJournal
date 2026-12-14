@@ -23,6 +23,7 @@ const PLAN = {
     "Take profit",
     "Stop loss",
     "Break-even",
+    "Closed at BE level",
     "Trailing stop",
     "Closed for news",
     "Closed manually",

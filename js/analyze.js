@@ -268,6 +268,12 @@ let SPLITS = {
   ],
   evaluation: ["According to plan", t => (t.evaluation === "plan" ? "Yes" : t.evaluation ? "No" : null), ["Yes", "No"]],
   exit: ["Exit reason", t => t.exitReason || null, PLAN.exits],
+  risk: ["Risk", t => (mktOf(t) === "fx" ? `${t.risk || 1}×` : null), ["1×", "1.5×"]],
+  ranon: [
+    "Ran on to (out early)",
+    t => bucket(t.ranOn, [1, 1.5, 2, 3], ["< 1R", "1 – 1.5R", "1.5 – 2R", "2 – 3R", "3R +"]),
+    ["< 1R", "1 – 1.5R", "1.5 – 2R", "2 – 3R", "3R +"],
+  ],
   days: [
     "Days in trade",
     t => bucket(daysOpen(t), [1, 2, 4, 8], ["Same day", "1 day", "2 – 3 days", "4 – 7 days", "8 + days"]),
@@ -334,6 +340,7 @@ const blankSet = mode => ({
   eval: "",
   rev: "",
   exit: "",
+  risk: "",
   account: "",
   from: "",
   to: "",
@@ -346,7 +353,7 @@ let SPLITGROUPS = [
     "Context",
     ["grade", "cwhy", "pair", "dir", "status", "weekday", "month", "account", "actype", "project", "btmonth", "btlag"],
   ],
-  ["Result", ["outcome", "evaluation", "exit", "maxr", "days"]],
+  ["Result", ["outcome", "evaluation", "exit", "risk", "maxr", "ranon", "days"]],
 ];
 const MAXSETS = 8;
 function newSet(f) {
@@ -623,6 +630,7 @@ let FDEF = [
     t => (t.reviews && t.reviews.length ? "yes" : "no"),
   ],
   ["exit", "Exit", () => [["", "Any"], ...PLAN.exits.map(c => [c, c])], t => t.exitReason],
+  ["risk", "Risk", () => [["", "Any"], ...[...new Set(["1", ...trades().map(t => String(t.risk || 1))])].sort((a, b) => a - b).map(x => [x, x + "×"])], t => String(t.risk || 1)],
   [
     "account",
     "Account",
@@ -718,7 +726,7 @@ let FGROUPS = [
   ["Daily", ["dms", "concept", "sub", "dpro"]],
   ["4H", ["entry4h", "struct", "ectf", "hms", "hpro", "scale"]],
   ["Context", ["grade", "cwhy", "align", "pair", "dir", "account", "actype", "dates"]],
-  ["Result", ["outcome", "eval", "rev", "exit"]],
+  ["Result", ["outcome", "eval", "rev", "exit", "risk"]],
 ];
 /* ---------- Analyze definitions per market ---------- */
 const FX_DEFS = { FDEF, FGROUPS, SPLITS, SPLITGROUPS, PRESETS, split: "fase" };

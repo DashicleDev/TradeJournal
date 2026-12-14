@@ -89,6 +89,8 @@ const FXCOLS = [
   ["Result R", t => t.r, (t, v) => (t.r = v === "" ? null : Number(v))],
   ["Max R", t => t.maxR, (t, v) => (t.maxR = v === "" ? null : Number(v))],
   ["Exit reason", t => t.exitReason, (t, v) => (t.exitReason = v)],
+  ["Risk", t => t.risk || "", (t, v) => (t.risk = v === "" ? null : Number(v))],
+  ["Ran on to R", t => t.ranOn, (t, v) => (t.ranOn = v === "" || v == null ? null : Number(v))],
   ["Notes", t => t.notes, (t, v) => (t.notes = v)],
 ];
 // Invest export: the analysis per timeframe, prices and returns; share counts, P&L, exchange rate and account only
@@ -486,6 +488,8 @@ function loadDemo() {
 }
 
 /* ---------- nav + delegation ---------- */
+const labFxOn = invLocal; // the forex Lab: only on localhost
+document.documentElement.classList.toggle("fx-lab", labFxOn);
 function show(t) {
   if (t !== "review" && typeof prSel !== "undefined" && tab === "review") {
     prSel = { per: "week", anchor: "" };
@@ -498,8 +502,9 @@ function show(t) {
     rvOpen = "";
   }
   if (t === "grading" && (!feat("grade") || market !== "fx")) t = "analyze";
-  // the Lab tab: the Invest lab (feat "lab"). The forex Lab is switched off and its tab hidden (user, 2026-12-12)
-  if (t === "lab" || t === "invlab") t = !feat("lab") || market === "fx" ? "analyze" : "invlab";
+  // the Lab tab: the Invest lab (feat "lab"). The forex Lab is switched off and its tab hidden (user, 2026-12-12);
+  // on localhost it is on again (user, 2026-12-14: labFxOn)
+  if (t === "lab" || t === "invlab") t = !feat("lab") || (market === "fx" && !labFxOn) ? "analyze" : market === "fx" ? "lab" : "invlab";
   tab = t;
   document.querySelectorAll("header nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === (t === "invlab" ? "lab" : t)));
   ["live", "backtest", "analyze", "grading", "lab", "invlab", "accounts", "review"].forEach(x => ($("#view-" + x).hidden = x !== t));
@@ -684,7 +689,7 @@ function render() {
   $("#cBt").textContent = btTrades().length || "";
   if (tab === "grading" && (!feat("grade") || market !== "fx")) return show("analyze");
   // the Lab follows the market (and goes when the feature is off)
-  if ((tab === "lab" || tab === "invlab") && tab !== (!feat("lab") || market === "fx" ? "" : "invlab")) return show("lab");
+  if ((tab === "lab" || tab === "invlab") && tab !== (!feat("lab") || (market === "fx" && !labFxOn) ? "" : market === "fx" ? "lab" : "invlab")) return show("lab");
   if (tab === "analyze") renderAnalyze();
   else if (tab === "lab") labRender();
   else if (tab === "invlab") invRender();
