@@ -2,7 +2,7 @@
  * core.js — Shared basics: the trading plan (concepts, entries, exits), formatting and small DOM helpers.
  * Loaded first; every other file uses these.
  */
-const APP_VERSION = "1.4.0";
+const APP_VERSION = "1.4.1";
 const PLAN = {
   concepts: {
     Continuation: ["First Structure", "100 level", "Fake Out", "New Action"],
@@ -30,6 +30,10 @@ const PLAN = {
     "Invalid, cancelled",
   ],
 };
+// The setup by its timeframes. A daily entry (entryTf "d") is Weekly - Daily: concept still holds the daily pattern
+const setupLab = t =>
+  t.entryTf === "d" ? "Weekly - Daily" : !t.concept ? "" : t.concept === "Weekly - 4H" ? "Weekly - 4H" : "Weekly - Daily - 4H";
+const SETUPS = ["Weekly - Daily - 4H", "Weekly - 4H", "Weekly - Daily"];
 const METHOD = { blind: "Bar replay, blind", replay: "Bar replay", scroll: "Chart scroll" };
 const $ = s => document.querySelector(s);
 const esc = s =>

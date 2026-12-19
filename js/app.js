@@ -57,8 +57,8 @@ const FXCOLS = [
   ["Weekly pattern variant", t => t.wPatSub, (t, v) => (t.wPatSub = v)],
   [
     "Setup",
-    t => (!t.concept ? "" : t.concept === "Weekly - 4H" ? "Weekly - 4H" : "Weekly - Daily - 4H"),
-    (t, v) => v === "Weekly - 4H" && (t.concept = v),
+    setupLab,
+    (t, v) => (v === "Weekly - Daily" ? (t.entryTf = "d") : v === "Weekly - 4H" && (t.concept = v)),
   ],
   ["Daily pattern", t => (t.concept === "Weekly - 4H" ? "" : t.concept), (t, v) => v && (t.concept = v)],
   ["Pattern variant", t => t.sub, (t, v) => (t.sub = v)],

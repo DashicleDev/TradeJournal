@@ -699,17 +699,30 @@ function f2FillVariant() {
   sel.innerHTML = '<option value="">None</option>' + v.map(x => `<option>${esc(x)}</option>`).join("");
 }
 $("#f2Concept").addEventListener("change", f2FillVariant);
-/* Setup: Weekly - Daily - 4H (with a daily pattern) or Weekly - 4H. Both write the stored
-   concept field (#f2Concept): the daily pattern's name, or "Weekly - 4H". */
+/* Setup: Weekly - Daily - 4H (with a daily pattern), Weekly - 4H, or Weekly - Daily (the entry is on the daily).
+   The first two write the stored concept field (#f2Concept): the daily pattern's name, or "Weekly - 4H".
+   Weekly - Daily keeps the daily pattern in concept too and is saved as entryTf "d". */
 seg("seg-f2setup", "f2setup", [
   ["wd4", "Weekly - Daily - 4H"],
   ["w4", "Weekly - 4H"],
+  ["wd", "Weekly - Daily"],
 ]);
-function f2SetupShow() {
+const f2DailyEntry = () => radio("f2setup") === "wd";
+function f2SetupLabels() {
+  const s = radio("f2setup");
+  $("#f2DPatField").hidden = s !== "wd4" && s !== "wd";
+  // a daily entry has no 4H entry type: the 4H section keeps its market structure, pros and chart
+  $("#f2EntryF").hidden = s === "wd";
+  if (s === "wd" && $("#f2Entry").value) {
+    f2EntrySet("");
+    $("#f2Entry").dispatchEvent(new Event("change", { bubbles: true }));
+  }
+}
+function f2SetupShow(tf) {
   const c = $("#f2Concept").value;
-  setRadio("f2setup", !c ? "" : c === "Weekly - 4H" ? "w4" : "wd4");
+  setRadio("f2setup", tf === "d" ? "wd" : !c ? "" : c === "Weekly - 4H" ? "w4" : "wd4");
   $("#f2DPat").value = c && c !== "Weekly - 4H" ? c : "";
-  $("#f2DPatField").hidden = radio("f2setup") !== "wd4";
+  f2SetupLabels();
 }
 function f2SetConcept(v) {
   const c = $("#f2Concept");
@@ -718,10 +731,11 @@ function f2SetConcept(v) {
 }
 $("#seg-f2setup").addEventListener("change", () => {
   const s = radio("f2setup");
-  $("#f2DPatField").hidden = s !== "wd4";
+  f2SetupLabels();
   if (s === "w4") f2SetConcept("Weekly - 4H");
   else {
-    f2SetConcept($("#f2DPat").value);
+    // wd4 ↔ wd keeps the same daily pattern: no change event, so the picked variant stays
+    if ($("#f2Concept").value !== $("#f2DPat").value) f2SetConcept($("#f2DPat").value);
     const d = $("#f2DPat").closest("details");
     if (d && !d.open) d.open = true;
   }
@@ -1008,7 +1022,7 @@ function f2Summaries() {
   const msl = n => (radio(n) ? (radio(n) === "for" ? "MS ✓" : "MS ✗") : "");
   $("#f2SumD").textContent =
     [
-      radio("f2setup") === "wd4" ? [$("#f2DPat").value, $("#f2Variant").value].filter(Boolean).join(" · ") : "",
+      radio("f2setup") === "wd4" || f2DailyEntry() ? [$("#f2DPat").value, $("#f2Variant").value].filter(Boolean).join(" · ") : "",
       msl("f2dms"),
       ...DCRIT.filter(([k]) => dSel[k]).map(([, l]) => l),
     ]
@@ -1019,7 +1033,7 @@ function f2Summaries() {
     tf = radio("f2ectf");
   $("#f2SumH").textContent =
     [
-      lab ? lab + (e === "Engulfing Candle" && tf ? " · " + tf.toUpperCase() : "") : "",
+      lab && e ? lab + (e ==="Engulfing Candle" && tf ? " · " + tf.toUpperCase() : "") : "",
       radio("f2hms") ? msl("f2hms") : "",
       ...HPROS.filter(([k]) => hSel[k]).map(([, l]) => l),
       ...[
@@ -1239,6 +1253,7 @@ function openSheet2(t, dup) {
   renderF2Shots();
   f2FillVariant();
   f2SetupShow();
+  f2EntrySet(""); // the list is rebuilt with the last trade's entry preselected, which a form reset would bring back
   if (t) f2Fill(t);
   f2Dirty = false;
   $("#f2Stale").hidden = true;
@@ -1283,7 +1298,7 @@ function f2Fill(t) {
   acFillMulti(t.account || "");
   setRadio("f2dir", t.dir || "");
   $("#f2Concept").value = t.concept || "";
-  f2SetupShow();
+  f2SetupShow(t.entryTf);
   f2FillVariant();
   $("#f2Variant").value = t.sub && t.sub !== "—" ? t.sub : "";
   setRadio("f2fase", t.fase || "");
@@ -1495,6 +1510,7 @@ function f2Submit(stay) {
     risk: f2Risk() === 1 ? null : f2Risk(),
     ranOn: EARLY_EXITS.includes($("#f2Exit").value) ? num("f2RanOn") : null,
     entry4h: f2En(),
+    entryTf: f2DailyEntry() ? "d" : "",
     planEntry: num("f2PlanEntry"),
     slPips: num("f2SlPips"),
     tpPips: num("f2TpPips"),
@@ -1636,7 +1652,7 @@ function analysisText(t, link) {
     // a concept other than Weekly - 4H is a pattern on the daily: the setup is Weekly - Daily - 4H
     // the share link first (WhatsApp only previews the first link in a message), right under the header
     head +
-      (t.concept ? "\nConcept: " + (t.concept === "Weekly - 4H" ? "Weekly - 4H" : "Weekly - Daily - 4H") : "") +
+      (setupLab(t) ? "\nConcept: " + setupLab(t) : "") +
       (link ? "\n" + link : ""),
     block("Weekly", L.weekly, [
       t.wStruct ? (t.wStruct === "inner" ? "Inner" : "Outer") + " structure" : "",

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.1 — 2026-12-19
+
+- **New forex setup: Weekly - Daily,** for trades entered on the daily. It asks the daily pattern like Weekly - Daily - 4H, and has no 4H entry type; the 4H section keeps its market structure, pros and chart. The trades list, Copy analysis, shared pages and the CSV name it Weekly - Daily. The TradingView extension (1.4.45) has it too.
+- **Analyze: Setup** is a split and a filter (Weekly - Daily - 4H, Weekly - 4H, Weekly - Daily), with a quick start "Daily entry vs 4H entry".
+- A new trade opened after editing one no longer starts with that trade's 4H entry.
+
 ## 1.4.0 — 2026-12-05
 
 - **The Lab tab** (for roles with the Lab feature, set in Admin). Phases shows the weekly phases detected from price history on a chart, with the indicator's settings. Strategies tests a strategy on all your pairs and opens the result as a test journal: the dashboard numbers with max drawdown, results per pair and every trade with its chart (W, D, 4H, 2H or 1H).

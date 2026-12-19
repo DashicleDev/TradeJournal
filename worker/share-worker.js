@@ -40,7 +40,7 @@ function preview(t) {
     ? line(t.sPhase ? "Phase " + t.sPhase : "")
     : line(
         t.fase ? "Phase " + t.fase : "",
-        t.concept === "Weekly - 4H" ? "Weekly - 4H" : t.concept ? "Weekly - Daily - 4H" : ""
+        t.entryTf === "d" ? "Weekly - Daily" : t.concept === "Weekly - 4H" ? "Weekly - 4H" : t.concept ? "Weekly - Daily - 4H" : ""
       );
   // Discord colours the card's edge: green win, red loss, the journal's accent otherwise
   const color = oc === "win" ? "#43c088" : oc === "loss" ? "#f06c60" : "#8590ff";

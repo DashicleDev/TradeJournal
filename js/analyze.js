@@ -227,6 +227,7 @@ let SPLITS = {
     t => (t.hMs === "for" ? "With" : t.hMs === "against" ? "Against" : null),
     ["With", "Against"],
   ],
+  setup: ["Setup", t => setupLab(t) || null, SETUPS],
   concept: ["Trade concept", t => t.concept || null, Object.keys(PLAN.concepts)],
   sub: ["Daily variant", t => (t.concept && t.sub && t.sub !== "—" ? t.concept + " · " + t.sub : null)],
   dfib: [
@@ -331,6 +332,7 @@ const blankSet = mode => ({
   sub: "",
   dfib: "",
   dpro: "",
+  setup: "",
   entry4h: "",
   struct: "",
   ectf: "",
@@ -347,7 +349,7 @@ const blankSet = mode => ({
 });
 let SPLITGROUPS = [
   ["Weekly", ["fase", "wpat", "wpatsub", "wstruct", "wms", "wtrend", "align", "wpro", "wcon", "wscore"]],
-  ["Daily", ["dms", "concept", "sub", "dpro"]],
+  ["Daily", ["setup", "dms", "concept", "sub", "dpro"]],
   ["4H", ["hms", "entry4h", "struct", "hpro", "scale", "ectf", "rr", "sl"]],
   [
     "Context",
@@ -384,6 +386,7 @@ let PRESETS = [
   ["All timeframes with vs mixed", { mode: "live", align: "all" }, { mode: "live", align: ["mixed", "none"] }],
   ["To plan vs not", { mode: "live", eval: "plan" }, { mode: "live", eval: "off" }],
   ["Taken vs missed", { mode: "live" }, { mode: "live", status: "missed" }],
+  ["Daily entry vs 4H entry", { mode: "live", setup: "Weekly - Daily" }, { mode: "live", setup: "Weekly - Daily - 4H" }],
   ["4H reversal vs continuation", { mode: "live", entry4h: "Reversal" }, { mode: "live", entry4h: "Continuation" }],
 ];
 let FDEF = [
@@ -549,6 +552,7 @@ let FDEF = [
     t => t.sub,
   ],
   ["dpro", "Daily pros", () => [["", "Any"], ...DCRIT], (t, v) => dProsOf(t).includes(v)],
+  ["setup", "Setup", () => [["", "Any"], ...SETUPS.map(c => [c, c])], t => setupLab(t)],
   ["entry4h", "4H entry", () => [["", "Any"], ...PLAN.entries.map(c => [c, c])], t => t.entry4h],
   [
     "struct",
@@ -723,7 +727,7 @@ function describe(f) {
 }
 let FGROUPS = [
   ["Weekly", ["fase", "wpat", "wstruct", "wms", "wtrend", "pro", "con"]],
-  ["Daily", ["dms", "concept", "sub", "dpro"]],
+  ["Daily", ["setup", "dms", "concept", "sub", "dpro"]],
   ["4H", ["entry4h", "struct", "ectf", "hms", "hpro", "scale"]],
   ["Context", ["grade", "cwhy", "align", "pair", "dir", "account", "actype", "dates"]],
   ["Result", ["outcome", "eval", "rev", "exit", "risk"]],
