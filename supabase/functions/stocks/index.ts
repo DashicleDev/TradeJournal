@@ -45,6 +45,37 @@ async function yahoo(ticker: string, iv: string) {
   return { rows, name: res.meta?.longName || res.meta?.shortName || ticker, currency: res.meta?.currency || "" };
 }
 
+// Action: quote { items: [{ t, cur }] } -> { quotes: { "<t>|<cur>": { p, prev, cur, at, sym } | null } }
+// Yahoo's last price for the journal's open positions (can run 15 minutes behind), kept a minute in memory. A journal
+// ticker has no exchange suffix (VGP, not VGP.BR): when the plain one has no price in the trade's currency, the
+// Screener's list (inv_scan) names the listings to try.
+type Quote = { p: number; prev: number | null; cur: string; at: number; sym: string };
+const qCache = new Map<string, { at: number; q: Quote | null }>();
+async function quote(sym: string) {
+  const c = qCache.get(sym);
+  if (c && Date.now() - c.at < 55e3) return c.q;
+  let q: Quote | null = null;
+  try {
+    const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=1d&interval=1d`, { headers: { "User-Agent": "Mozilla/5.0" } });
+    const m = (await r.json())?.chart?.result?.[0]?.meta;
+    if (m?.regularMarketPrice != null) q = { p: m.regularMarketPrice, prev: m.chartPreviousClose ?? null, cur: m.currency || "", at: (m.regularMarketTime || 0) * 1e3, sym };
+  } catch { /* no price */ }
+  qCache.set(sym, { at: Date.now(), q });
+  return q;
+}
+async function quoteFor(t: string, cur: string) {
+  const ok = (q: Quote | null) => q && (!cur || q.cur === cur);
+  const q = await quote(t);
+  if (ok(q)) return q;
+  if (t.includes(".")) return null;
+  const { data } = await admin.from("inv_scan").select("ticker").like("ticker", `${t}.%`).limit(8);
+  for (const r of data || []) {
+    const x = await quote(r.ticker);
+    if (ok(x)) return x;
+  }
+  return null;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
@@ -77,6 +108,15 @@ Deno.serve(async (req) => {
     ]);
     if (!ad && (!m || m.role === "pending")) return json({ error: "account not approved yet" }, 403);
     const body = await req.json();
+    if (body.action === "quote") {
+      const items = (Array.isArray(body.items) ? body.items : [])
+        .slice(0, 60)
+        .map((x: { t?: unknown; cur?: unknown }) => ({ t: String(x?.t ?? "").trim().toUpperCase(), cur: String(x?.cur ?? "").trim() }))
+        .filter((x: { t: string; cur: string }) => /^[A-Z0-9.\-^=]{1,15}$/.test(x.t) && /^[A-Za-z]{0,4}$/.test(x.cur));
+      const quotes: Record<string, Quote | null> = {};
+      await Promise.all(items.map(async (x: { t: string; cur: string }) => (quotes[`${x.t}|${x.cur}`] = await quoteFor(x.t, x.cur))));
+      return json({ quotes });
+    }
     if (body.action !== "bars") return json({ error: "unknown action" }, 400);
     const ticker = String(body.ticker ?? "").trim().toUpperCase();
     const iv = String(body.iv ?? "");

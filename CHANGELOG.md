@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.2 — 2026-12-20
+
+- **Running numbers on Invest open positions.** Open positions shows the current price, the running % against your entry and the running result on the shares you still hold, with a total in the header. Prices come from Yahoo, can run 15 minutes behind, and refresh every minute while the table is on screen.
+- **Running in the overview.** The Realised P&L tile has a Running line and Outcomes a Running growth row, both in your account's currency. Positions in another currency are valued at today's exchange rate against the rate on the entry day, so currency moves count, like in your realised results.
+- A stock that trades outside the US needs its own currency on the trade (EUR for a Brussels share) to get a price.
+
 ## 1.4.1 — 2026-12-19
 
 - **New forex setup: Weekly - Daily,** for trades entered on the daily. It asks the daily pattern like Weekly - Daily - 4H, and has no 4H entry type; the 4H section keeps its market structure, pros and chart. The trades list, Copy analysis, shared pages and the CSV name it Weekly - Daily. The TradingView extension (1.4.45) has it too.

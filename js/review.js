@@ -1879,6 +1879,7 @@ function renderLive() {
           "Each trade's result as a % of your account size, added up."
         );
     $("#liveCharts").innerHTML = h + stocksOverviewHTML(all, per, P);
+    stQLoad();
     lastTk = useCap ? cg : D.tk;
     fitEquity();
     $("#liveCal").innerHTML = "";

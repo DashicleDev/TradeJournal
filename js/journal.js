@@ -206,7 +206,7 @@ function overviewHTML(tk, ps, o, P) {
             return (
               `<div class="tile"><span class="eyebrow">Trades</span><b>${cn + oi}</b><small class="hint" style="margin:0">${cn} closed · ${oi} open</small></div>` +
               tile("Win rate", fmtP(ps.wr)) +
-              plTile(tk) +
+              plTile(tk).replace(/<\/div>$/, stRunOn() ? `<small class="hint" style="margin:0" id="stRunTile">${stRunTxt().tile}</small></div>` : "</div>") +
               tile("Avg ROI", fmtR(ps.avg), ps.avg > 0 ? "pos" : ps.avg < 0 ? "neg" : "")
             );
           })()
@@ -225,7 +225,7 @@ function overviewHTML(tk, ps, o, P) {
                 g = cg.length ? cg.reduce((a, b) => a + b, 0) : null,
                 h = tk.filter(t => t.date && t.closeDate).map(t => daysBetween(t.date, t.closeDate)),
                 ah = h.length ? Math.round(h.reduce((a, b) => a + b, 0) / h.length) : null;
-              return `<div><dt>Capital growth</dt><dd class="num ${g > 0 ? "pos" : g < 0 ? "neg" : ""}">${g == null ? "—" : pct(g)}</dd></div><div><dt>Avg hold</dt><dd class="num">${ah == null ? "—" : ah + " days"}</dd></div>`;
+              return `<div><dt>Capital growth</dt><dd class="num ${g > 0 ? "pos" : g < 0 ? "neg" : ""}">${g == null ? "—" : pct(g)}</dd></div>${stRunOn() ? `<div><dt>Running growth</dt><dd class="num" id="stRunG">${stRunTxt().g}</dd></div>` : ""}<div><dt>Avg hold</dt><dd class="num">${ah == null ? "—" : ah + " days"}</dd></div>`;
             })()
           : `<div><dt>Profit factor</dt><dd class="num">${ps.pf == null ? "—" : isFinite(ps.pf) ? ps.pf.toFixed(2) : "∞"}</dd></div><div><dt>Longest losing streak</dt><dd class="num">${o.maxStreak}</dd></div>`
       }<div><dt>Avg winner / loser</dt><dd class="num">${fmtR(ps.avgWin)} / ${fmtR(ps.avgLoss)}</dd></div></dl>
@@ -834,6 +834,101 @@ const daysBetween = (a, b) =>
       (new Date((b || new Date().toISOString().slice(0, 10)) + "T12:00:00") - new Date(a + "T12:00:00")) / 864e5
     )
   );
+// Open positions, running numbers: Yahoo's last price per ticker (stocks function, action quote; can run 15 minutes
+// behind), asked again every minute while the table is on screen. Live trades only. Running = on the shares still held.
+const stQ = {};
+let stQAt = 0,
+  stQBusy = false;
+const stQKey = t => (t.ticker || "").toUpperCase() + "|" + stCur(t);
+const stRun = t => {
+  const q = t.mode === "live" ? stQ[stQKey(t)] : null,
+    en = Number(t.sEntry) || 0;
+  if (!q || !en) return null;
+  const left = (Number(t.sShares) || 0) - sSold(t);
+  return { p: q.p, pc: (q.p / en - 1) * 100, left, m: left * (q.p - en) };
+};
+const stRunCells = t => {
+  const r = stRun(t),
+    c = !r ? "" : r.m > 0 ? "pos" : r.m < 0 ? "neg" : "";
+  return `<td class="r num" data-lv="${t.id}">${r ? +r.p.toFixed(2) : "—"}</td><td class="r num ${c}">${r ? (r.pc > 0 ? "+" : "") + r.pc.toFixed(1) + "%" : "—"}</td><td class="r num ${c}">${r ? esc(fmtMoney(r.m, stCur(t))) : "—"}</td>`;
+};
+const stRunSum = open => {
+  const by = {};
+  open.forEach(t => {
+    const r = stRun(t);
+    if (r) by[stCur(t)] = (by[stCur(t)] || 0) + r.m;
+  });
+  const s = Object.entries(by)
+    .map(([c, v]) => fmtMoney(v, c))
+    .join(" · ");
+  return `${open.length} open${s ? " · running " + s : ""}`;
+};
+// the same for the overview: all open live positions together, in the account's currency and as a % of its size.
+// Another currency than the account's: valued at today's rate against the rate on the entry day, like a sale today
+// would be (Yahoo's USDEUR=X, asked along with the prices); a rate typed on the trade (sFx) counts for both.
+const stFxSym = t => {
+  const a = acOf(t.account);
+  return a && a.currency && a.currency !== stCur(t) && !t.sFx ? stCur(t) + a.currency + "=X" : "";
+};
+const stRunAcct = (t, r) => {
+  const a = acOf(t.account),
+    c = stCur(t);
+  if (!a || !a.currency || a.currency === c) return [c, r.m];
+  if (t.sFx) return [a.currency, r.m * Number(t.sFx)];
+  const fx = stQ[stFxSym(t) + "|"];
+  if (!fx) return [c, r.m];
+  const rin = t.fxIn && t.fxTo === a.currency ? t.fxIn : fx.p;
+  return [a.currency, r.left * (r.p * fx.p - (Number(t.sEntry) || 0) * rin)];
+};
+const stRunOn = () => trades().some(t => t.mode === "live" && sIsOpen(t));
+const stRunTxt = () => {
+  const by = {},
+    sp = (v, s) => `<span class="${v > 0 ? "pos" : v < 0 ? "neg" : ""}">${s}</span>`;
+  let g = null;
+  trades()
+    .filter(sIsOpen)
+    .forEach(t => {
+      const r = stRun(t);
+      if (!r) return;
+      const [c, v] = stRunAcct(t, r),
+        a = acOf(t.account),
+        cap = a && (!a.currency || a.currency === c) && (acInit(a) ?? a.current);
+      by[c] = (by[c] || 0) + v;
+      if (cap) g = (g || 0) + (v / cap) * 100;
+    });
+  const e = Object.entries(by);
+  return { tile: "Running " + (e.length ? e.map(([c, v]) => sp(v, esc(fmtMoney(v, c)))).join(" · ") : "—"), g: g == null ? "—" : sp(g, pct(g)) };
+};
+const stQTrades = () =>
+  [...document.querySelectorAll(".opentab [data-lv]")].map(td => [td, docs.find(d => String(d.id) === td.dataset.lv)]).filter(x => x[1]);
+async function stQLoad() {
+  const rows = stQTrades().filter(([, t]) => t.mode === "live" && t.ticker),
+    items = [...new Map([...rows.map(([, t]) => [stQKey(t), { t: t.ticker, cur: stCur(t) }]), ...rows.filter(([, t]) => stFxSym(t)).map(([, t]) => [stFxSym(t) + "|", { t: stFxSym(t), cur: "" }])]).entries()];
+  if (!items.length || stQBusy || document.hidden) return;
+  if (Date.now() - stQAt < 55e3 && items.every(([k]) => k in stQ)) return;
+  stQBusy = true;
+  stQAt = Date.now();
+  try {
+    const { data, error } = await SB.functions.invoke("stocks", { body: { action: "quote", items: items.map(x => x[1]) } });
+    if (!error && data && data.quotes) {
+      Object.assign(stQ, data.quotes);
+      const now = stQTrades();
+      now.forEach(([td, t]) => {
+        td.nextElementSibling.nextElementSibling.remove();
+        td.nextElementSibling.remove();
+        td.outerHTML = stRunCells(t);
+      });
+      const s = $("#stRunSum");
+      if (s) s.textContent = stRunSum(now.map(x => x[1]));
+      const x = stRunTxt();
+      if ($("#stRunTile")) $("#stRunTile").innerHTML = x.tile;
+      if ($("#stRunG")) $("#stRunG").innerHTML = x.g;
+    }
+  } catch {}
+  stQBusy = false;
+}
+setInterval(stQLoad, 60e3);
+document.addEventListener("visibilitychange", stQLoad);
 function stocksOverviewHTML(all, per, P) {
   const cls = v => (v > 0 ? "pos" : v < 0 ? "neg" : ""),
     cur = stCur;
@@ -889,7 +984,7 @@ function stocksOverviewHTML(all, per, P) {
         );
       return `<tr class="clickrow" data-edit="${t.id}" tabindex="0" title="Open trade"><td class="c-pair"><b>${esc(t.ticker || t.pair || "")}</b></td><td>${esc([t.sPhase ? "Phase " + t.sPhase : "", t.swPat || ""].filter(Boolean).join(" · ") || "—")}</td>
       <td class="num">${esc(fmtD(t.date) || "")} <span class="hint" style="margin:0">· ${daysBetween(t.date)}d</span></td><td class="r num">${sh ? `${left} / ${sh}` : "—"}</td>
-      <td class="r num">${t.sEntry != null ? t.sEntry : "—"}</td>${(() => {
+      <td class="r num">${t.sEntry != null ? t.sEntry : "—"}</td>${stRunCells(t)}${(() => {
         const has = (t.sExits || []).length,
           c = sh * (Number(t.sEntry) || 0),
           pc = has && c ? (real / c) * 100 : null;
@@ -910,8 +1005,8 @@ function stocksOverviewHTML(all, per, P) {
     x: t.ticker || t.pair || "",
     tip: `${t.ticker || ""} · ${fmtD(t.closeDate || t.date)} · ${t.retPct != null ? (t.retPct > 0 ? "+" : "") + t.retPct.toFixed(2) + "%" : "—"} · ${fmtMoney(t.pnl, cur(t))}`,
   }));
-  return `<div class="sov" style="margin-top:16px"><div class="panel"><div class="row spread"><div><span class="eyebrow">Now</span><h2>Open positions</h2></div><span class="hint" style="margin:0">${open.length} open</span></div>
-    ${open.length ? `<div class="tbl"><table class="opentab"><thead><tr><th>Ticker</th><th>Setup</th><th>Since</th><th class="r">Shares left</th><th class="r">Entry</th><th class="r">Realised %</th><th class="r">Realised</th><th></th></tr></thead><tbody>${openRows}</tbody></table></div>` : `<p class="hint" style="margin:0">No open positions.</p>`}</div>
+  return `<div class="sov" style="margin-top:16px"><div class="panel"><div class="row spread"><div><span class="eyebrow">Now</span><h2>Open positions</h2></div><span class="hint" style="margin:0" id="stRunSum">${stRunSum(open)}</span></div>
+    ${open.length ? `<div class="tbl"><table class="opentab"><thead><tr><th>Ticker</th><th>Setup</th><th>Since</th><th class="r">Shares left</th><th class="r">Entry</th><th class="r" title="Last price from Yahoo, can run 15 minutes behind">Price</th><th class="r" title="Price against your entry">Running %</th><th class="r" title="On the shares you still hold">Running</th><th class="r">Realised %</th><th class="r">Realised</th><th></th></tr></thead><tbody>${openRows}</tbody></table></div>` : `<p class="hint" style="margin:0">No open positions.</p>`}</div>
 ${pend.length ? `<div class="panel" style="margin-top:16px"><div class="row spread"><div><span class="eyebrow">Waiting for a fill</span><h2>Pending orders</h2></div><span class="hint" style="margin:0">${pend.length} pending</span></div><div class="tbl"><table class="opentab"><thead><tr><th>Ticker</th><th>Setup</th><th>Since</th><th class="r">Entry</th><th class="r">Stop</th><th></th></tr></thead><tbody>${pendRows}</tbody></table></div></div>` : ""}
 </div>`;
 }

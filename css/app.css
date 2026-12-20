@@ -6073,8 +6073,12 @@ main > *,
     text-align: left !important;
     font-size: 13px;
   }
-  .opentab td:nth-child(even) {
+  .opentab td:nth-child(even),
+  .opentab td:last-child {
     text-align: right !important;
+  }
+  .opentab td:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
   }
   .exrow {
     grid-template-columns: 1fr 1fr 30px;
